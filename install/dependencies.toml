@@ -17,72 +17,72 @@
 description = "Minimal server dependencies (always installed - use API mode or Ollama for chat)"
 dependencies = [
     "numpy>=1.24.0",  # 2.x supported; no upper pin avoids source-build on Python 3.13+
-    "openai>=2.48.0",
-    "anthropic>=0.121.0",
-    "cohere>=5.21.1",
-    "groq>=1.1.2",
-    "xai-sdk>=1.12.1",
-    "typesafe-sdk>=0.7.2,<0.8",  # TypeSafe System One decision models
+    "openai>=3.60.0",
+    "anthropic>=2.14.0",
+    "cohere>=7.3.2",
+    "groq>=1.7.0",
+    "xai-sdk>=1.21.0",
+    "typesafe-sdk>=0.7.6,<0.8",  # TypeSafe System One decision models
     "replicate>=1.0.7",
-    "zai-sdk>=0.2.2",
-    "mistralai>=2.9.4",
-    "openrouter>=1.1.70",
-    "together>=2.7.0",
-    "google-genai>=2.7.0",
-    "setuptools>=82.0.1",
-    "nh3>=0.3.3",
-    "pydantic>=2.12.5",
+    "zai-sdk>=0.2.3",
+    "mistralai>=3.9.0",
+    "openrouter>=1.3.213",
+    "together>=3.5.0",
+    "google-genai>=3.6.1",
+    "setuptools>=84.2.1",
+    "nh3>=0.3.8",
+    "pydantic>=2.14.4",
     "jinja2>=3.1.6",
-    "sqlglot>=30.15.0",
-    "PyYAML>=6.0.3",
-    "fastapi>=0.135.3",
-    "orjson>=3.11.8",
-    "uvicorn>=0.43.0",
-    "python-dotenv>=1.2.2",
-    "requests>=2.33.1",
-    "httpx>=0.28.1",
-    "python-multipart>=0.0.23",
-    "python-json-logger>=4.1.0",
-    "aiohttp>=3.13.3",
-    "aiodns>=4.0.0",
-    "regex>=2026.4.4",
-    "markdown>=3.10.2",
-    "sseclient-py>=1.9.0",
+    "sqlglot>=30.35.0",
+    "PyYAML>=6.0.4",
+    "fastapi>=0.165.0",
+    "orjson>=3.13.0",
+    "uvicorn>=0.55.0",
+    "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
+    "httpx>=0.28.1,<0.29.0",  # weaviate-client pins httpx<0.29.0
+    "python-multipart>=0.0.34",
+    "python-json-logger>=4.2.0",
+    "aiohttp>=3.14.5",
+    "aiodns>=4.0.4",
+    "regex>=2026.11.25",
+    "markdown>=3.11.4",
+    "sseclient-py>=2.1.0",
     "psutil>=7.2.2",
-    "websockets>=16.0",
+    "websockets>=17.4",
     # The outbound client supports MCP 2's two-stream HTTP transport and
     # snake_case models. Keep future major SDK changes out of fresh installs.
-    "fastmcp>=4.0.1,<5.0.0",
-    "mcp>=2.0.0,<3.0.0",
+    "fastmcp>=4.2.6,<5.0.0",
+    "mcp>=2.3.0,<3.0.0",
     "toml>=0.10.2",
-    "rich>=14.3.3",
-    "environs>=14.0.0,<15.0.0",  # 15+ needs marshmallow>=4; langchain-community/dataclasses-json need marshmallow<4
-    "prometheus-client>=0.24.1",
-    "tqdm>=4.67.3",
-    "Pillow>=12.2.0",
-    "redis>=7.4.0",
-    "elasticsearch>=9.3.0",
-    "pymongo>=4.16.0",
-    "ollama>=0.6.1",
-    "langchain-ollama>=1.0.1",
-    "langchain-community>=0.4.1",
+    "rich>=14.3.4,<15.0.0",  # together pins rich<15
+    "environs>=14.6.0,<15.0.0",  # 15+ needs marshmallow>=4; langchain-community/dataclasses-json need marshmallow<4
+    "prometheus-client>=0.26.0",
+    "tqdm>=4.70.1",
+    "Pillow>=13.0.0",
+    "redis>=8.2.0",
+    "elasticsearch>=9.5.1",
+    "pymongo>=4.20.2",
+    "ollama>=0.6.3",
+    "langchain-ollama>=1.2.0",
+    "langchain-community>=0.4.2",
     "keyring>=25.7.0",
     "keyrings.alt>=5.0.2",
-    "Levenshtein>=0.27.3",
+    "Levenshtein>=0.27.5",
     "jarowinkler==2.0.1",
-    "firecrawl-py>=4.22.0",
+    "firecrawl-py>=4.59.0",
     "langdetect>=1.0.9",
     "langid>=1.1.6",
     "pycld2>=0.42",
-    "pycountry>=24.6.1",
+    "pycountry>=26.2.16",
     "py-toon-format>=0.1.0",
     "colorama>=0.4.6",
     "beautifulsoup4>=4.15.0",
-    "matplotlib>=3.10.0",
-    "ddgs>=9.11.3",
-    "cryptography>=42.0",  # AES-256-GCM file encryption (server/services/file_storage/encryption.py)
-    "pyotp>=2.9.0",  # TOTP generation/verification for 2FA (server/services/mfa_service.py)
-    "qrcode>=8.0",  # Server-side QR code PNG rendering for 2FA enrollment (server/services/mfa_service.py)
+    "matplotlib>=3.11.2",
+    "ddgs>=9.16.1",
+    "cryptography>=50.0.2",  # AES-256-GCM file encryption (server/services/file_storage/encryption.py)
+    "pyotp>=2.12.2",  # TOTP generation/verification for 2FA (server/services/mfa_service.py)
+    "qrcode>=8.2",  # Server-side QR code PNG rendering for 2FA enrollment (server/services/mfa_service.py)
     "tiktoken>=0.14.0",  # Exact token counting for embedding budgets (server/utils/embedding_budget.py); falls back to estimation if absent
 ]
 
@@ -103,13 +103,13 @@ dependencies = [
 description = "Vector store backends (ChromaDB, Pinecone, Qdrant, etc.)"
 dependencies = [
     "chromadb>=1.5.9",
-    "pinecone>=8.1.1",
-    "qdrant-client>=1.17.1",
-    "faiss-cpu>=1.14.2",
-    "weaviate-client>=4.20.4",
-    "pymilvus>=2.6.11",
+    "pinecone>=10.3.0",
+    "qdrant-client>=1.20.0",
+    "faiss-cpu>=1.16.0",
+    "weaviate-client>=4.25.0",
+    "pymilvus>=3.0.3",
     "marqo>=3.18.0",
-    "pgvector>=0.4.2",
+    "pgvector>=0.5.1",
 ]
 
 # ============================================================================
@@ -119,13 +119,13 @@ dependencies = [
 description = "Database connectors (PostgreSQL, MongoDB, MySQL, etc.)"
 dependencies = [
     "motor>=3.7.1",
-    "psycopg[binary,pool]>=3.3.3",
-    "oracledb>=3.4.2",
-    "mysql-connector-python>=9.6.0",
-    "pymssql>=2.3.13",
-    "cassandra-driver>=3.29.3",
-    "duckdb>=2.0.0",
-    "pyathena>=3.30.1",
+    "psycopg[binary,pool]>=3.3.9",
+    "oracledb>=26.2.0",
+    "mysql-connector-python>=26.10.0",
+    "pymssql>=2.4.6",
+    "cassandra-driver>=3.30.1",
+    "duckdb>=2.0.1",
+    "pyathena>=4.3.0",
 ]
 
 # ============================================================================
@@ -134,15 +134,15 @@ dependencies = [
 [profiles.files]
 description = "File processing for document Q&A (PDF, DOCX, PPTX, XLSX, CSV, VTT, images)"
 dependencies = [
-    "pypdf>=6.9.2",
-    "pypdfium2>=4.0.0",  # PDF page rasterization for AI/LLM OCR (vision-backed providers)
-    "Pillow>=10.0.0",    # Image handling for AI/LLM OCR rasterization
+    "pypdf>=7.2.0",
+    "pypdfium2>=5.15.2",  # PDF page rasterization for AI/LLM OCR (vision-backed providers)
+    "Pillow>=13.0.0",    # Image handling for AI/LLM OCR rasterization
     "python-docx>=1.2.0",
     "python-pptx>=1.0.2",
     "openpyxl>=3.1.5",
-    "reportlab>=4.5.1",
-    "webvtt-py>=0.5.1",
-    "pandas>=2.1.4",
+    "reportlab>=5.1.2",
+    "webvtt-py>=0.8.0",
+    "pandas>=2.3.3,<3.0.0",  # pandas 3.x requires numpy>=2.0, conflicts with torch 2.2.x's numpy<2.0 pin below
     "python-magic>=0.4.27",
     "filetype>=1.2.0",
     # Docling layout uses RT-DETR (torch+torchvision). Floor matches docling; no PyPI x86_64 Mac wheels above torch 2.2.2.
@@ -152,10 +152,10 @@ dependencies = [
     "torchvision>=0.17.0,<1",
     "docling>=2.84.0",
     "markitdown[all]>=0.1.5",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26.0.1",
     "ftfy>=6.3.1",
     "unidecode>=1.4.0",
-    "chonkie>=1.0.0",  # Optional: Cython-optimized sentence splitting (10-50x faster) + token-aware chunking
+    "chonkie>=1.3.0,<1.4.0",  # Optional: Cython-optimized sentence splitting (10-50x faster) + token-aware chunking; 1.4+ requires numpy>=2.0, conflicts with torch 2.2.x's numpy<2.0 pin below
 ]
 
 # ============================================================================
@@ -164,7 +164,7 @@ dependencies = [
 [profiles.sentence-transformers]
 description = "For vector search using sentence transformers"
 dependencies = [
-    "sentence-transformers>=5.1.2",
+    "sentence-transformers>=6.3.0",
 ]
 
 # ============================================================================
@@ -182,7 +182,7 @@ dependencies = [
 
 [profiles.openai-tts]
 description = "FFmpeg encoder for OpenAI Realtime text-to-speech"
-dependencies = ["imageio-ffmpeg>=0.6.0"]
+dependencies = ["imageio-ffmpeg>=0.8.2"]
 
 # ============================================================================
 # TORCH - PyTorch and Hugging Face inference (no vLLM; use profile vllm for vLLM)
@@ -252,7 +252,7 @@ dependencies = [
 [profiles.auth-providers]
 description = "External identity provider (OIDC) token validation for Entra ID and Auth0"
 dependencies = [
-    "PyJWT[crypto]>=2.10.0",  # JWT verification + PyJWKClient (JWKS) for Entra/Auth0 access tokens
+    "PyJWT[crypto]>=2.15.1",  # JWT verification + PyJWKClient (JWKS) for Entra/Auth0 access tokens
 ]
 
 # ============================================================================
@@ -270,7 +270,7 @@ dependencies = [
 [profiles.messaging]
 description = "Message-queue broker support (RabbitMQ via aio-pika) for the async/batch surface"
 dependencies = [
-    "aio-pika>=10.0.1",
+    "aio-pika>=10.2.3",
 ]
 
 # ============================================================================
@@ -279,12 +279,12 @@ dependencies = [
 [profiles.cloud-services]
 description = "Cloud platform services (AWS, Azure, GCP, IBM Watson) + cloud file storage (S3, Azure Blob)"
 dependencies = [
-    "boto3>=1.42.24",
-    "azure-storage-blob>=12.20.0",
-    "azure-identity>=1.17.0",
-    "google-cloud-aiplatform>=1.133.0",
-    "google-cloud-storage>=2.18.0",
-    "ibm-watsonx-ai>=1.4.11"
+    "boto3>=1.44.14",
+    "azure-storage-blob>=12.31.1",
+    "azure-identity>=1.27.0",
+    "google-cloud-aiplatform>=2.10.0",
+    "google-cloud-storage>=3.17.2",
+    "ibm-watsonx-ai>=1.9.1"
 ]
 
 # ============================================================================
@@ -294,8 +294,8 @@ dependencies = [
 description = "Cloud secrets management (AWS Secrets Manager, Azure Key Vault, GCP Secret Manager)"
 extends = ["cloud-services"]
 dependencies = [
-    "azure-keyvault-secrets>=4.8.0",
-    "google-cloud-secret-manager>=2.20.0"
+    "azure-keyvault-secrets>=4.12.0",
+    "google-cloud-secret-manager>=2.32.0"
 ]
 
 # ============================================================================
@@ -304,21 +304,21 @@ dependencies = [
 [profiles.development]
 description = "Development and testing dependencies"
 dependencies = [
-    "pytest>=9.0.3",
-    "pytest-asyncio>=1.3.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
-    "moto>=5.0",
-    "black>=26.3.1",
-    "flake8>=7.3.0",
-    "mypy>=2.1.0",
-    "faker>=40.18.0",
-    "pre-commit>=4.6.0",
-    "locust>=2.44.0",
-    "reportlab>=4.5.1",
-    "twine>=6.2.0",
-    "build>=1.4.0",
-    "ruff>=0.15.13",
-    "memray>=1.19.3"
+    "moto>=5.2.6",
+    "black>=26.10.1",
+    "flake8>=7.5.0",
+    "mypy>=2.4.1",
+    "faker>=40.63.0",
+    "pre-commit>=4.7.0",
+    "locust>=2.47.0",
+    "reportlab>=5.1.2",
+    "twine>=6.2.0",  # twine 7.0 requires packaging>=26.1, conflicts with xai-sdk's packaging<26 pin
+    "build>=1.6.1",
+    "ruff>=0.17.6",
+    "memray>=1.21.0"
 ]
 
 # ============================================================================
