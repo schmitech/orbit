@@ -257,7 +257,7 @@ class TestVisionServiceFactory:
                 'anthropic': {
                     'enabled': True,
                     'api_key': 'test-anthropic-key',
-                    'model': 'claude-3-5-sonnet-20241022',
+                    'model': 'claude-sonnet-5-5',
                     'temperature': 0.0,
                     'max_tokens': 1000
                 },

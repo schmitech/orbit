@@ -67,7 +67,7 @@ class TestVisionServiceRegistration:
                 "anthropic": {
                     "enabled": True,
                     "api_key": "test-anthropic-key",
-                    "model": "claude-3-5-sonnet-20241022",
+                    "model": "claude-sonnet-5-5",
                     "temperature": 0.0,
                     "max_tokens": 1000
                 }
@@ -91,7 +91,7 @@ class TestVisionServiceRegistration:
                 "anthropic": {
                     "enabled": True,
                     "api_key": "test-anthropic-key",
-                    "model": "claude-3-5-sonnet-20241022"
+                    "model": "claude-sonnet-5-5"
                 }
             }
         }
@@ -528,10 +528,14 @@ class TestAnthropicVisionService:
     def anthropic_config(self):
         """Create Anthropic vision service config."""
         return {
-            "api_key": "test-anthropic-key",
-            "model": "claude-3-5-sonnet-20241022",
-            "temperature": 0.0,
-            "max_tokens": 1000
+            "visions": {
+                "anthropic": {
+                    "api_key": "test-anthropic-key",
+                    "model": "claude-sonnet-4-6",
+                    "temperature": 0.2,
+                    "max_tokens": 800,
+                }
+            }
         }
 
     @pytest.fixture
@@ -569,12 +573,12 @@ class TestAnthropicVisionService:
             assert "red" in result.lower() or "square" in result.lower()
 
             # Verify the client was called correctly
-            mock_client.messages.create.assert_called_once()
-            call_args = mock_client.messages.create.call_args
-            # Model should be one of the valid Claude models
-            assert call_args.kwargs['model'] in ['claude-3-5-sonnet-20241022', 'claude-sonnet-4-20250514']
-            assert call_args.kwargs['max_tokens'] == 1000
-            assert call_args.kwargs['temperature'] == 0.0
+            mock_client.messages.create.assert_awaited_once()
+            request = mock_client.messages.create.await_args.kwargs
+            provider_config = anthropic_config['visions']['anthropic']
+            assert request['model'] == provider_config['model']
+            assert request['max_tokens'] == provider_config['max_tokens']
+            assert request['temperature'] == provider_config['temperature']
 
     @pytest.mark.asyncio
     async def test_describe_image(self, anthropic_config, sample_image_bytes):

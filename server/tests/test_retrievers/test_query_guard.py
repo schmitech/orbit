@@ -393,11 +393,8 @@ class TestEnforceRowCapTSqlTop:
         assert result == "SELECT TOP (1000) * FROM sales"
 
     def test_uncapped_tsql_union_rejected(self):
-        # Regression: T-SQL has no syntax to cap a UNION's combined result —
-        # TOP belongs to a SELECT, not a set operation. Injecting TOP into
-        # only the first depth-zero SELECT (the naive approach) leaves every
-        # other arm of the union completely unbounded, so the combined
-        # result can exceed the cap regardless of what's injected.
+        # Injecting TOP into the first SELECT would leave the other arm
+        # unbounded, so the guard rejects the uncapped UNION.
         with pytest.raises(QueryGuardError):
             enforce_row_cap("SELECT * FROM x UNION ALL SELECT * FROM y", cap=1000, dialect="tsql")
 
@@ -425,12 +422,7 @@ class TestEnforceRowCapTSqlTop:
         assert result == "SELECT * FROM x UNION ALL SELECT * FROM y\nLIMIT 1000"
 
     def test_capped_union_result_cannot_exceed_the_cap(self):
-        """The literal assertion the review asked for: a query the guard
-        allows through (or fails to reject) must not be able to return more
-        than `cap` rows. For a T-SQL union, the only way this function lets
-        the query proceed at all is via the wrapped-subquery escape hatch,
-        which does genuinely bound the combined result — verified by parsing
-        the guard's own output and confirming a real outer TOP is present."""
+        """An outer TOP caps the combined result of a wrapped T-SQL UNION."""
         sql = "SELECT TOP (99999) * FROM (SELECT * FROM x UNION ALL SELECT * FROM y) u"
         result = enforce_row_cap(sql, cap=1000, dialect="tsql")
 
@@ -477,15 +469,17 @@ class TestEnforceRowCapTSqlFetch:
         clamp_bound_limit_parameter(sql, params, cap=1000, dialect="tsql", positional_param_names=["limit"])
         assert params["limit"] == 1000
 
-    def test_union_with_fetch_attached_to_last_arm_still_rejected(self):
-        # sqlglot attaches a trailing ORDER BY/OFFSET/FETCH after a UNION to
-        # the last arm's Select rather than the Union node itself, so the
-        # top-level parsed.args["limit"] is still None here — this must fall
-        # through to the same uncapped-union rejection as the plain case,
-        # not silently slip through because a nested Fetch node exists
-        # somewhere in the tree.
+    def test_union_with_outer_fetch_clamped(self):
         sql = "SELECT * FROM a UNION ALL SELECT * FROM b ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 99999 ROWS ONLY"
-        with pytest.raises(QueryGuardError):
+        result = enforce_row_cap(sql, cap=1000, dialect="tsql")
+        assert result == "SELECT * FROM a UNION ALL SELECT * FROM b ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"
+
+    def test_union_with_fetch_inside_last_arm_rejected(self):
+        sql = (
+            "SELECT id FROM a UNION ALL "
+            "SELECT id FROM (SELECT id FROM b ORDER BY id OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY) AS capped_b"
+        )
+        with pytest.raises(QueryGuardError, match="UNION with no row cap"):
             enforce_row_cap(sql, cap=1000, dialect="tsql")
 
     def test_fetch_first_variant_clamped(self):
