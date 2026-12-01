@@ -7,8 +7,8 @@
 
   **Open Retrieval-Based Inference Toolkit**
 
-  Ask questions about a PDF, query a SQL database, or call an MCP tool through one OpenAI-compatible API.
-  Self-host ORBIT with local or hosted models.
+  **The self-hosted AI gateway for RAG, agents, and natural-language data access.**
+  Point it at your PDFs, SQL/NoSQL databases, vector stores, or MCP tools, and talk to all of them through one OpenAI-compatible API — on your own infrastructure, with any local or hosted model.
 
   <p>
     <a href="#quick-start">Quick start</a>
@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/schmitech/orbit">⭐ Star ORBIT</a> to save it for your next AI project and help others discover it.<br />
+  If this solves a problem for you, <a href="https://github.com/schmitech/orbit">⭐ star the repo</a> — it's the main signal that tells us (and other people searching for a self-hosted RAG/agent gateway) that ORBIT is worth their time.
 </p>
 
 ## Why ORBIT
@@ -51,7 +51,13 @@ An AI gateway, retrieval engine, and agent host in one Apache 2.0 project, with 
 | **Your infrastructure** | Self-host on-premises or in a private cloud, including air-gapped deployments with local models. |
 | **Security and operations built in** | SSO, role-based access, PII detection, moderation, quotas, audit logs, and cost estimates, plus an admin UI for day-to-day management. |
 
-Explore the [capability matrix](docs/ORBIT_CAPABILITY_MATRIX.md) for a detailed comparison with Open WebUI and LiteLLM.
+| | ORBIT | LiteLLM | Open WebUI | Commercial platforms |
+| :--- | :--- | :--- | :--- | :--- |
+| What it is | AI gateway + multi-source RAG + agent host | LLM API proxy/router | Chat UI for local/cloud LLMs | Managed cloud AI service |
+| Data sources | SQL (9 dialects), NoSQL, vector DBs, REST/GraphQL, web search | None built in | Vector DBs + web search | Cloud-native connectors |
+| License | Apache 2.0, one tier, nothing gated | OSS core, paid Enterprise tier | BSD-3 through v0.6.5, enterprise license after | Proprietary |
+
+Full breakdown in the [capability matrix](docs/ORBIT_CAPABILITY_MATRIX.md).
 
 See [who ORBIT is for](docs/ORBIT_AUDIENCE_MATRIX.md) for organization types, needs, relevant features, and pilot ideas.
 
