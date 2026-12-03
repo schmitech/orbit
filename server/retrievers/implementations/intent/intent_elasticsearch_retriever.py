@@ -171,7 +171,8 @@ class IntentElasticsearchRetriever(IntentHTTPRetriever):
                 rendered = self.template_processor.render_sql(
                     template,
                     parameters=parameters,
-                    preserve_unknown=False
+                    preserve_unknown=False,
+                    check="json",
                 )
                 return json.loads(rendered)
             else:
@@ -180,15 +181,15 @@ class IntentElasticsearchRetriever(IntentHTTPRetriever):
                 for key, value in parameters.items():
                     placeholder = f"{{{{{key}}}}}"
                     if isinstance(value, str):
-                        rendered = rendered.replace(placeholder, f'"{value}"')
+                        rendered = rendered.replace(placeholder, json.dumps(value))
                     else:
                         rendered = rendered.replace(placeholder, str(value))
                 return json.loads(rendered)
 
         except (json.JSONDecodeError, TypeError, ValueError) as e:
             logger.error(f"Error processing Query DSL template: {e}")
-            # Return an empty query as fallback
-            return {"query": {"match_all": {}}}
+            # Fail closed: a broad match_all fallback would drop the template's filters
+            raise
 
     def _extract_search_results(self, response: dict, template: dict) -> list[dict]:
         """

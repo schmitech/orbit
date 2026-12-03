@@ -219,7 +219,8 @@ class IntentMongoDBRetriever(IntentHTTPRetriever):
                 rendered = self.template_processor.render_sql(
                     template,
                     parameters=parameters,
-                    preserve_unknown=False
+                    preserve_unknown=False,
+                    check="json",
                 )
                 logger.debug(f"Rendered MongoDB query template:\n{rendered}")
                 parsed = json.loads(rendered)
@@ -228,11 +229,7 @@ class IntentMongoDBRetriever(IntentHTTPRetriever):
                 rendered = template
                 for key, value in parameters.items():
                     placeholder = f"{{{{{key}}}}}"
-                    if isinstance(value, str):
-                        # Escape quotes in string values
-                        escaped_value = value.replace('"', '\\"')
-                        rendered = rendered.replace(placeholder, f'"{escaped_value}"')
-                    elif isinstance(value, (list, dict)):
+                    if isinstance(value, (str, list, dict)):
                         rendered = rendered.replace(placeholder, json.dumps(value))
                     else:
                         rendered = rendered.replace(placeholder, str(value))
@@ -242,13 +239,13 @@ class IntentMongoDBRetriever(IntentHTTPRetriever):
             # Convert Extended JSON types (e.g., {"$oid": "..."}) to BSON types
             return self._convert_extended_json(parsed)
 
-        except Exception as e:  # noqa: BLE001 - template rendering over arbitrary config-driven values, must fall back
+        except Exception as e:
             logger.error(f"Error processing MongoDB query template: {e}")
             if rendered:
                 logger.error(f"Rendered template that failed to parse:\n{rendered}")
             logger.error(f"Template parameters: {parameters}")
-            # Return an empty query as fallback
-            return {"filter": {}}
+            # Fail closed: an empty-filter fallback would drop the template's filters
+            raise
 
     def _convert_extended_json(self, obj: Any) -> Any:
         """

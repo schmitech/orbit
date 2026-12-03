@@ -552,6 +552,8 @@ class ToolExecutor:
         
         if execution_config.body_template:
             http_template['body_template'] = execution_config.body_template
+        if execution_config.body_format:
+            http_template['body_format'] = execution_config.body_format
         
         # Call the HTTP executor (from parent retriever)
         results, error = await self.http_executor(http_template, parameters)

@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from retrievers.base.intent_http_base import IntentHTTPRetriever
 from retrievers.base.base_retriever import RetrieverFactory
+from retrievers.implementations.intent.template_processor import check_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,8 @@ class IntentHTTPJSONRetriever(IntentHTTPRetriever):
                 endpoint = self.template_processor.render_sql(
                     endpoint_template,
                     parameters=parameters,
-                    preserve_unknown=False
+                    preserve_unknown=False,
+                    check="url_path",
                 )
                 logger.debug(f"Template processor result: '{endpoint}'")
             else:
@@ -172,8 +174,11 @@ class IntentHTTPJSONRetriever(IntentHTTPRetriever):
                 for key, value in parameters.items():
                     # Handle both {{key}} and {key} placeholders
                     old_endpoint = endpoint
-                    endpoint = endpoint.replace(f"{{{{{key}}}}}", str(value))
-                    endpoint = endpoint.replace(f"{{{key}}}", str(value))
+                    if f"{{{key}}}" not in endpoint:
+                        continue  # only validate values inserted into the path
+                    segment = check_path_segment(value)
+                    endpoint = endpoint.replace(f"{{{{{key}}}}}", segment)
+                    endpoint = endpoint.replace(f"{{{key}}}", segment)
                     if old_endpoint != endpoint:
                         logger.debug(f"Substituted {{{{{key}}}}} and {{{key}}} with '{value}' -> '{endpoint}'")
 
@@ -186,6 +191,9 @@ class IntentHTTPJSONRetriever(IntentHTTPRetriever):
             logger.debug(f"Final processed endpoint: '{endpoint}'")
             return endpoint
 
+        except ValueError:
+            # Rejected path parameter value (UnsafeParameterError) - fail the request
+            raise
         except Exception as e:  # noqa: BLE001 - template substitution over arbitrary config-driven values, must fall back
             logger.error(f"Error processing endpoint template: {e}")
             logger.error(traceback.format_exc())

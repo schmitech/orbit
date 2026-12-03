@@ -5,9 +5,10 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from typing import Any, Optional, Union
 
-from jinja2 import Environment, BaseLoader, DebugUndefined, UndefinedError
+from jinja2 import Environment, BaseLoader, DebugUndefined, UndefinedError, nodes
 
 from .domain import DomainConfig
 
@@ -96,7 +97,75 @@ def json_filter(value: Any) -> str:
     if isinstance(value, DebugUndefined):
         # Return the original template syntax for undefined variables
         return f"{{{{ {value._undefined_name} | tojson }}}}"
-    return json.dumps(value)
+    return JsonStr(json.dumps(value))
+
+
+class JsonStr(str):
+    """``tojson`` output: already JSON-encoded, so the JSON check skips it."""
+
+
+class TemplateOutput(str):
+    """Text produced by the template itself (macro, caller or block-set body).
+
+    Every expression inside it was already checked when it was emitted, and its
+    literal text comes from the template author, so it is not checked again.
+    """
+
+
+def _template_concat(parts) -> TemplateOutput:
+    return TemplateOutput("".join(parts))
+
+
+class UnsafeParameterError(ValueError):
+    """A value contains characters that could change the structure of the query it is written into."""
+
+
+# Characters that could end a JSON string literal or make the document invalid
+_JSON_UNSAFE = re.compile(r'["\\\x00-\x1f]')
+# Characters that could leave a URL path segment or be decoded into one by the server
+_PATH_UNSAFE = re.compile(r"[/\\?#%\x00-\x1f\x7f]")
+
+
+def check_json_value(value: Any) -> str:
+    """Return ``str(value)`` if it is safe to write inside a JSON string literal, else raise."""
+    text = str(value)
+    if _JSON_UNSAFE.search(text):
+        raise UnsafeParameterError(
+            "Parameter value contains characters not allowed in a JSON query (quote, backslash or control)"
+        )
+    return text
+
+
+def check_path_segment(value: Any) -> str:
+    """Return ``str(value)`` if it is safe to write as one URL path segment, else raise.
+
+    Characters outside the allowed set (spaces, non-ASCII, quotes...) are percent-encoded
+    by the HTTP client and stay within the segment.
+    """
+    text = str(value)
+    if text in (".", "..") or _PATH_UNSAFE.search(text):
+        raise UnsafeParameterError(f"Invalid path parameter value: {text!r}")
+    return text
+
+
+def _json_finalize(value: Any) -> Any:
+    """Check each value as it is written out. The value itself is never changed."""
+    if not isinstance(value, (JsonStr, TemplateOutput)):
+        check_json_value(value)
+    return value
+
+
+def _url_path_finalize(value: Any) -> Any:
+    """Check each value as it is written out. The value itself is never changed."""
+    if not isinstance(value, TemplateOutput):
+        check_path_segment(value)
+    return value
+
+
+_FINALIZERS = {
+    "json": _json_finalize,
+    "url_path": _url_path_finalize,
+}
 
 
 def joiner_filter(sep: str = ", ") -> "Joiner":
@@ -159,13 +228,27 @@ class TemplateProcessor:
             keep_trailing_newline=False,
         )
 
-        # Register custom filters on both environments
-        self._register_filters(self.env)
-        self._register_filters(self.env_preserve)
+        # Checking environments: each emitted value is checked for the target context
+        self.check_envs = {
+            mode: Environment(
+                loader=BaseLoader(),
+                undefined=SilentUndefined,
+                autoescape=False,
+                trim_blocks=True,
+                lstrip_blocks=True,
+                keep_trailing_newline=False,
+                finalize=finalize,
+            )
+            for mode, finalize in _FINALIZERS.items()
+        }
+        for env in self.check_envs.values():
+            # Mark macro/caller/block output so its literal template text is not checked
+            env.concat = _template_concat
 
-        # Register custom globals (functions)
-        self._register_globals(self.env)
-        self._register_globals(self.env_preserve)
+        # Register custom filters and globals (functions) on all environments
+        for env in (self.env, self.env_preserve, *self.check_envs.values()):
+            self._register_filters(env)
+            self._register_globals(env)
 
     def _register_filters(self, env: Environment) -> None:
         """Register custom Jinja2 filters."""
@@ -242,6 +325,7 @@ class TemplateProcessor:
         parameters: Optional[dict[str, Any]] = None,
         extra_context: Optional[dict[str, Any]] = None,
         preserve_unknown: bool = False,
+        check: str | None = None,
     ) -> str:
         """Render SQL/Query DSL with domain variables and optional runtime parameters.
 
@@ -250,6 +334,12 @@ class TemplateProcessor:
             parameters: Runtime parameters to substitute into the template
             extra_context: Additional context to merge with domain context
             preserve_unknown: If True, keep unknown variables as {{ var }} in output
+            check: Check every emitted value for the target context: "json" (inside a
+                JSON string literal) or "url_path" (a single URL path segment). A value
+                that could change the query structure raises UnsafeParameterError. Values
+                are never modified, so template logic sees exactly the original values.
+                Parameters are user-derived, so non-SQL query builders must set this.
+                Not combinable with preserve_unknown.
 
         Returns:
             Rendered template string with variables substituted
@@ -262,6 +352,7 @@ class TemplateProcessor:
             sql_template,
             context,
             preserve_unknown=preserve_unknown,
+            check=check,
         )
         return rendered.strip() if rendered else rendered
 
@@ -298,15 +389,28 @@ class TemplateProcessor:
         text: str,
         context: dict[str, Any],
         preserve_unknown: bool,
+        check: str | None = None,
     ) -> str:
         """Render a text template using Jinja2."""
+        if check and preserve_unknown:
+            raise ValueError("check cannot be combined with preserve_unknown")
         if not text:
             return text
 
         try:
-            # Choose environment based on preserve_unknown flag
-            env = self.env_preserve if preserve_unknown else self.env
-            template = env.from_string(text)
+            # Choose environment based on check mode and preserve_unknown flag
+            if check:
+                env = self.check_envs[check]
+            else:
+                env = self.env_preserve if preserve_unknown else self.env
+            if check:
+                ast = env.parse(text)
+                if next(ast.find_all(nodes.FilterBlock), None) is not None:
+                    # Filter block output is written directly, bypassing the per-value check
+                    raise UnsafeParameterError("{% filter %} blocks are not allowed in checked templates")
+                template = env.from_string(ast)
+            else:
+                template = env.from_string(text)
             rendered = template.render(**context)
 
             # Clean up multiple blank lines

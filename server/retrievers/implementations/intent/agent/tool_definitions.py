@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -102,7 +102,13 @@ class ToolExecutionConfig(BaseModel):
     endpoint_template: Optional[str] = Field(default=None, description="URL endpoint template")
     headers: Optional[dict[str, str]] = Field(default=None, description="Request headers")
     query_params: Optional[dict[str, str]] = Field(default=None, description="Query parameters")
-    body_template: Optional[dict[str, Any]] = Field(default=None, description="Request body template")
+    body_template: str | dict[str, Any] | None = Field(
+        default=None, description="Request body template (Jinja string or dict)"
+    )
+    body_format: Literal["json", "text"] | None = Field(
+        default=None,
+        description="Format of a string body_template; inferred from the template text when omitted",
+    )
 
     @field_validator('type', mode='before')
     @classmethod

@@ -26,6 +26,7 @@ from retrievers.base.intent_http_base import IntentHTTPRetriever
 from retrievers.base.intent_domain_components import record_intent_telemetry
 from retrievers.base.base_retriever import RetrieverFactory
 
+from .template_processor import check_path_segment
 from .agent.tool_definitions import (
     ToolDefinition,
     ToolResultStatus,
@@ -1295,13 +1296,17 @@ JSON response:"""
             endpoint = self.template_processor.render_sql(
                 endpoint_template,
                 parameters=parameters,
-                preserve_unknown=False
+                preserve_unknown=False,
+                check="url_path",
             )
         else:
             # Simple string substitution for {param} syntax
             for key, value in parameters.items():
-                endpoint = endpoint.replace(f"{{{{{key}}}}}", str(value))
-                endpoint = endpoint.replace(f"{{{key}}}", str(value))
+                if f"{{{key}}}" not in endpoint:
+                    continue  # only validate values inserted into the path
+                segment = check_path_segment(value)
+                endpoint = endpoint.replace(f"{{{{{key}}}}}", segment)
+                endpoint = endpoint.replace(f"{{{key}}}", segment)
 
         return endpoint
 
@@ -1372,15 +1377,28 @@ JSON response:"""
         if isinstance(body_template, str):
             # Jinja2 template string
             if self.template_processor:
+                # Body format comes from the template, never from runtime values: an explicit
+                # body_format ("json" or "text"), else JSON when the template starts with { or [
+                body_format = template.get('body_format')
+                if body_format is None:
+                    body_format = 'json' if body_template.lstrip().startswith(("{", "[")) else 'text'
+                if body_format not in ('json', 'text'):
+                    raise ValueError(f"Invalid body_format: {body_format!r} (expected 'json' or 'text')")
+                if body_format == 'json':
+                    # JSON body: reject values that could change its structure; parse errors fail the request
+                    return json.loads(self.template_processor.render_sql(
+                        body_template,
+                        parameters=parameters,
+                        preserve_unknown=False,
+                        check="json",
+                    ))
+                # Plain-text body: the value stays a string; httpx JSON-encodes the dict
                 rendered = self.template_processor.render_sql(
                     body_template,
                     parameters=parameters,
                     preserve_unknown=False
                 )
-                try:
-                    return json.loads(rendered)
-                except json.JSONDecodeError:
-                    return {"data": rendered}
+                return {"data": rendered}
             return {"data": body_template}
 
         elif isinstance(body_template, dict):
