@@ -23,6 +23,7 @@
 #   keenable     — optional KEENABLE_API_KEY; without a key it uses Keenable's keyless
 #                  endpoint, rate limited per IP. app_title sets X-Keenable-Title
 #                  (default "orbit").
+#   specstream   — requires SPECSTREAM_API_KEY
 #
 # ALTERNATIVE: for provider-native search (Gemini GoogleSearch grounding,
 #   OpenAI web_search_preview, xAI Grok search) in a single API call, see:
@@ -34,7 +35,8 @@
 #   provider:          Required. One of the provider keys listed above.
 #   result_count:      Number of results to fetch (default: 5)
 #   filter_list:       Optional domain substring whitelist
-#   api_key:           Required for Brave, Serper, Tavily, Google PSE, Perplexity, Webz
+#   api_key:           Required for Brave, Serper, Tavily, Google PSE, Perplexity, Webz,
+#                      SpecStream
 #   endpoint_url:      All httpx-based providers (not DuckDuckGo) — overrides the
 #                      provider's default request URL. Full URL, path included.
 #                      Takes precedence over a provider's legacy alias (api_url/
@@ -325,6 +327,29 @@ adapters:
       expose_as_skill: true
       skill_name: "web-search-keenable"
       skill_description: "Search the web using Keenable"
+      retrieval_behavior: "none"
+      formatting_style: "standard"
+      requires_api_key_validation: false
+
+  # ── SpecStream ───────────────────────────────────────────────────────────────
+  # Requires a SpecStream API key (https://specstream.ai/).
+  - name: "web-search-specstream"
+    enabled: false
+    type: "web-search"
+    datasource: "none"
+    adapter: "conversational"
+    implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+    inference_provider: "anthropic"
+    model: "claude-sonnet-5-5"
+    web_search:
+      provider: "specstream"
+      api_key: "${SPECSTREAM_API_KEY}"
+      result_count: 5
+    capabilities:
+      supports_threading: false  # Conversational/web-search adapters do not thread conversations on a retrieved dataset
+      expose_as_skill: true
+      skill_name: "web-search-specstream"
+      skill_description: "Search the web using SpecStream"
       retrieval_behavior: "none"
       formatting_style: "standard"
       requires_api_key_validation: false
