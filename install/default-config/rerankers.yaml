@@ -1,6 +1,6 @@
 # Global reranker configuration
 reranker:
-  provider: "anthropic"  # Default reranker provider (options: ollama, cohere, jina, openai, anthropic, voyage, openrouter)
+  provider: "anthropic"  # Default reranker provider (options: ollama, cohere, jina, openai, anthropic, voyage, openrouter, assetfeed)
   enabled: false       # Whether reranking is enabled globally
 
 # Provider-specific configurations
@@ -11,6 +11,7 @@ reranker:
 # - openai: API-based, GPT-powered, complex queries (higher cost)
 # - anthropic: API-based, Claude-powered, nuanced judgments (higher cost)
 # - voyage: API-based, cost-effective, good performance
+# - assetfeed: API-based, up to 100 documents per request
 
 rerankers:
   # Local Reranker - Free, requires Ollama running locally
@@ -93,4 +94,12 @@ rerankers:
     api_base: "https://openrouter.ai/api/v1"
     model: "cohere/rerank-v3.5"
     batch_size: 5
+    top_n: null
+
+  # AssetFeed Reranker - up to 100 documents per request
+  assetfeed:
+    enabled: false
+    api_key: ${ASSETFEED_API_KEY}
+    api_base: "https://api.assetfeed.com/api/v1/models"
+    model: "assetfeed/assetfeed-rerank-v1"
     top_n: null

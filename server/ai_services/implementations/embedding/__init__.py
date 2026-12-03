@@ -14,6 +14,7 @@ Available providers:
     - VoyageEmbeddingService: Voyage AI embeddings
     - NvidiaEmbeddingService: NVIDIA NIM embeddings
     - AzureEmbeddingService: Azure OpenAI Foundry embeddings
+    - AssetFeedEmbeddingService: AssetFeed embeddings
 """
 
 import logging
@@ -35,6 +36,7 @@ _implementations = [
     ('voyage_embedding_service', 'VoyageEmbeddingService'),
     ('nvidia_embedding_service', 'NvidiaEmbeddingService'),
     ('azure_embedding_service', 'AzureEmbeddingService'),
+    ('assetfeed_embedding_service', 'AssetFeedEmbeddingService'),
 ]
 
 for module_name, class_name in _implementations:

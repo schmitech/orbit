@@ -178,7 +178,8 @@ class EmbeddingServiceFactory:
             'gemini': 'GeminiEmbeddingService',
             'voyage': 'VoyageEmbeddingService',
             'nvidia': 'NvidiaEmbeddingService',
-            'azure': 'AzureEmbeddingService'
+            'azure': 'AzureEmbeddingService',
+            'assetfeed': 'AssetFeedEmbeddingService'
         }
 
         if provider_name not in class_name_map:

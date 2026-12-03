@@ -9,6 +9,7 @@ Available providers:
     - AnthropicRerankingService: Anthropic Claude-based reranking (complex queries)
     - VoyageRerankingService: Voyage AI Reranker (cost-effective)
     - OpenRouterRerankingService: OpenRouter unified Rerank API
+    - AssetFeedRerankingService: AssetFeed Rerank API
 """
 
 import logging
@@ -25,6 +26,7 @@ _implementations = [
     ('anthropic_reranking_service', 'AnthropicRerankingService'),
     ('voyage_reranking_service', 'VoyageRerankingService'),
     ('openrouter_reranking_service', 'OpenRouterRerankingService'),
+    ('assetfeed_reranking_service', 'AssetFeedRerankingService'),
 ]
 
 for module_name, class_name in _implementations:

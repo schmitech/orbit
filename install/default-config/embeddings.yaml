@@ -1,6 +1,6 @@
 # Global embedding configuration
 embedding:
-  provider: "ollama"  # Default embedding provider: ollama, openai, cohere, mistral, jina, llama_cpp, azure
+  provider: "ollama"  # Default embedding provider: ollama, openai, cohere, mistral, jina, llama_cpp, azure, assetfeed
   enabled: false       # Whether embeddings are enabled globally
 
 # Provider-specific configurations
@@ -101,3 +101,9 @@ embeddings:
     # For remote mode only:
     api_key: ${HUGGINGFACE_API_KEY}
     base_url: "https://api-inference.huggingface.co/models"
+  assetfeed:
+    api_key: ${ASSETFEED_API_KEY}
+    api_base: "https://api.assetfeed.com/api/v1/models"
+    model: "assetfeed/assetfeed-embed-v1"
+    dimensions: 1024 # 1024, 512 or 256
+    batch_size: 64 # at most 64 inputs per request

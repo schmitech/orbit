@@ -77,6 +77,7 @@ def register_embedding_services() -> None:
         ("gemini", "GeminiEmbeddingService", "Gemini"),
         ("voyage", "VoyageEmbeddingService", "Voyage AI"),
         ("azure", "AzureEmbeddingService", "Azure OpenAI"),
+        ("assetfeed", "AssetFeedEmbeddingService", "AssetFeed"),
     ])
 
 
@@ -150,6 +151,7 @@ def register_reranking_services(config: dict[str, Any] = None) -> None:
         ("anthropic", "AnthropicRerankingService", "Anthropic"),
         ("voyage", "VoyageRerankingService", "Voyage AI"),
         ("openrouter", "OpenRouterRerankingService", "OpenRouter"),
+        ("assetfeed", "AssetFeedRerankingService", "AssetFeed"),
     ], config=config, config_section='rerankers', default_enabled=True)
 
 

@@ -120,6 +120,11 @@ pricing:
       # rather than silently falling through with no entry at all.
       "*": { input_per_1m: null, output_per_1m: null }
 
+    assetfeed:
+      # Rates are on https://assetfeed.com/pricing and are not copied here;
+      # keep it explicit/unpriced rather than silently falling through.
+      "*": { input_per_1m: null, output_per_1m: null }
+
     jina:
       # Jina AI's embedding pricing is usage-tier based, not a flat public
       # per-token rate; keep it explicit/unpriced rather than no entry.
