@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Core Features
+- **SpecStream web search provider**: Added `specstream` as an external search backend (`server/web_search/providers/specstream.py`, registered in `registry.py`), with a disabled `web-search-specstream` adapter. Requires `SPECSTREAM_API_KEY`. No default changes.
+
 ## [2.22.0] - 2026-11-24
 
 ### Security

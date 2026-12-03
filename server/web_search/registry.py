@@ -17,6 +17,7 @@ from .providers.keenable import search_keenable
 from .providers.perplexity import search_perplexity
 from .providers.searxng import search_searxng
 from .providers.serper import search_serper
+from .providers.specstream import search_specstream
 from .providers.tavily import search_tavily
 from .providers.webz import search_webz
 
@@ -31,6 +32,7 @@ PROVIDERS: dict[str, callable] = {
     "perplexity": search_perplexity,
     "webz": search_webz,
     "keenable": search_keenable,
+    "specstream": search_specstream,
 }
 
 
