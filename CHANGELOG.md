@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.22.1] - 2026-12-03
 
 ### Security
 - **Fixed query injection in Elasticsearch, MongoDB and HTTP intent adapters**: values extracted from a user's question could change the generated query or request path and read data outside the template's intended scope. Values that could alter a query's structure (quotes, backslashes, or control characters in JSON queries; `/`, `\`, `?`, `#`, `%`, `.` or `..` in URL paths) are now rejected, and a query that fails to render or parse now returns an error instead of falling back to an unfiltered search. `{% filter %}` blocks are no longer allowed in these templates. String request bodies for agent HTTP tools accept a new `body_format: json | text` option. SQL adapters were not affected. ([GHSA-8rc6-xvj3-j4pj](https://github.com/schmitech/orbit/security/advisories/GHSA-8rc6-xvj3-j4pj))
