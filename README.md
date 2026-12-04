@@ -24,14 +24,18 @@
   <a href="https://deepwiki.com/schmitech/orbit"><img src="https://img.shields.io/badge/Ask-DeepWiki-0077B5" alt="Ask DeepWiki about the ORBIT codebase" /></a>
 </p>
 
+<br/>
+
 <p align="center">
-  <strong>Triangulation</strong>
+  <strong>Triangulate answers: discuss with many models at once.</strong>
   <br />
-  <video width="700" controls src="https://github.com/user-attachments/assets/54c79988-e8ae-4990-824e-208d365d6bab"></video>
+  <img width="700" alt="ORBIT querying multiple models and data sources at once, correlating results, and generating artifacts" src="https://github.com/user-attachments/assets/54c79988-e8ae-4990-824e-208d365d6bab" />
   <br />
   <sub>Discuss with many models at once, pull data from multiple sources at once, then correlate, mix, extract insights, and generate artifacts. This is <a href="docs/tutorial/customer-360-cross-adapter.md">Customer 360 cross-adapter composition</a> in action, with multiple model selection and skills.</sub>
   <br />
 </p>
+
+<br/>
 
 <p align="center">
   <strong>Chat with your documents and images</strong>
