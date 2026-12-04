@@ -25,6 +25,15 @@
 </p>
 
 <p align="center">
+  <strong>Triangulation</strong>
+  <br />
+  <video width="700" controls src="https://github.com/user-attachments/assets/54c79988-e8ae-4990-824e-208d365d6bab"></video>
+  <br />
+  <sub>Discuss with many models at once, pull data from multiple sources at once, then correlate, mix, extract insights, and generate artifacts. This is <a href="docs/tutorial/customer-360-cross-adapter.md">Customer 360 cross-adapter composition</a> in action, with multiple model selection and skills.</sub>
+  <br />
+</p>
+
+<p align="center">
   <strong>Chat with your documents and images</strong>
   <br />
   <img width="700" alt="ORBIT multimodal agent answering questions about uploaded documents and images" src="https://github.com/user-attachments/assets/8526017b-756c-420d-b880-8ebe1a5dd33e" />
