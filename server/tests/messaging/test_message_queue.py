@@ -206,7 +206,9 @@ class TestConsumerHandle:
         chat_service.process_chat.assert_not_awaited()
         env = consumer.broker.published[0]["envelope"]
         assert env["status"] == "failed"
-        assert "not available" in env["error"]
+        # Rejected as unauthorized before availability is considered, so a key
+        # holder can't probe which adapter names exist.
+        assert "not authorized" in env["error"]
 
     async def test_key_adapter_used_without_override_is_not_rechecked(self):
         consumer, chat_service, _ = make_consumer()
@@ -214,14 +216,21 @@ class TestConsumerHandle:
         await consumer._handle(make_msg({"id": "r1", "message": "hello", "api_key": "k"}))
         assert chat_service.process_chat.await_args.kwargs["adapter_name"] == "hr"
 
-    async def test_adapter_override_applied_after_key_validation(self):
+    async def test_override_to_other_adapter_rejected(self):
+        """GHSA-q34c-4jj4-w6rg: a key bound to 'hr' must not reach 'sales'."""
         consumer, chat_service, api_key_service = make_consumer(adapter=("hr", "PROMPT123"))
         await consumer._handle(make_msg({"id": "r1", "message": "hi", "api_key": "k", "adapter": "sales"}))
-        # key still validated, but the per-message override wins for the adapter;
-        # the key's system prompt id is still preserved
         api_key_service.get_adapter_for_api_key.assert_awaited_once()
+        chat_service.process_chat.assert_not_awaited()
+        env = consumer.broker.published[0]["envelope"]
+        assert env["status"] == "failed"
+        assert env["error"] == "API key is not authorized for adapter 'sales'"
+
+    async def test_override_matching_key_adapter_allowed(self):
+        consumer, chat_service, _ = make_consumer(adapter=("hr", "PROMPT123"))
+        await consumer._handle(make_msg({"id": "r1", "message": "hi", "api_key": "k", "adapter": "hr"}))
         kwargs = chat_service.process_chat.await_args.kwargs
-        assert kwargs["adapter_name"] == "sales"
+        assert kwargs["adapter_name"] == "hr"
         assert kwargs["system_prompt_id"] == "PROMPT123"
 
     async def test_no_key_service_uses_override_or_default(self):

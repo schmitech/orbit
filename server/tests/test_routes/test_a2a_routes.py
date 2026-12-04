@@ -535,3 +535,71 @@ class TestStreamingErrorPropagation:
             for e in events
         )
         assert completed
+
+
+# ---------------------------------------------------------------------------
+# Adapter override authorization (GHSA-q34c-4jj4-w6rg)
+# ---------------------------------------------------------------------------
+
+class TestAdapterOverrideAuthorization:
+    """A key bound to one adapter must not reach another via metadata.adapter/skill."""
+
+    def _body(self, method="tasks/send", metadata=None):
+        msg = {"role": "user", "parts": [{"type": "text", "text": "query"}]}
+        params = {"message": msg}
+        if metadata is not None:
+            params["metadata"] = metadata
+        return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+
+    def _client(self):
+        key_svc = MagicMock()
+        key_svc.get_adapter_for_api_key = AsyncMock(return_value=("hr", None))
+        chat_svc = MagicMock()
+        chat_svc.process_chat = AsyncMock(return_value={"response": "ok"})
+        chat_svc.process_chat_stream_events = MagicMock()
+        client = TestClient(
+            make_app(chat_service=chat_svc, api_key_service=key_svc), raise_server_exceptions=False
+        )
+        return client, chat_svc
+
+    def _post(self, client, body):
+        return client.post("/a2a", json=body, headers={"Authorization": "Bearer hr-key"})
+
+    @pytest.mark.parametrize("method", ["tasks/send", "tasks/sendSubscribe"])
+    @pytest.mark.parametrize("field", ["adapter", "skill"])
+    def test_override_to_other_adapter_rejected(self, method, field):
+        client, chat_svc = self._client()
+        resp = self._post(client, self._body(method, {field: "sales"}))
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "API key is not authorized for this adapter"
+        chat_svc.process_chat.assert_not_called()
+        chat_svc.process_chat_stream_events.assert_not_called()
+        chat_svc.authorize_session_access.assert_not_awaited()
+        assert _tasks == {}
+
+    def test_override_matching_key_adapter_allowed(self):
+        client, chat_svc = self._client()
+        resp = self._post(client, self._body(metadata={"adapter": "hr"}))
+        assert resp.status_code == 200
+        assert "error" not in resp.json()
+        assert chat_svc.process_chat.call_args.kwargs["adapter_name"] == "hr"
+
+    @pytest.mark.parametrize("method", ["tasks/send", "tasks/sendSubscribe"])
+    def test_empty_bearer_default_key_stays_bound(self, method):
+        """With api_keys.allow_default, an empty key resolves to the default adapter;
+        it must stay bound to it rather than be treated as auth-disabled."""
+        key_svc = MagicMock()
+        key_svc.get_adapter_for_api_key = AsyncMock(return_value=("default-adapter", None))
+        chat_svc = MagicMock()
+        chat_svc.process_chat = AsyncMock(return_value={"response": "ok"})
+        chat_svc.process_chat_stream_events = MagicMock()
+        client = TestClient(
+            make_app(chat_service=chat_svc, api_key_service=key_svc), raise_server_exceptions=False
+        )
+        resp = client.post(
+            "/a2a", json=self._body(method, {"adapter": "sales"}), headers={"Authorization": "Bearer "}
+        )
+        assert key_svc.get_adapter_for_api_key.await_args.args[0] == ""
+        assert resp.status_code == 403
+        chat_svc.process_chat.assert_not_called()
+        chat_svc.process_chat_stream_events.assert_not_called()

@@ -576,7 +576,7 @@ own consumer):
   "metadata": {}
 }
 ```
-The API key may instead be supplied as an AMQP header (`x-api-key`). Set the AMQP `reply_to` and `correlation_id` properties so ORBIT can route and correlate the response.
+The API key may instead be supplied as an AMQP header (`x-api-key`). Set the AMQP `reply_to` and `correlation_id` properties so ORBIT can route and correlate the response. The optional `adapter` field must match the key's adapter (it only selects a different adapter when API-key auth is disabled).
 
 **Response envelope** (published to the message's `reply_to`, or `results_queue` as a fallback, with the same `correlation_id`):
 ```json

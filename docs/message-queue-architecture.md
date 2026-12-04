@@ -256,8 +256,10 @@ flowchart TD
 - The API key may instead be sent as an AMQP header (`x-api-key`).
 - Set the AMQP `reply_to` (a queue the producer consumes) and `correlation_id`
   properties so ORBIT can route and correlate the response.
-- `adapter` optionally overrides the adapter — applied **only after** the API key is
-  validated; the key's associated system prompt still applies.
+- `adapter` is optional. When API-key auth is enabled it must name the adapter the key
+  is provisioned for; any other adapter yields a `failed` envelope
+  (`API key is not authorized for adapter '<name>'`). It only selects a different
+  adapter when API-key auth is disabled.
 
 **Response envelope** (published to `reply_to`, or `orbit.results` as a fallback, with
 the same `correlation_id`):

@@ -104,7 +104,7 @@ Sends a message and waits for the complete response.
 }
 ```
 
-`params.metadata.adapter` (or `metadata.skill`) overrides the adapter resolved from the API key for this task. Omit it to use the key's default adapter.
+`params.metadata.adapter` (or `metadata.skill`) selects the adapter for this task. When API-key auth is enabled it must name the adapter the key is provisioned for — any other adapter is rejected with HTTP 403 (`API key is not authorized for this adapter`). It only selects a different adapter when API-key auth is disabled. Omit it to use the key's adapter.
 
 **Response**
 

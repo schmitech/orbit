@@ -263,10 +263,15 @@ the default reply target when a client doesn't supply a private reply queue.
 
 ### M3. Per-message adapter override
 
-Add `"adapter": "other-adapter"` to the request body (with a valid key). Confirm
-the response reflects that adapter — the override is honored **after** the key is
-validated, and the key's system prompt id is still applied (locked in by
-`test_adapter_override_applied_after_key_validation`).
+Add `"adapter": "other-adapter"` (an adapter the key is **not** provisioned for)
+to the request body with a valid key. Confirm a `status: "failed"` envelope with
+`error: "API key is not authorized for adapter 'other-adapter'"` and that no
+pipeline run happens — keys are bound to one adapter (GHSA-q34c-4jj4-w6rg; locked
+in by `test_override_to_other_adapter_rejected`).
+
+Then set `"adapter"` to the key's own adapter. Confirm the request succeeds and the
+key's system prompt id is still applied (locked in by
+`test_override_matching_key_adapter_allowed`).
 
 ### M4. API key via AMQP header
 

@@ -10,7 +10,7 @@ For each inbound message it:
   1. Parses the request contract (unparseable -> raise -> dead-letter queue).
   2. Resolves the adapter from the API key (same rules as the REST/A2A surfaces:
      a valid key is required when a key service is configured; a per-message
-     `adapter` override is applied only after the key is validated).
+     `adapter` override must name the key's own adapter).
   3. Runs PipelineChatService.process_chat.
   4. Publishes a response envelope to the message's reply_to (falling back to the
      broker's configured results queue), correlated by correlation_id.
@@ -122,11 +122,10 @@ class MessageConsumerService:
 
         Mirrors a2a_routes._resolve_adapter / the /v1/chat key resolution: when a key
         service is configured a valid key is mandatory, and both the adapter and its
-        associated system prompt id come from the key. The per-message adapter override
-        is honored only after validation; the system prompt id (tied to the key, not the
-        adapter) is preserved regardless. When no key service is configured (auth
-        disabled), the override or 'default' is used with no prompt id. Raises
-        PermissionError on missing/invalid keys.
+        associated system prompt id come from the key. A per-message adapter override
+        naming any adapter other than the key's is rejected. When no key service is
+        configured (auth disabled), the override or 'default' is used with no prompt
+        id. Raises PermissionError on missing/invalid keys or an unauthorized override.
 
         No current_user_id is passed to get_adapter_for_api_key: broker messages
         carry only an api_key (see _handle), with no bearer token or other
@@ -152,8 +151,11 @@ class MessageConsumerService:
             # Invalid keys surface as HTTPException(401/403) from the key service.
             raise PermissionError(f"API key resolution failed: {e}")
 
-        self._check_override_available(adapter_override)
-        return (adapter_override or adapter_name or "default"), system_prompt_id
+        # Keys are bound to a single adapter; an override naming any other adapter
+        # would cross the per-tenant boundary (GHSA-q34c-4jj4-w6rg).
+        if adapter_override and adapter_override != adapter_name:
+            raise PermissionError(f"API key is not authorized for adapter '{adapter_override}'")
+        return (adapter_name or "default"), system_prompt_id
 
     def _check_override_available(self, adapter_override: Optional[str]) -> None:
         """Reject an override naming an adapter that isn't loaded (unknown or disabled).

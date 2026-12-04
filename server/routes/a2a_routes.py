@@ -183,6 +183,25 @@ async def _resolve_adapter(request: Request) -> tuple[str, Optional[str]]:
         raise HTTPException(status_code=503, detail="API key service unavailable")
 
 
+def _authorize_adapter_override(
+    api_key: Optional[str], key_adapter: str, effective_adapter: str
+) -> None:
+    """
+    Reject a `metadata.adapter`/`skill` override naming an adapter other than
+    the one the API key is provisioned for.
+
+    Each key is bound to exactly one adapter — the per-tenant isolation
+    boundary the REST endpoints enforce by deriving the adapter from the key.
+    Without this check any valid key could run retrieval against another
+    adapter's datasource (GHSA-q34c-4jj4-w6rg). Only `api_key is None` means
+    API-key auth is disabled (no boundary to enforce, so the override is
+    honored); an empty key resolved via `api_keys.allow_default` stays bound
+    to the default adapter it resolved to.
+    """
+    if api_key is not None and effective_adapter != key_adapter:
+        raise HTTPException(status_code=403, detail="API key is not authorized for this adapter")
+
+
 async def _enforce_identity_for_adapter(request: Request, adapter_name: str) -> None:
     """
     Re-check auth.require_authenticated_user against the adapter that will
@@ -307,6 +326,7 @@ async def _tasks_send(
     # Allow per-task skill/adapter override via metadata
     metadata = params.get("metadata") or {}
     effective_adapter = metadata.get("adapter") or metadata.get("skill") or adapter_name
+    _authorize_adapter_override(api_key, adapter_name, effective_adapter)
     await _enforce_identity_for_adapter(request, effective_adapter)
 
     chat_service = request.app.state.chat_service
@@ -369,6 +389,7 @@ async def _tasks_send_subscribe(
 
     metadata = params.get("metadata") or {}
     effective_adapter = metadata.get("adapter") or metadata.get("skill") or adapter_name
+    _authorize_adapter_override(api_key, adapter_name, effective_adapter)
     await _enforce_identity_for_adapter(request, effective_adapter)
 
     # Authorize before the generator starts — once streaming begins it is too late
