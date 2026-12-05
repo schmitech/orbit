@@ -24,6 +24,9 @@
 #                  endpoint, rate limited per IP. app_title sets X-Keenable-Title
 #                  (default "orbit").
 #   specstream   — requires SPECSTREAM_API_KEY
+#   webrouter    — free, no API key; WebRouter tries its keyless search backends in
+#                  turn and falls back to the next when one fails. Needs the
+#                  webrouter package (default install profile).
 #
 # ALTERNATIVE: for provider-native search (Gemini GoogleSearch grounding,
 #   OpenAI web_search_preview, xAI Grok search) in a single API call, see:
@@ -37,7 +40,7 @@
 #   filter_list:       Optional domain substring whitelist
 #   api_key:           Required for Brave, Serper, Tavily, Google PSE, Perplexity, Webz,
 #                      SpecStream
-#   endpoint_url:      All httpx-based providers (not DuckDuckGo) — overrides the
+#   endpoint_url:      All httpx-based providers (not DuckDuckGo or WebRouter) — overrides the
 #                      provider's default request URL. Full URL, path included.
 #                      Takes precedence over a provider's legacy alias (api_url/
 #                      query_url) whenever set, even if blank — a blank endpoint_url
@@ -49,7 +52,9 @@
 #   search_engine_id:  Google PSE only
 #   api_url:           Perplexity only — DEPRECATED alias for endpoint_url. Override
 #                      for custom deployments.
-#   backend:           DuckDuckGo only — auto, google, brave, etc.
+#   backend:           DuckDuckGo — auto, google, brave, etc.; WebRouter — auto (default)
+#                      or one WebRouter backend name
+#   timeout:           WebRouter only — seconds for the whole search (default: 30)
 #
 # NOTE on allowed_search_providers: a runtime-selected entry REPLACES the adapter's
 # static web_search block entirely — endpoint_url is not inherited from it. Set
@@ -350,6 +355,30 @@ adapters:
       expose_as_skill: true
       skill_name: "web-search-specstream"
       skill_description: "Search the web using SpecStream"
+      retrieval_behavior: "none"
+      formatting_style: "standard"
+      requires_api_key_validation: false
+
+  # ── WebRouter ────────────────────────────────────────────────────────────────
+  # No API key. Tries WebRouter's keyless search backends in turn and falls back
+  # to the next one when a backend fails. Search keys in the environment are not
+  # read. https://docs.webrouter.net/
+  - name: "web-search-webrouter"
+    enabled: false
+    type: "web-search"
+    datasource: "none"
+    adapter: "conversational"
+    implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+    inference_provider: "anthropic"
+    model: "claude-sonnet-5-5"
+    web_search:
+      provider: "webrouter"
+      result_count: 5
+    capabilities:
+      supports_threading: false  # Conversational/web-search adapters do not thread conversations on a retrieved dataset
+      expose_as_skill: true
+      skill_name: "web-search-webrouter"
+      skill_description: "Search the web using WebRouter"
       retrieval_behavior: "none"
       formatting_style: "standard"
       requires_api_key_validation: false

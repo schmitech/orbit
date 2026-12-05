@@ -13,7 +13,7 @@ ORBIT has two distinct web search mechanisms. They are complementary and solve d
 | **Who does the searching** | The LLM provider (Gemini, OpenAI, xAI) | A dedicated external search API |
 | **Who synthesizes the answer** | Same LLM, in the same call | Any configured LLM, in a follow-up step |
 | **Supported LLM providers** | Gemini, OpenAI, xAI only | Any (Anthropic, Ollama, OpenAI, …) |
-| **Available search backends** | Provider's own index | DuckDuckGo, Brave, SearXNG, Serper, Tavily, Google PSE, Perplexity, DeepSeek, Webz.io, Keenable, SpecStream |
+| **Available search backends** | Provider's own index | DuckDuckGo, Brave, SearXNG, Serper, Tavily, Google PSE, Perplexity, DeepSeek, Webz.io, Keenable, SpecStream, WebRouter |
 | **Citation style** | Provider-native grounding | Numbered snippet list in context |
 | **Free tier** | Depends on provider | DuckDuckGo and SearXNG (self-hosted) are free |
 | **Pipeline step** | `LLMInferenceStep` (native tool) | `WebSearchStep` → `LLMInferenceStep` |
@@ -119,6 +119,7 @@ Because searching and synthesis are decoupled, you can mix and match freely — 
 | `deepseek` | No | Yes | [DeepSeek Search API](https://api-docs.deepseek.com/guides/search/) |
 | `keenable` | Yes | No | [keenable.ai](https://keenable.ai/). Without `api_key` it calls the keyless `/v1/search/public` endpoint (1,000 requests an hour and 10 a second per IP, [docs](https://docs.keenable.ai/guides/keyless-access)); with a key, `/v1/search`. `app_title` sets the `X-Keenable-Title` app name (default `orbit`). Keenable logs requests with or without a key on its default data policy ([data privacy](https://docs.keenable.ai/data-privacy)) |
 | `specstream` | Limited | Yes | [specstream.ai](https://specstream.ai/). Calls `GET /v1/web-search` with `speed=fast`; `result_count` is clamped to 1 to 20 |
+| `webrouter` | Yes | No | The open-source [WebRouter](https://github.com/Nimbleway/webrouter) library (`webrouter` package, in the default install profile; [docs](https://docs.webrouter.net/)). Tries its keyless search backends in turn and falls back to the next one when a backend fails. It runs with `use_environment=False`, so search API keys in ORBIT's environment are never read or billed. `backend` pins one WebRouter backend (default `auto`), `timeout` sets the seconds for the whole search (default `30`), and `result_count` is clamped to 1 to 20. A query goes to whichever backend serves it |
 | `webz` | Limited | Yes | News/web results via [Webz.io News API Lite](https://webz.io/products/news-api). Exposes several distinct endpoints under the same key; `endpoint_url` only selects **among `posts`-shaped ones** — News API Lite (default) and Blogs/Forums are supported. **Reviews and Dark Web are not supported**: `search_webz` only parses the `posts` field, while those return `reviews`/`cyberDocs` respectively, so pointing `endpoint_url` at them silently returns zero results. |
 
 ### Configuration
@@ -156,11 +157,12 @@ adapters:
 | `result_count` | No | Max results to fetch (default: `5`) |
 | `filter_list` | No | List of domain substrings — only matching results are kept |
 | `api_key` | Depends | Required by Brave, Serper, Tavily, Google PSE, Perplexity, Webz, SpecStream |
-| `endpoint_url` | No | All `httpx`-based providers (not DuckDuckGo) — overrides the provider's default request URL. The full request URL, path included. |
+| `endpoint_url` | No | All `httpx`-based providers (not DuckDuckGo or WebRouter) — overrides the provider's default request URL. The full request URL, path included. |
 | `query_url` | SearXNG only | **Deprecated alias for `endpoint_url`.** Base URL of your SearXNG instance. SearXNG requires at least one of `endpoint_url`/`query_url` — neither has a hardcoded default. Both may be set at once during a migration; `endpoint_url` wins. |
 | `search_engine_id` | Google PSE only | Programmable Search Engine ID |
 | `api_url` | Perplexity only | **Deprecated alias for `endpoint_url`.** Override for custom deployments. |
-| `backend` | DuckDuckGo only | Backend to use: `auto`, `google`, `brave`, etc. |
+| `backend` | DuckDuckGo, WebRouter | DuckDuckGo: `auto`, `google`, `brave`, etc. WebRouter: `auto` (default) or one WebRouter backend name |
+| `timeout` | WebRouter only | Seconds for the whole search (default: `30`) |
 
 `endpoint_url` takes precedence whenever it's set alongside a provider's legacy alias (`api_url`/`query_url`), including when it's explicitly blank — an explicitly-set-but-empty `endpoint_url` is a configuration error, not a reason to fall back to a working legacy value. An omitted `endpoint_url` key falls through to the legacy alias (if set) or the provider's default.
 
