@@ -12,11 +12,11 @@ video_generation:
     model: "veo-3.1-generate-preview"
     aspect_ratio: "16:9"         # 16:9, 9:16, 1:1
     number_of_videos: 1
-    duration: 8                   # Veo 3.1: 4, 6, or 8 seconds
+    duration: 4                   # Veo 3.1: 4, 6, or 8 seconds
     person_generation: null  # null (omit, recommended), allow_adult, disallow — Veo 3.x preview rejects allow_adult for text-to-video with a 400
     # Timeout configuration
     timeout:
-      connect: 15000   # 15 seconds
+      connect: 30000   # 15 seconds
       total: 300000    # 5 minutes (video generation is slow)
     # Retry configuration
     retry:
@@ -31,11 +31,11 @@ video_generation:
     model: "grok-imagine-video-1.5"
     aspect_ratio: "16:9"         # 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3
     resolution: "480p"           # 480p (default, faster), 720p, or 1080p (1.5 only)
-    duration: 15                  # 1–15 seconds
+    duration: 5                  # 1–15 seconds
     # Generated videos include audio by default.
     # Timeout configuration
     timeout:
-      connect: 15000   # 15 seconds
+      connect: 30000   # 15 seconds
       total: 600000    # 10 minutes (xAI SDK default polling timeout)
     # Retry configuration
     retry:
@@ -51,10 +51,10 @@ video_generation:
     model: "bytedance/seedance-2.0-mini"
     aspect_ratio: "16:9"         # 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, 21:9, 9:21
     resolution: "720p"           # 480p, 720p, 768p, 1080p, 1K, 2K, 4K (model-dependent)
-    duration: 8                  # seconds (model-dependent)
+    duration: 10                  # seconds (model-dependent)
     # Timeout configuration (covers job submission + polling until completion)
     timeout:
-      connect: 15000   # 15 seconds
+      connect: 30000   # 15 seconds
       total: 600000    # 10 minutes
     # Retry configuration
     retry:

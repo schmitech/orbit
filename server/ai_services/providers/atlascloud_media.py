@@ -19,18 +19,34 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_API_BASE = "https://api.atlascloud.ai/api/v1"
 DEFAULT_POLL_INTERVAL_SECONDS = 3
-_FAILED_STATUSES = {"failed", "canceled", "cancelled"}
+_FAILED_STATUSES = {"failed", "canceled", "cancelled", "error", "expired", "timeout", "timed_out", "rejected"}
+
+# Errors worth retrying while polling/downloading an existing prediction.
+# Terminal job failures (AtlasCloudPredictionError) and the overall deadline
+# (TimeoutError) are deliberately not retryable.
+RETRYABLE_ERRORS = (httpx.TransportError, httpx.HTTPStatusError)
+
+
+class AtlasCloudPredictionError(Exception):
+    """A prediction reached a terminal non-success state; retrying cannot help."""
 
 
 class AtlasCloudMediaClient:
     """Submit, poll and download Atlas Cloud prediction jobs."""
 
-    def __init__(self, api_key: str, api_base: str, timeout_seconds: float, poll_interval: float):
+    def __init__(
+        self,
+        api_key: str,
+        api_base: str,
+        timeout_seconds: float,
+        poll_interval: float,
+        connect_timeout_seconds: float = 15.0,
+    ):
         self.api_base = api_base.rstrip("/")
         self.poll_interval = poll_interval
         self.client = httpx.AsyncClient(
             headers={"Authorization": f"Bearer {api_key}", "User-Agent": "orbit-atlascloud-media"},
-            timeout=httpx.Timeout(timeout_seconds, connect=15.0),
+            timeout=httpx.Timeout(timeout_seconds, connect=connect_timeout_seconds),
         )
 
     async def close(self) -> None:
@@ -62,10 +78,10 @@ class AtlasCloudMediaClient:
             if status == "completed":
                 outputs = data.get("outputs") or []
                 if not outputs:
-                    raise ValueError("Atlas Cloud prediction completed without outputs")
+                    raise AtlasCloudPredictionError("Atlas Cloud prediction completed without outputs")
                 return outputs
             if status in _FAILED_STATUSES:
-                raise ValueError(f"Atlas Cloud prediction {status}: {data.get('error') or 'no details'}")
+                raise AtlasCloudPredictionError(f"Atlas Cloud prediction {status}: {data.get('error') or 'no details'}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Atlas Cloud prediction {prediction_id} did not finish in time")
             await asyncio.sleep(self.poll_interval)

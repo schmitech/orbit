@@ -15,6 +15,7 @@ from ...connection import RetryHandler
 from ...providers.atlascloud_media import (
     DEFAULT_API_BASE,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    RETRYABLE_ERRORS,
     AtlasCloudMediaClient,
 )
 from ...services import VideoGenerationService
@@ -44,11 +45,14 @@ class AtlasCloudVideoService(VideoGenerationService):
         self.resolution = provider_config.get("resolution")
         self.duration = provider_config.get("duration")
         # Input field names differ per model (e.g. ``ratio`` vs ``aspect_ratio``,
-        # see each model's schema); anything here is forwarded as-is.
+        # see each model's schema); anything here is forwarded as-is, but only
+        # when the configured default model is used.
         self.extra_params = provider_config.get("params") or {}
         self.poll_interval = provider_config.get("poll_interval_seconds", DEFAULT_POLL_INTERVAL_SECONDS)
 
-        self._timeout_seconds = self._get_timeout_config()["total"] / 1000
+        timeout_config = self._get_timeout_config(default_connect=15000)
+        self._timeout_seconds = timeout_config["total"] / 1000
+        self._connect_timeout_seconds = timeout_config["connect"] / 1000
         retry_config = self._get_retry_config()
         self.retry_handler = RetryHandler(
             max_retries=retry_config["max_retries"],
@@ -56,23 +60,30 @@ class AtlasCloudVideoService(VideoGenerationService):
             max_wait_ms=retry_config["max_wait_ms"],
             exponential_base=retry_config["exponential_base"],
             enabled=retry_config["enabled"],
+            retry_on=RETRYABLE_ERRORS,
         )
         self.client: AtlasCloudMediaClient | None = None
+        self._init_lock = asyncio.Lock()
 
     async def initialize(self) -> bool:
-        if self.initialized:
-            return True
+        async with self._init_lock:
+            if self.initialized:
+                return True
 
-        try:
-            self.client = AtlasCloudMediaClient(
-                self.api_key, self.api_base, self._timeout_seconds, self.poll_interval
-            )
-            self.initialized = True
-            logger.debug(f"Initialized Atlas Cloud video generation service with model {self.model}")
-            return True
-        except Exception as e:  # noqa: BLE001 - provider boundary fallback
-            logger.error(f"Failed to initialize Atlas Cloud video generation service: {e}")
-            return False
+            try:
+                self.client = AtlasCloudMediaClient(
+                    self.api_key,
+                    self.api_base,
+                    self._timeout_seconds,
+                    self.poll_interval,
+                    connect_timeout_seconds=self._connect_timeout_seconds,
+                )
+                self.initialized = True
+                logger.debug(f"Initialized Atlas Cloud video generation service with model {self.model}")
+                return True
+            except Exception as e:  # noqa: BLE001 - provider boundary fallback
+                logger.error(f"Failed to initialize Atlas Cloud video generation service: {e}")
+                return False
 
     async def close(self) -> None:
         if self.client is not None:
@@ -97,19 +108,24 @@ class AtlasCloudVideoService(VideoGenerationService):
             if not await self.initialize():
                 raise ValueError("Failed to initialize Atlas Cloud video generation service")
 
-        model = kwargs.get("model") or self.model
-        duration = kwargs.get("duration", self.duration)
+        overrides = dict(kwargs)
+        model = overrides.pop("model", None) or self.model
         deadline = time.monotonic() + self._timeout_seconds
 
+        # Provider-level ``params`` are model-specific, so they only apply to the
+        # configured default model. Remaining kwargs (e.g. extra keys on an
+        # allowed_video_models entry) are forwarded as request fields.
         body = {
-            **self.extra_params,
+            **(self.extra_params if model == self.model else {}),
+            "aspect_ratio": self.aspect_ratio,
+            "resolution": self.resolution,
+            "duration": self.duration,
+            **overrides,
             "model": model,
             "prompt": prompt,
-            "aspect_ratio": kwargs.get("aspect_ratio", self.aspect_ratio),
-            "resolution": kwargs.get("resolution", self.resolution),
-            "duration": duration,
         }
         body = {k: v for k, v in body.items() if v is not None}
+        duration = body.get("duration")
 
         # Submission is NOT retried: a retry after a lost response could pay
         # for and abandon a second video. Polling and download act on the same

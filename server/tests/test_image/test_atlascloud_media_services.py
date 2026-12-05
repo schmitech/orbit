@@ -110,3 +110,131 @@ class TestAtlasCloudVideoService:
         assert result["video_bytes"] == b"vid"
         assert result["format"] == "mp4"
         assert result["media_usage"] == {"unit": "seconds", "quantity": 5}
+
+
+def _mock_client(outputs, content_type="image/png"):
+    client = MagicMock()
+    client.submit = AsyncMock(return_value="pred")
+    client.wait_for_outputs = AsyncMock(return_value=outputs)
+    client.download = AsyncMock(return_value=(b"bytes", content_type))
+    return client
+
+
+class TestAtlasCloudReviewFixes:
+    @pytest.mark.asyncio
+    async def test_video_entry_overrides_are_forwarded(self):
+        service = AtlasCloudVideoService(_video_config(model="vendor/video", params={"ratio": "16:9"}))
+        service.client = _mock_client(["https://cdn.example/x.mp4"])
+        service.initialized = True
+
+        await service.generate_video("waves", ratio="9:16")
+
+        _, body = service.client.submit.call_args.args
+        assert body["ratio"] == "9:16"
+
+    @pytest.mark.asyncio
+    async def test_global_params_skipped_for_other_model(self):
+        service = AtlasCloudVideoService(_video_config(model="vendor/video", params={"ratio": "16:9"}))
+        service.client = _mock_client(["https://cdn.example/x.mp4"])
+        service.initialized = True
+
+        await service.generate_video("waves", model="vendor/other", duration=4)
+
+        _, body = service.client.submit.call_args.args
+        assert "ratio" not in body
+        assert body["model"] == "vendor/other"
+        assert body["duration"] == 4
+
+        image = AtlasCloudImageService(_image_config(model="vendor/model", params={"extra": 1}))
+        image.client = _mock_client(["https://cdn.example/x.png"])
+        image.initialized = True
+        await image.generate_image("a cat", model="vendor/other", style="vivid")
+        _, body = image.client.submit.call_args.args
+        assert body == {"model": "vendor/other", "prompt": "a cat", "style": "vivid"}
+
+    @pytest.mark.asyncio
+    async def test_image_submit_is_bounded_by_deadline(self):
+        import asyncio
+
+        service = AtlasCloudImageService(_image_config(timeout={"connect": 1000, "total": 50}))
+        service.client = _mock_client(["https://cdn.example/x.png"])
+
+        async def slow_submit(*_):
+            await asyncio.sleep(1)
+            return "pred"
+
+        service.client.submit = AsyncMock(side_effect=slow_submit)
+        service.initialized = True
+
+        with pytest.raises(ValueError, match="submission failed"):
+            await service.generate_image("a cat")
+        service.client.wait_for_outputs.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_terminal_prediction_failure_is_not_retried(self):
+        from ai_services.providers.atlascloud_media import AtlasCloudPredictionError
+
+        service = AtlasCloudImageService(
+            _image_config(retry={"enabled": True, "max_retries": 2, "initial_wait_ms": 1})
+        )
+        service.client = _mock_client([])
+        service.client.wait_for_outputs = AsyncMock(side_effect=AtlasCloudPredictionError("failed"))
+        service.initialized = True
+
+        with pytest.raises(AtlasCloudPredictionError):
+            await service.generate_image("a cat")
+        assert service.client.wait_for_outputs.await_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["error", "expired", "timeout"])
+    async def test_other_terminal_statuses_stop_polling(self, status):
+        import time
+
+        from ai_services.providers.atlascloud_media import AtlasCloudMediaClient, AtlasCloudPredictionError
+
+        client = AtlasCloudMediaClient("k", "https://api.example", 10, poll_interval=0)
+        response = MagicMock()
+        response.json.return_value = {"data": {"status": status, "error": "bad"}}
+        client.client = MagicMock()
+        client.client.get = AsyncMock(return_value=response)
+
+        with pytest.raises(AtlasCloudPredictionError, match=status):
+            await client.wait_for_outputs("pred", time.monotonic() + 60)
+        assert client.client.get.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_connect_timeout_comes_from_config(self):
+        service = AtlasCloudImageService(_image_config(timeout={"connect": 5000, "total": 60000}))
+        await service.initialize()
+        try:
+            assert service.client.client.timeout.connect == 5.0
+            assert service.client.client.timeout.read == 60.0
+        finally:
+            await service.close()
+
+    @pytest.mark.parametrize("service_cls, config", [
+        (AtlasCloudImageService, _image_config()),
+        (AtlasCloudVideoService, _video_config()),
+    ])
+    def test_connect_timeout_defaults_to_15_seconds(self, service_cls, config):
+        assert service_cls(config)._connect_timeout_seconds == 15.0
+
+    @pytest.mark.asyncio
+    async def test_image_format_falls_back_to_url_extension(self):
+        service = AtlasCloudImageService(_image_config())
+        service.client = _mock_client(["https://cdn.example/x.webp?sig=1"], "application/octet-stream")
+        service.initialized = True
+
+        result = await service.generate_image("a cat")
+        assert result["format"] == "webp"
+
+    @pytest.mark.asyncio
+    async def test_concurrent_initialize_creates_one_client(self):
+        import asyncio
+
+        service = AtlasCloudVideoService(_video_config())
+        await asyncio.gather(service.initialize(), service.initialize())
+        first = service.client
+        assert await service.initialize() is True
+        assert service.client is first
+        await service.close()

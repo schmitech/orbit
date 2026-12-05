@@ -1,5 +1,10 @@
 # Changelog
 
+## [UNRELEASED]
+
+### Core Features
+- **Atlas Cloud image and video providers**: Added `atlascloud` as an image and video generation provider, using Atlas Cloud's async prediction API. Model-specific request fields can be set with `params` or on `allowed_image_models`/`allowed_video_models` entries. Disabled by default; requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
+
 ## [2.22.1] - 2026-12-03
 
 ### Security
