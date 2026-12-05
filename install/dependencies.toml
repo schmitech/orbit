@@ -80,6 +80,7 @@ dependencies = [
     "beautifulsoup4>=4.15.0",
     "matplotlib>=3.11.2",
     "ddgs>=9.16.1",
+    "webrouter>=0.17",  # keyless web search provider (server/web_search/providers/webrouter.py)
     "cryptography>=50.0.2",  # AES-256-GCM file encryption (server/services/file_storage/encryption.py)
     "pyotp>=2.12.2",  # TOTP generation/verification for 2FA (server/services/mfa_service.py)
     "qrcode>=8.2",  # Server-side QR code PNG rendering for 2FA enrollment (server/services/mfa_service.py)
