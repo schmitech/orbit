@@ -1,8 +1,11 @@
 import pytest
+
+pytest.importorskip("web_router")
+
 from web_router import SearchResponse
 from web_router import SearchResult as RouterResult
 from web_search.providers import webrouter as webrouter_provider
-from web_search.providers.webrouter import search_webrouter
+from web_search.providers.webrouter import close_webrouter_routers, search_webrouter
 from web_search.registry import get_provider
 
 RESULTS = [
@@ -12,16 +15,18 @@ RESULTS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _clear_routers():
+    webrouter_provider._routers.clear()
+    yield
+    webrouter_provider._routers.clear()
+
+
 def _install(monkeypatch, seen: list, results=RESULTS, error: Exception | None = None):
     class FakeRouter:
         def __init__(self, provider="auto", **kwargs):
             seen.append({"init": (provider, kwargs)})
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return None
+            self.closed = False
 
         async def search(self, query, **kwargs):
             seen.append({"search": (query, kwargs)})
@@ -29,7 +34,20 @@ def _install(monkeypatch, seen: list, results=RESULTS, error: Exception | None =
                 raise error
             return SearchResponse(query=query, provider="nimble", results=list(results))
 
+        async def aclose(self):
+            seen.append({"aclose": True})
+            self.closed = True
+
     monkeypatch.setattr("web_router.AsyncWebRouter", FakeRouter)
+    return FakeRouter
+
+
+def _inits(seen):
+    return [s["init"] for s in seen if "init" in s]
+
+
+def _searches(seen):
+    return [s["search"] for s in seen if "search" in s]
 
 
 def test_registered():
@@ -43,12 +61,70 @@ async def test_keyless_auto_ignores_environment(monkeypatch):
 
     results = await search_webrouter("query", 5)
 
-    assert seen[0]["init"] == ("auto", {"use_environment": False})
-    assert seen[1]["search"] == ("query", {"max_results": 5, "timeout": webrouter_provider.DEFAULT_TIMEOUT})
+    assert _inits(seen) == [("auto", {"provider_config": None, "use_environment": False})]
+    assert _searches(seen) == [
+        ("query", {"max_results": 5, "timeout": webrouter_provider.DEFAULT_TIMEOUT, "data_apis": False})
+    ]
     assert [r.link for r in results] == ["https://example.com/a", "https://docs.example.org/b"]
     assert results[0].title == "Result A"
     assert results[0].snippet == "snippet a"
     assert results[1].snippet is None
+
+
+@pytest.mark.asyncio
+async def test_router_is_reused_across_searches(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    await search_webrouter("one", 5)
+    await search_webrouter("two", 5)
+    await search_webrouter("three", 5, backend="keenable")
+
+    assert _inits(seen) == [
+        ("auto", {"provider_config": None, "use_environment": False}),
+        ("keenable", {"provider_config": None, "use_environment": False}),
+    ]
+    assert len(_searches(seen)) == 3
+    assert not any("aclose" in s for s in seen)
+
+
+@pytest.mark.asyncio
+async def test_close_webrouter_routers(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+    await search_webrouter("query", 5)
+    await search_webrouter("query", 5, backend="keenable")
+
+    await close_webrouter_routers()
+
+    assert sum("aclose" in s for s in seen) == 2
+    assert webrouter_provider._routers == {}
+
+    await search_webrouter("query", 5)  # a later search builds a fresh router
+    assert len(_inits(seen)) == 3
+
+
+@pytest.mark.asyncio
+async def test_close_continues_after_error(monkeypatch):
+    class Broken:
+        async def aclose(self):
+            raise RuntimeError("boom")
+
+    closed = []
+
+    class Good:
+        async def aclose(self):
+            closed.append(True)
+
+    webrouter_provider._routers.update({
+        ("a", None): webrouter_provider._Entry(Broken()),
+        ("b", None): webrouter_provider._Entry(Good()),
+    })
+
+    await close_webrouter_routers()
+
+    assert closed == [True]
+    assert webrouter_provider._routers == {}
 
 
 @pytest.mark.asyncio
@@ -58,8 +134,8 @@ async def test_backend_and_timeout(monkeypatch):
 
     assert await search_webrouter("query", 5, backend=" keenable ", timeout=12) == []
 
-    assert seen[0]["init"] == ("keenable", {"use_environment": False})
-    assert seen[1]["search"][1]["timeout"] == 12.0
+    assert _inits(seen)[0] == ("keenable", {"provider_config": None, "use_environment": False})
+    assert _searches(seen)[0][1]["timeout"] == 12.0
 
 
 @pytest.mark.asyncio
@@ -69,7 +145,54 @@ async def test_blank_backend_is_auto(monkeypatch):
 
     await search_webrouter("query", 5, backend="  ")
 
-    assert seen[0]["init"][0] == "auto"
+    assert _inits(seen)[0][0] == "auto"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [0, 0.0, -5])
+async def test_non_positive_timeout_is_rejected(monkeypatch, timeout):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    with pytest.raises(ValueError, match="timeout"):
+        await search_webrouter("query", 5, timeout=timeout)
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_api_key_goes_to_the_named_backend(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    await search_webrouter("query", 5, backend="brave", api_key=" brave-key ")
+
+    assert _inits(seen) == [
+        ("brave", {"provider_config": {"brave": {"api_key": "brave-key"}}, "use_environment": False})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_api_key_with_auto_is_rejected(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    with pytest.raises(ValueError, match="api_key"):
+        await search_webrouter("query", 5, api_key="some-key")
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_routers_are_kept_per_api_key(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    await search_webrouter("query", 5, backend="brave", api_key="key-1")
+    await search_webrouter("query", 5, backend="brave", api_key="key-2")
+    await search_webrouter("query", 5, backend="brave", api_key="key-1")
+
+    assert len(_inits(seen)) == 2
 
 
 @pytest.mark.asyncio
@@ -80,7 +203,7 @@ async def test_count_is_clamped(monkeypatch, count, expected):
 
     await search_webrouter("query", count)
 
-    assert seen[1]["search"][1]["max_results"] == expected
+    assert _searches(seen)[0][1]["max_results"] == expected
 
 
 @pytest.mark.asyncio
@@ -90,6 +213,29 @@ async def test_filter_list(monkeypatch):
     results = await search_webrouter("query", 5, filter_list=["example.org"])
 
     assert [r.link for r in results] == ["https://docs.example.org/b"]
+
+
+@pytest.mark.asyncio
+async def test_filter_list_fetches_max_then_trims_to_count(monkeypatch):
+    seen: list = []
+    many = [RouterResult(url=f"https://other{i}.com/", title=f"o{i}", description="") for i in range(10)]
+    many += [RouterResult(url=f"https://www.postgresql.org/{i}", title=f"p{i}", description="") for i in range(4)]
+    _install(monkeypatch, seen, results=many)
+
+    results = await search_webrouter("query", 2, filter_list=["postgresql.org", None])
+
+    assert _searches(seen)[0][1]["max_results"] == webrouter_provider.MAX_RESULTS
+    assert [r.link for r in results] == ["https://www.postgresql.org/0", "https://www.postgresql.org/1"]
+
+
+@pytest.mark.asyncio
+async def test_empty_filter_list_keeps_count(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    await search_webrouter("query", 3, filter_list=[None, ""])
+
+    assert _searches(seen)[0][1]["max_results"] == 3
 
 
 @pytest.mark.asyncio
@@ -111,3 +257,91 @@ async def test_environment_keys_are_not_used(monkeypatch):
 
     with pytest.raises(ConfigurationError, match="tavily"):
         await search_webrouter("query", 5, backend="tavily")
+    await close_webrouter_routers()
+
+
+@pytest.mark.asyncio
+async def test_real_router_passes_api_key_to_backend():
+    """The real library builds the keyed backend from provider_config, without reading the environment."""
+    entry = webrouter_provider._get_entry("brave", "brave-key")
+    try:
+        backend = entry.router.get_provider()  # built here, no network request
+        assert type(backend).__name__ == "BraveProvider"
+        assert backend.api_key == "brave-key"
+    finally:
+        await close_webrouter_routers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["auto", "AUTO", " Auto ", "search:auto", "SEARCH:AUTO"])
+async def test_api_key_with_any_spelling_of_auto_is_rejected(monkeypatch, backend):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    with pytest.raises(ValueError, match="api_key"):
+        await search_webrouter("query", 5, backend=backend, api_key="some-key")
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["BRAVE", "search:brave"])
+async def test_api_key_with_other_spellings_of_a_named_backend_is_allowed(monkeypatch, backend):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+
+    await search_webrouter("query", 5, backend=backend, api_key="brave-key")
+
+    assert len(_inits(seen)) == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_router_is_retired_on_next_search(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+    await search_webrouter("query", 5, backend="brave", api_key="old-key")
+    old = webrouter_provider._routers[("brave", "old-key")]
+    old.last_used -= webrouter_provider.ROUTER_IDLE_SECONDS
+
+    await search_webrouter("query", 5, backend="brave", api_key="new-key")
+
+    assert old.router.closed
+    assert list(webrouter_provider._routers) == [("brave", "new-key")]
+
+
+@pytest.mark.asyncio
+async def test_recently_used_router_is_kept(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+    await search_webrouter("query", 5)
+    await search_webrouter("query", 5, backend="keenable")
+
+    assert len(webrouter_provider._routers) == 2
+    assert not any("aclose" in s for s in seen)
+
+
+@pytest.mark.asyncio
+async def test_idle_router_with_search_in_flight_is_kept(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[])
+    await search_webrouter("query", 5)
+    busy = webrouter_provider._routers[("auto", None)]
+    busy.last_used -= webrouter_provider.ROUTER_IDLE_SECONDS
+    busy.in_flight = 1  # a search on this router has not finished yet
+
+    await search_webrouter("query", 5, backend="keenable")
+
+    assert not busy.router.closed
+    assert ("auto", None) in webrouter_provider._routers
+
+
+@pytest.mark.asyncio
+async def test_failed_search_still_releases_router(monkeypatch):
+    from web_router import WebRouterError
+
+    _install(monkeypatch, [], error=WebRouterError("all backends failed"))
+
+    with pytest.raises(WebRouterError):
+        await search_webrouter("query", 5)
+
+    assert webrouter_provider._routers[("auto", None)].in_flight == 0

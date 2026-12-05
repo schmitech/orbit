@@ -3,8 +3,11 @@
 ## [UNRELEASED]
 
 ### Core Features
-- **WebRouter web search provider**: Added `webrouter` as a keyless external search backend (`server/web_search/providers/webrouter.py`, registered in `registry.py`), with a disabled `web-search-webrouter` adapter. It falls back across WebRouter's keyless backends and ignores search keys in the environment. Adds `webrouter>=0.17` to the default install profile. No default changes.
-- **Atlas Cloud image and video providers**: Added `atlascloud` as an image and video generation provider, using Atlas Cloud's async prediction API. Model-specific request fields can be set with `params` or on `allowed_image_models`/`allowed_video_models` entries. Disabled by default; requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
+- **WebRouter web search provider**: Added `webrouter` as a keyless search backend with a disabled `web-search-webrouter` adapter. Adds `webrouter>=0.17,<0.18` to the default install profile. ([#472](https://github.com/schmitech/orbit/pull/472))
+- **Atlas Cloud image and video providers**: Added `atlascloud` as an image and video generation provider. Disabled by default; requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
+
+### Bug Fixes
+- **WebRouter provider follow-ups**: Routers are now reused across searches, so recently failed backends aren't retried first. A router idle for 10 minutes is closed on the next valid WebRouter search, or at shutdown. `filter_list` no longer returns too few results, `timeout` must be positive, and `api_key` can be set for a named backend (rejected for any spelling of `auto`). The docs now list the services that receive queries in `auto` mode.
 
 ## [2.22.1] - 2026-12-03
 

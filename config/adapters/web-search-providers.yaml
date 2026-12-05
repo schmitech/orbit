@@ -25,7 +25,10 @@
 #                  (default "orbit").
 #   specstream   — requires SPECSTREAM_API_KEY
 #   webrouter    — free, no API key; WebRouter tries its keyless search backends in
-#                  turn and falls back to the next when one fails. Needs the
+#                  turn and falls back to the next when one fails. In "auto" mode
+#                  (webrouter 0.17) queries go to these third-party services, in
+#                  order, until one answers: Nimble (keyless), Tavily (keyless),
+#                  You.com MCP, Exa MCP, Parallel MCP, Keenable /public. Needs the
 #                  webrouter package (default install profile).
 #
 # ALTERNATIVE: for provider-native search (Gemini GoogleSearch grounding,
@@ -53,8 +56,10 @@
 #   api_url:           Perplexity only — DEPRECATED alias for endpoint_url. Override
 #                      for custom deployments.
 #   backend:           DuckDuckGo — auto, google, brave, etc.; WebRouter — auto (default)
-#                      or one WebRouter backend name
-#   timeout:           WebRouter only — seconds for the whole search (default: 30)
+#                      or one WebRouter backend name. A WebRouter backend that needs a
+#                      key takes it from api_key (not allowed with auto).
+#   timeout:           WebRouter only — seconds for the whole search (default: 30, must
+#                      be positive)
 #
 # NOTE on allowed_search_providers: a runtime-selected entry REPLACES the adapter's
 # static web_search block entirely — endpoint_url is not inherited from it. Set
@@ -361,8 +366,9 @@ adapters:
 
   # ── WebRouter ────────────────────────────────────────────────────────────────
   # No API key. Tries WebRouter's keyless search backends in turn and falls back
-  # to the next one when a backend fails. Search keys in the environment are not
-  # read. https://docs.webrouter.net/
+  # to the next one when a backend fails: Nimble, Tavily, You.com MCP, Exa MCP,
+  # Parallel MCP, Keenable (third-party services that receive the user's query).
+  # Search keys in the environment are not read. https://docs.webrouter.net/
   - name: "web-search-webrouter"
     enabled: false
     type: "web-search"

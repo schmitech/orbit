@@ -422,6 +422,10 @@ class InferenceServer:
             except Exception as e:  # noqa: BLE001 - shutdown path must not crash on client pool errors
                 logger.error("Error closing MCP client pools: %s", e)
 
+        # Close the shared WebRouter routers (web search), if any were built.
+        from web_search.providers.webrouter import close_webrouter_routers
+        await close_webrouter_routers()
+
         # Create a list to collect shutdown tasks
         shutdown_tasks = []
 
