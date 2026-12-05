@@ -8,6 +8,7 @@ Available providers:
     - XAIImageService: xAI (Grok) image generation
     - OpenRouterImageService: OpenRouter image generation
     - AzureImageService: Azure OpenAI Foundry image generation
+    - AtlasCloudImageService: Atlas Cloud image generation (async prediction API)
 """
 
 import logging
@@ -23,6 +24,7 @@ _implementations = [
     ('xai_image_service', 'XAIImageService'),
     ('openrouter_image_service', 'OpenRouterImageService'),
     ('azure_image_service', 'AzureImageService'),
+    ('atlascloud_image_service', 'AtlasCloudImageService'),
 ]
 
 for module_name, class_name in _implementations:

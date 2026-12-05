@@ -1,6 +1,6 @@
 # Global image generation configuration
 image:
-  provider: "ollama"  # Default image generation provider: openai, gemini, ollama, xai, openrouter, azure
+  provider: "ollama"  # Default image generation provider: openai, gemini, ollama, xai, openrouter, azure, atlascloud
   enabled: true        # Whether image generation is enabled globally
 
 # Provider-specific configurations
@@ -129,6 +129,27 @@ image_generation:
     timeout:
       connect: 15000   # 15 seconds
       total: 120000    # 2 minutes (image generation can be slow)
+    # Retry configuration
+    retry:
+      enabled: true
+      max_retries: 2
+      initial_wait_ms: 2000
+      max_wait_ms: 30000
+      exponential_base: 2
+
+  atlascloud:
+    enabled: false
+    api_key: ${ATLASCLOUD_API_KEY}
+    # Async prediction API; model ids and per-model input fields: https://api.atlascloud.ai/api/v1/models
+    model: "openai/gpt-image-2.5-sunburst/text-to-image"
+    size: null                  # model-dependent, e.g. "1024x1024"
+    aspect_ratio: null          # model-dependent
+    quality: null               # model-dependent
+    params: {}                  # extra model-specific request fields, forwarded as-is
+    # Timeout configuration (covers job submission + polling until completion)
+    timeout:
+      connect: 15000
+      total: 180000
     # Retry configuration
     retry:
       enabled: true
