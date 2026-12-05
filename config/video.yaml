@@ -63,3 +63,24 @@ video_generation:
       initial_wait_ms: 5000
       max_wait_ms: 60000
       exponential_base: 2
+
+  atlascloud:
+    enabled: false
+    api_key: ${ATLASCLOUD_API_KEY}
+    # Async prediction API; model ids and per-model input fields: https://api.atlascloud.ai/api/v1/models
+    model: "minimax/h3-developer/text-to-video"
+    resolution: "768P"           # model-dependent
+    duration: 8                  # seconds (model-dependent)
+    params:                      # extra model-specific request fields, forwarded as-is
+      ratio: "16:9"              # this model names the aspect ratio "ratio"
+    # Timeout configuration (covers job submission + polling until completion)
+    timeout:
+      connect: 15000   # 15 seconds
+      total: 600000    # 10 minutes
+    # Retry configuration
+    retry:
+      enabled: true
+      max_retries: 1
+      initial_wait_ms: 5000
+      max_wait_ms: 60000
+      exponential_base: 2

@@ -243,6 +243,7 @@ def register_image_generation_services(config: dict[str, Any] = None) -> None:
         ("xai", "XAIImageService", "xAI (Grok)"),
         ("openrouter", "OpenRouterImageService", "OpenRouter"),
         ("azure", "AzureImageService", "Azure OpenAI"),
+        ("atlascloud", "AtlasCloudImageService", "Atlas Cloud"),
     ], config=config, config_section='image_generation', default_enabled=False)
 
 
@@ -255,6 +256,7 @@ def register_video_generation_services(config: dict[str, Any] = None) -> None:
         ("gemini", "GeminiVideoService", "Gemini"),
         ("xai", "XAIVideoService", "xAI (Grok)"),
         ("openrouter", "OpenRouterVideoService", "OpenRouter"),
+        ("atlascloud", "AtlasCloudVideoService", "Atlas Cloud"),
     ], config=config, config_section='video_generation', default_enabled=False)
 
 
