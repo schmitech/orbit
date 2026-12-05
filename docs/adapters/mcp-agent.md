@@ -706,6 +706,55 @@ turn).
 
 ## Examples
 
+### Public research — search and fetch in one turn
+
+Use a dedicated MCP agent adapter to find public sources, open a result, and cite it in the same answer. This example uses the inference model's tool calling and works with models that lack built-in web search. It is opt-in and requires no Parallel account or API key.
+
+1. Ensure `config/config.yaml` imports `mcp_clients.yaml` and `config/mcp_clients.yaml` has `mcp_clients.enabled: true`. Append this entry to its existing `mcp_clients.servers` list.
+
+   ```yaml
+   - name: "parallel"
+     transport: "http"
+     url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
+     headers:
+       User-Agent: "ORBIT"
+     enabled: true
+     allow_opportunistic: false
+   ```
+
+2. Save this as `config/adapters/parallel-public-research.yaml` and add `"adapters/parallel-public-research.yaml"` to the existing `import` list in `config/adapters.yaml`. Set the provider and model to ones you've configured that support tool calling.
+
+   ```yaml
+   adapters:
+     - name: "parallel-public-research"
+       enabled: true
+       type: "mcp_agent"
+       datasource: "none"
+       adapter: "conversational"
+       implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+       inference_provider: "ollama"
+       model: "qwen3:8b"
+       capabilities:
+         retrieval_behavior: "none"
+         mcp_servers: ["parallel"]
+   ```
+
+3. Restart ORBIT and [create an ORBIT API key](../tutorial/creating-api-keys.md) for `parallel-public-research`. Set `ORBIT_RESEARCH_KEY` to that key in your shell and send a request to `/v1/chat`.
+
+   ```bash
+   curl http://localhost:3000/v1/chat \
+     -H "Content-Type: application/json" \
+     -H "X-API-Key: ${ORBIT_RESEARCH_KEY}" \
+     -H "X-Session-ID: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
+     -d '{"messages":[{"role":"user","content":"Use web_search to find NASA’s Apollo 11 mission overview, then use web_fetch to verify the landing date. Give the date and cite the NASA URL."}]}'
+   ```
+
+Check the answer for a NASA link and the response's `sources` for `parallel__web_search` and `parallel__web_fetch` tool calls. If either call fails, check the MCP tab or server logs for connectivity and rate-limit errors before relying on the answer.
+
+Enabling the server sends discovery requests to Parallel. Tool calls then send model-generated search objectives, queries, and URLs. Use public inputs only: private chat text or links can be copied into tool arguments. Parallel gets the fixed `User-Agent: ORBIT` header. Anonymous Search and Fetch have [lower rate limits](https://docs.parallel.ai/integrations/mcp/quickstart#authentication). The ORBIT API key authenticates the local chat request.
+
+`allow_opportunistic: false` keeps Parallel out of ordinary conversational turns. The example adapter is scoped to Parallel. If you also run explicit MCP agent adapters with no server allowlist, set their `mcp_servers` lists before enabling Parallel so those adapters keep their existing scope.
+
 ### Filesystem — list the repo root
 
 The simplest test. Requires `@modelcontextprotocol/server-filesystem` configured in `mcp_clients.yaml`.
