@@ -9,6 +9,14 @@ In ``auto`` mode (webrouter 0.17) queries go to these services, in this order,
 until one answers: Nimble (keyless), Tavily (keyless), You.com MCP, Exa MCP,
 Parallel MCP and Keenable ``/public``.
 
+With ``fetch_pages`` set, the provider also reads the full text of the top
+results through WebRouter's keyless extract backends, so the LLM answers from
+the pages rather than from search snippets alone. The pages are fetched by
+these services, in this order, until one answers: Nimble (keyless), Tavily
+(keyless), Jina Reader, Firecrawl (keyless) and Keenable. This always uses the
+keyless ``auto`` router, never ``api_key``. A page that cannot be read keeps its
+snippet, and if no page can be read the search results are returned as they are.
+
 One router is kept per (backend, api_key) and reused, as the library
 recommends, so it remembers which backends recently failed or timed out. A
 router unused for ``ROUTER_IDLE_SECONDS`` becomes eligible for cleanup, which
@@ -30,6 +38,7 @@ log = logging.getLogger(__name__)
 DEFAULT_BACKEND = 'auto'
 DEFAULT_TIMEOUT = 30.0
 MAX_RESULTS = 20
+DEFAULT_MAX_PAGE_CHARS = 4000
 ROUTER_IDLE_SECONDS = 600.0
 
 
@@ -100,6 +109,8 @@ async def search_webrouter(
     backend: str | None = None,
     timeout: float | None = None,
     api_key: str | None = None,
+    fetch_pages: int | None = None,
+    max_page_chars: int | None = None,
 ) -> list[SearchResult]:
     """Search using WebRouter's keyless search backends, or one backend with ``api_key``."""
     try:
@@ -120,6 +131,16 @@ async def search_webrouter(
         timeout = float(timeout)
         if timeout <= 0:
             raise ValueError(f"webrouter: 'timeout' must be a positive number of seconds, got {timeout}")
+
+    fetch_pages = int(fetch_pages or 0)
+    if fetch_pages < 0:
+        raise ValueError(f"webrouter: 'fetch_pages' must be 0 or more, got {fetch_pages}")
+    if max_page_chars is None:
+        max_page_chars = DEFAULT_MAX_PAGE_CHARS
+    else:
+        max_page_chars = int(max_page_chars)
+        if max_page_chars <= 0:
+            raise ValueError(f"webrouter: 'max_page_chars' must be a positive number, got {max_page_chars}")
 
     count = max(1, min(int(count), MAX_RESULTS))
     domains = [f for f in (filter_list or []) if f]
@@ -148,7 +169,30 @@ async def search_webrouter(
     if domains:
         results = get_filtered_results(results, domains)[:count]
 
-    return [
+    search_results = [
         SearchResult(link=result['url'], title=result['title'], snippet=result['snippet'] or None)
         for result in results
     ]
+    if fetch_pages and search_results:
+        pages = await _read_pages([result.link for result in search_results[:fetch_pages]], timeout)
+        for result in search_results:
+            text = (pages.get(result.link) or '').strip()
+            if text:
+                result.content = text[:max_page_chars]
+    return search_results
+
+
+async def _read_pages(urls: list[str], timeout: float) -> dict[str, str]:
+    """Return the text of each page WebRouter's keyless extract backends could read, by URL."""
+    entry = _get_entry(DEFAULT_BACKEND, None)
+    entry.in_flight += 1
+    try:
+        response = await entry.router.extract(urls, timeout=timeout, data_apis=False)
+    except Exception as e:  # noqa: BLE001 - reading pages is best effort; the search results still answer
+        log.warning('WebRouter could not read the result pages, using the search snippets: %s', e)
+        return {}
+    finally:
+        entry.in_flight -= 1
+        entry.last_used = time.monotonic()
+    log.debug('WebRouter extract served by %s (%d of %d pages)', response.provider, len(response.documents), len(urls))
+    return {document.url: document.content for document in response.documents if document.content}

@@ -89,6 +89,9 @@ class WebSearchStep(PipelineStep):
             lines.append(f'URL: {result.link}')
             if result.snippet:
                 lines.append(f'Snippet: {result.snippet}')
+            if result.content:
+                lines.append('Page content:')
+                lines.append(result.content)
             lines.append('')
 
         context.formatted_context = '\n'.join(lines).rstrip()

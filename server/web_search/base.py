@@ -12,6 +12,10 @@ class SearchResult(BaseModel):
     link: str
     title: str | None
     snippet: str | None
+    # Text read from the page itself, for providers that can fetch it (WebRouter's
+    # fetch_pages option). WebSearchStep adds it to the LLM context; it is not
+    # copied into the response's sources.
+    content: str | None = None
 
 
 def resolve_endpoint_url(value: str | None, default: str | None, *, provider: str) -> str:

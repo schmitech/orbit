@@ -292,6 +292,25 @@ class TestWebSearchStepSuccess:
         assert 'https://example.com' in result.formatted_context
         assert 'Title' in result.formatted_context
 
+    @pytest.mark.asyncio
+    async def test_page_content_goes_to_context_not_sources(self):
+        from web_search.base import SearchResult
+        step = WebSearchStep(_FakeContainer())
+        ctx = ProcessingContext(message='test', adapter_name='my-adapter')
+
+        results = [
+            SearchResult(link='https://example.com/1', title='One', snippet='Snippet 1', content='Full page one.'),
+            SearchResult(link='https://example.com/2', title='Two', snippet='Snippet 2'),
+        ]
+        search_fn = AsyncMock(return_value=results)
+        with patch('web_search.registry.get_provider', return_value=search_fn):
+            result = await step.process(ctx)
+
+        assert not result.has_error()
+        assert 'Snippet 1\nPage content:\nFull page one.\n' in result.formatted_context
+        assert result.formatted_context.count('Page content:') == 1
+        assert result.sources[0] == {'title': 'One', 'url': 'https://example.com/1', 'snippet': 'Snippet 1'}
+
 
 # ---------------------------------------------------------------------------
 # base module: get_filtered_results

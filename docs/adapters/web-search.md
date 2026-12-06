@@ -162,7 +162,9 @@ adapters:
 | `search_engine_id` | Google PSE only | Programmable Search Engine ID |
 | `api_url` | Perplexity only | **Deprecated alias for `endpoint_url`.** Override for custom deployments. |
 | `backend` | DuckDuckGo, WebRouter | DuckDuckGo: `auto`, `google`, `brave`, etc. WebRouter: `auto` (default) or one WebRouter backend name; a backend that needs a key also needs `api_key` |
-| `timeout` | WebRouter only | Seconds for the whole search (default: `30`). Must be positive |
+| `timeout` | WebRouter only | Seconds for the whole search (default: `30`). Must be positive. With `fetch_pages`, the same limit applies to reading the pages |
+| `fetch_pages` | WebRouter only | Read the full text of the top N results and add it to the LLM context below each snippet (default: `0`, off). Pages are read by WebRouter's keyless extract backends, in this order until one answers: Nimble (keyless), Tavily (keyless), Jina Reader, Firecrawl (keyless) and Keenable; each receives the page URLs under its own data policy. It never uses `api_key`. A page that can't be read keeps its snippet, and if none can be read the answer uses the snippets. The response's `sources` are unchanged |
+| `max_page_chars` | WebRouter only | Characters kept from each page read with `fetch_pages` (default: `4000`). Must be positive |
 
 `endpoint_url` takes precedence whenever it's set alongside a provider's legacy alias (`api_url`/`query_url`), including when it's explicitly blank — an explicitly-set-but-empty `endpoint_url` is a configuration error, not a reason to fall back to a working legacy value. An omitted `endpoint_url` key falls through to the legacy alias (if set) or the provider's default.
 
