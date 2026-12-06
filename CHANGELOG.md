@@ -8,6 +8,7 @@
 
 ### Bug Fixes
 - **WebRouter provider follow-ups**: Routers are now reused across searches, so recently failed backends aren't retried first. A router idle for 10 minutes is closed on the next valid WebRouter search, or at shutdown. `filter_list` no longer returns too few results, `timeout` must be positive, and `api_key` can be set for a named backend (rejected for any spelling of `auto`). The docs now list the services that receive queries in `auto` mode.
+- **OpenRouter 400 `INVALID_ARGUMENT` from Google AI Studio**: Empty messages, including those left empty after blank text parts are removed, are no longer sent to OpenRouter.
 
 ## [2.22.1] - 2026-12-03
 

@@ -8,15 +8,14 @@ SDK Documentation: https://openrouter.ai/docs/sdks/python/overview
 """
 
 import logging
-from typing import Any, Optional
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from openrouter import OpenRouter
 
 from ...errors import raise_sanitized
 from ...providers.usage_reporting import UsageReportingMixin
 from ...services import InferenceService
-
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +53,7 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
             raise ValueError("OpenRouter model must be specified in configuration.")
 
         # Client will be initialized in initialize()
-        self.client: Optional[OpenRouter] = None
+        self.client: OpenRouter | None = None
 
         logger.debug(f"Configured OpenRouter service with model: {self.model}")
 
@@ -118,21 +117,36 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
         if web_search and 'plugins' not in kwargs:
             kwargs['plugins'] = [{'id': 'web'}]
 
-        messages = kwargs.pop('messages', None)
-        if messages is None:
-            messages = [{"role": "user", "content": prompt}]
-        else:
-            clean_messages = []
-            for msg in messages:
-                if isinstance(msg, dict):
-                    role = msg.get("role", "user")
-                    content = msg.get("content", "")
-                    if content is None:
-                        content = ""
-                    elif not isinstance(content, (str, list, dict)):
-                        content = str(content)
-                    clean_messages.append({"role": role, "content": content})
-            messages = clean_messages
+        messages = kwargs.pop('messages', None) or []
+        clean_messages = []
+        for msg in messages:
+            if isinstance(msg, dict):
+                role = msg.get("role", "user")
+                content = msg.get("content", "")
+                if content is None:
+                    content = ""
+                elif not isinstance(content, (str, list, dict)):
+                    content = str(content)
+                # Some upstream providers (e.g. Google AI Studio) reject empty
+                # message parts with a generic 400 INVALID_ARGUMENT, so drop them.
+                if isinstance(content, list):
+                    content = [
+                        part for part in content
+                        if not (
+                            isinstance(part, dict)
+                            and part.get("type") == "text"
+                            and not (part.get("text") or "").strip()
+                        )
+                    ]
+                if not content or (isinstance(content, str) and not content.strip()):
+                    logger.debug(f"Dropping empty '{role}' message before OpenRouter request")
+                    continue
+                clean_messages.append({"role": role, "content": content})
+        if not clean_messages:
+            if not prompt or not prompt.strip():
+                raise ValueError("OpenRouter request has no non-empty messages or prompt to send.")
+            clean_messages = [{"role": "user", "content": prompt}]
+        messages = clean_messages
 
         params = {
             "model": self.model,
@@ -150,6 +164,7 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
         if not self.initialized:
             await self.initialize()
 
+        params = None
         try:
             params = self._prepare_params(prompt, kwargs)
             response = await self.client.chat.send_async(**params)
@@ -169,8 +184,8 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
 
             return content
 
-        except Exception as e:  # noqa: BLE001 - provider boundary fallback
-            self._handle_error(e, "text generation")
+        except Exception as e:
+            self._handle_error(e, "text generation", params)
             raise
 
     async def generate_stream(self, prompt: str, **kwargs) -> AsyncGenerator[str, None]:
@@ -179,6 +194,7 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
         if not self.initialized:
             await self.initialize()
 
+        params = None
         try:
             params = self._prepare_params(prompt, kwargs)
             params['stream'] = True
@@ -205,14 +221,37 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
                     )
 
         except Exception as e:  # noqa: BLE001 - normalize provider failures
-            self._handle_error(e, "streaming generation")
+            self._handle_error(e, "streaming generation", params)
 
-    def _handle_error(self, error: Exception, operation: str) -> None:
+    @staticmethod
+    def _summarize_request(params: dict | None) -> str:
+        """Describe a request's shape for logs without including message content."""
+        if not params:
+            return "unavailable"
+        messages = []
+        for msg in params.get("messages", []):
+            content = msg.get("content")
+            if isinstance(content, str):
+                shape = f"str[{len(content)}]"
+            elif isinstance(content, list):
+                part_types = [p.get("type", "?") if isinstance(p, dict) else type(p).__name__ for p in content]
+                shape = f"list{part_types}"
+            else:
+                shape = type(content).__name__
+            messages.append(f"{msg.get('role')}:{shape}")
+        extra = sorted(k for k in params if k not in ("model", "messages", "temperature", "max_tokens", "top_p"))
+        return (
+            f"model={params.get('model')} max_tokens={params.get('max_tokens')} "
+            f"temperature={params.get('temperature')} top_p={params.get('top_p')} "
+            f"messages=[{', '.join(messages)}] extra_params={extra}"
+        )
+
+    def _handle_error(self, error: Exception, operation: str, params: dict | None = None) -> None:
         """Handle OpenRouter API errors with appropriate logging."""
         details = ""
         body = getattr(error, "body", None)
         if not body and hasattr(error, "raw_response"):
-            raw_resp = getattr(error, "raw_response")
+            raw_resp = error.raw_response
             try:
                 body = getattr(raw_resp, "text", None)
             except Exception:  # noqa: BLE001 - provider boundary fallback
@@ -220,4 +259,5 @@ class OpenRouterInferenceService(UsageReportingMixin, InferenceService):
         if body:
             details = f" - Raw response: {body}"
         logger.error(f"OpenRouter error during {operation}: {error!s}{details}")
+        logger.error(f"OpenRouter failed request shape: {self._summarize_request(params)}")
         raise_sanitized(error, provider="openrouter", operation=operation)
