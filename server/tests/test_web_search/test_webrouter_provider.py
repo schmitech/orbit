@@ -390,7 +390,8 @@ async def test_fetch_pages_reads_the_top_results(monkeypatch):
 
     [(_, urls, kwargs)] = _extracts(seen)
     assert urls == ["https://example.com/a"]
-    assert kwargs == {"timeout": 12.0, "data_apis": False}
+    assert kwargs["data_apis"] is False
+    assert 11.0 < kwargs["timeout"] <= 12.0  # the time left after the search
     assert results[0].content == "Full text of page A."
     assert results[0].snippet == "snippet a"  # the snippet is kept
     assert results[1].content is None
@@ -403,7 +404,7 @@ async def test_fetch_pages_larger_than_the_results(monkeypatch):
 
     results = await search_webrouter("query", 5, fetch_pages=10)
 
-    assert _extracts(seen)[0][1] == ["https://example.com/a", "https://docs.example.org/b"]
+    assert [urls for _, urls, _ in _extracts(seen)] == [["https://example.com/a"], ["https://docs.example.org/b"]]
     assert [r.content for r in results] == ["Full text of page A.", "Full text of page B."]
 
 
@@ -483,3 +484,216 @@ async def test_bad_page_options_are_rejected(monkeypatch, option, value):
         await search_webrouter("query", 5, **{option: value})
 
     assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_page_is_kept_when_backend_reports_another_url(monkeypatch):
+    """A redirect or normalization changes the reported URL; the page still belongs to the requested one."""
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    async def extract(self, urls, **kwargs):
+        seen.append({"extract": (self, list(urls), kwargs)})
+        [url] = urls
+        reported = url.replace("https://", "http://") + "/"
+        return ExtractResponse(provider="jina", documents=[ExtractedDocument(url=reported, content=f"text of {url}")])
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+
+    results = await search_webrouter("query", 5, fetch_pages=2)
+
+    assert [r.content for r in results] == ["text of https://example.com/a", "text of https://docs.example.org/b"]
+
+
+@pytest.mark.asyncio
+async def test_one_failed_page_does_not_drop_the_others(monkeypatch):
+    from web_router import WebRouterError
+
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    async def extract(self, urls, **kwargs):
+        seen.append({"extract": (self, list(urls), kwargs)})
+        if urls == ["https://example.com/a"]:
+            raise WebRouterError("blocked")
+        return ExtractResponse(provider="jina", documents=[ExtractedDocument(url=urls[0], content="page b")])
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+
+    results = await search_webrouter("query", 5, fetch_pages=2)
+
+    assert [r.content for r in results] == [None, "page b"]
+    assert results[0].snippet == "snippet a"
+    assert webrouter_provider._routers[("auto", None)].in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_duplicate_urls_are_read_and_attached_once(monkeypatch):
+    seen: list = []
+    dupes = [
+        RouterResult(url="https://example.com/a", title="A", description="first"),
+        RouterResult(url="https://docs.example.org/b", title="B", description=""),
+        RouterResult(url="https://example.com/a", title="A again", description="second"),
+    ]
+    _install(monkeypatch, seen, results=dupes, pages=PAGES)
+
+    results = await search_webrouter("query", 5, fetch_pages=3)
+
+    assert [urls for _, urls, _ in _extracts(seen)] == [["https://example.com/a"], ["https://docs.example.org/b"]]
+    assert [r.content for r in results] == ["Full text of page A.", "Full text of page B.", None]
+
+
+@pytest.mark.asyncio
+async def test_results_past_fetch_pages_get_no_page_text(monkeypatch):
+    seen: list = []
+    dupes = [
+        RouterResult(url="https://example.com/a", title="A", description=""),
+        RouterResult(url="https://docs.example.org/b", title="B", description=""),
+        RouterResult(url="https://example.com/a", title="A again", description=""),
+    ]
+    _install(monkeypatch, seen, results=dupes, pages=PAGES)
+
+    results = await search_webrouter("query", 5, fetch_pages=1)
+
+    assert [r.content for r in results] == ["Full text of page A.", None, None]
+
+
+@pytest.mark.asyncio
+async def test_total_page_text_is_capped(monkeypatch):
+    seen: list = []
+    many = [RouterResult(url=f"https://site{i}.com/", title=f"t{i}", description="") for i in range(4)]
+    pages = {f"https://site{i}.com/": "x" * 30000 for i in range(4)}
+    _install(monkeypatch, seen, results=many, pages=pages)
+
+    results = await search_webrouter("query", 4, fetch_pages=4, max_page_chars=30000)
+
+    lengths = [len(r.content or "") for r in results]
+    assert sum(lengths) == webrouter_provider.MAX_TOTAL_PAGE_CHARS
+    assert lengths == [30000, 10000, 0, 0]
+
+
+@pytest.mark.asyncio
+async def test_pages_get_only_the_time_left(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+    clock = iter([100.0, 125.0])  # the search took 25 of the 30 seconds
+    monkeypatch.setattr(webrouter_provider.time, "monotonic", lambda: next(clock, 125.0))
+
+    await search_webrouter("query", 5, fetch_pages=1, timeout=30)
+
+    assert _extracts(seen)[0][2]["timeout"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_no_time_left_skips_pages(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+    clock = iter([100.0, 131.0])
+    monkeypatch.setattr(webrouter_provider.time, "monotonic", lambda: next(clock, 131.0))
+
+    results = await search_webrouter("query", 5, fetch_pages=1, timeout=30)
+
+    assert _extracts(seen) == []
+    assert results[0].content is None
+    assert results[0].snippet == "snippet a"
+
+
+@pytest.mark.asyncio
+async def test_slow_page_is_cut_off_and_finished_pages_are_kept(monkeypatch):
+    """The deadline holds even when an extract call ignores its own timeout."""
+    import asyncio
+
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    async def extract(self, urls, **kwargs):
+        seen.append({"extract": (self, list(urls), kwargs)})
+        if urls == ["https://docs.example.org/b"]:
+            await asyncio.sleep(30)  # stuck, e.g. waiting on a busy thread pool
+        return ExtractResponse(provider="jina", documents=[ExtractedDocument(url=urls[0], content="page a")])
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    results = await webrouter_provider._read_pages(["https://example.com/a", "https://docs.example.org/b"], 0.2)
+
+    assert loop.time() - began < 2
+    assert results == {"https://example.com/a": "page a"}
+    assert webrouter_provider._routers[("auto", None)].in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_page_reads_are_bounded(monkeypatch):
+    import asyncio
+
+    seen: list = []
+    _install(monkeypatch, seen)
+    running = 0
+    peak = 0
+
+    async def extract(self, urls, **kwargs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return ExtractResponse(provider="jina", documents=[ExtractedDocument(url=urls[0], content="text")])
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+    urls = [f"https://site{i}.com/" for i in range(20)]
+
+    pages = await webrouter_provider._read_pages(urls, 5)
+
+    assert peak == webrouter_provider.PAGE_READ_CONCURRENCY
+    assert list(pages) == urls  # one response per URL
+
+
+@pytest.mark.asyncio
+async def test_queued_reads_get_only_the_time_left(monkeypatch):
+    import asyncio
+
+    seen: list = []
+    _install(monkeypatch, seen)
+    monkeypatch.setattr(webrouter_provider, "PAGE_READ_CONCURRENCY", 1)
+
+    async def extract(self, urls, **kwargs):
+        seen.append({"extract": (self, list(urls), kwargs)})
+        await asyncio.sleep(0.05)
+        return ExtractResponse(provider="jina", documents=[ExtractedDocument(url=urls[0], content="text")])
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+
+    await webrouter_provider._read_pages(["https://a.com/", "https://b.com/"], 5)
+
+    first, second = (kwargs["timeout"] for _, _, kwargs in _extracts(seen))
+    assert second < first <= 5
+
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_cleanup_still_releases_router(monkeypatch):
+    """The caller cancels the search while timed-out reads are still being cleaned up."""
+    import asyncio
+
+    _install(monkeypatch, [])
+    cleanup_started = asyncio.Event()
+
+    async def extract(self, urls, **kwargs):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await asyncio.Event().wait()  # slow to finish after being cancelled
+        raise AssertionError("not reached")
+
+    monkeypatch.setattr("web_router.AsyncWebRouter.extract", extract)
+
+    search = asyncio.create_task(webrouter_provider._read_pages(["https://example.com/a"], 0.05))
+    await asyncio.wait_for(cleanup_started.wait(), 2)
+    search.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await search
+    entry = webrouter_provider._routers[("auto", None)]
+    assert entry.in_flight == 0

@@ -3,13 +3,12 @@
 ## [UNRELEASED]
 
 ### Core Features
-- **WebRouter page reading**: The `webrouter` web search provider takes a new `fetch_pages` option that reads the full text of the top results through WebRouter's keyless extract backends, so answers draw on the pages rather than snippets alone (`max_page_chars` caps each page, default 4000). Off by default; the disabled `web-search-webrouter` adapter sets `fetch_pages: 3`. `SearchResult` gains an optional `content` field, which `WebSearchStep` adds to the LLM context.
-- **WebRouter web search provider**: Added `webrouter` as a keyless search backend with a disabled `web-search-webrouter` adapter. Adds `webrouter>=0.17,<0.18` to the default install profile. ([#472](https://github.com/schmitech/orbit/pull/472))
-- **Atlas Cloud image and video providers**: Added `atlascloud` as an image and video generation provider. Disabled by default; requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
+- Added **WebRouter** for keyless web search with optional full-page reading via `fetch_pages`. The adapter is disabled by default. ([#472](https://github.com/schmitech/orbit/pull/472), [#473](https://github.com/schmitech/orbit/pull/473))
+- Added **Atlas Cloud** image and video generation. Disabled by default and requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
 
 ### Bug Fixes
-- **WebRouter provider follow-ups**: Routers are now reused across searches, so recently failed backends aren't retried first. A router idle for 10 minutes is closed on the next valid WebRouter search, or at shutdown. `filter_list` no longer returns too few results, `timeout` must be positive, and `api_key` can be set for a named backend (rejected for any spelling of `auto`). The docs now list the services that receive queries in `auto` mode.
-- **OpenRouter 400 `INVALID_ARGUMENT` from Google AI Studio**: Empty messages, including those left empty after blank text parts are removed, are no longer sent to OpenRouter.
+- **WebRouter** reuses search clients, fixes domain filtering, and accepts API keys only for named backends. Page reads handle redirects, skip duplicates, and respect the search timeout and text limits. [WebRouter settings](docs/adapters/web-search.md)
+- **OpenRouter** skips empty messages to avoid Google AI Studio's `INVALID_ARGUMENT` error.
 
 ## [2.22.1] - 2026-12-03
 

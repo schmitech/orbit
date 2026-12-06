@@ -59,13 +59,15 @@
 #                      or one WebRouter backend name. A WebRouter backend that needs a
 #                      key takes it from api_key (not allowed with auto).
 #   timeout:           WebRouter only — seconds for the whole search (default: 30, must
-#                      be positive); with fetch_pages, also for reading the pages
+#                      be positive); with fetch_pages, the page reading gets only the
+#                      time left after the search
 #   fetch_pages:       WebRouter only — read the full text of the top N results and give
 #                      it to the LLM with the snippets (default: 0, off). Pages are read
 #                      by WebRouter's keyless extract backends: Nimble, Tavily, Jina
 #                      Reader, Firecrawl, Keenable (never with api_key). A page that
 #                      can't be read keeps its snippet.
-#   max_page_chars:    WebRouter only — characters kept from each page (default: 4000)
+#   max_page_chars:    WebRouter only — characters kept from each page (default: 4000);
+#                      all pages together are capped at 40,000 characters
 #
 # NOTE on allowed_search_providers: a runtime-selected entry REPLACES the adapter's
 # static web_search block entirely — endpoint_url is not inherited from it. Set

@@ -14,8 +14,11 @@ results through WebRouter's keyless extract backends, so the LLM answers from
 the pages rather than from search snippets alone. The pages are fetched by
 these services, in this order, until one answers: Nimble (keyless), Tavily
 (keyless), Jina Reader, Firecrawl (keyless) and Keenable. This always uses the
-keyless ``auto`` router, never ``api_key``. A page that cannot be read keeps its
-snippet, and if no page can be read the search results are returned as they are.
+keyless ``auto`` router, never ``api_key``. Each page is read in its own call,
+so its text belongs to the requested URL even when the backend reports another
+(after a redirect, for example). Page reading gets only the time left from
+``timeout``, and all pages together are capped at ``MAX_TOTAL_PAGE_CHARS``. A
+page that cannot be read keeps its snippet.
 
 One router is kept per (backend, api_key) and reused, as the library
 recommends, so it remembers which backends recently failed or timed out. A
@@ -26,6 +29,7 @@ is still using). With no further WebRouter searches, it stays open until
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -39,6 +43,10 @@ DEFAULT_BACKEND = 'auto'
 DEFAULT_TIMEOUT = 30.0
 MAX_RESULTS = 20
 DEFAULT_MAX_PAGE_CHARS = 4000
+MAX_TOTAL_PAGE_CHARS = 40000
+# At most this many page reads at once per search: WebRouter's own limit inside
+# one extract call (MAX_CONCURRENT_EXTRACTS in 0.17), which one-URL calls bypass.
+PAGE_READ_CONCURRENCY = 8
 ROUTER_IDLE_SECONDS = 600.0
 
 
@@ -144,6 +152,7 @@ async def search_webrouter(
 
     count = max(1, min(int(count), MAX_RESULTS))
     domains = [f for f in (filter_list or []) if f]
+    started = time.monotonic()
     await _retire_idle_routers()
     entry = _get_entry(backend, api_key)
     entry.in_flight += 1
@@ -174,25 +183,70 @@ async def search_webrouter(
         for result in results
     ]
     if fetch_pages and search_results:
-        pages = await _read_pages([result.link for result in search_results[:fetch_pages]], timeout)
-        for result in search_results:
-            text = (pages.get(result.link) or '').strip()
-            if text:
-                result.content = text[:max_page_chars]
+        # Only the first result for each URL gets its page, so a page is never sent twice.
+        to_read: dict[str, SearchResult] = {}
+        for result in search_results[:fetch_pages]:
+            to_read.setdefault(result.link, result)
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            log.warning('WebRouter search used the whole timeout; using the search snippets')
+        else:
+            pages = await _read_pages(list(to_read), remaining)
+            budget = MAX_TOTAL_PAGE_CHARS
+            for url, result in to_read.items():
+                text = (pages.get(url) or '').strip()[:min(max_page_chars, budget)]
+                if text:
+                    result.content = text
+                    budget -= len(text)
     return search_results
 
 
 async def _read_pages(urls: list[str], timeout: float) -> dict[str, str]:
-    """Return the text of each page WebRouter's keyless extract backends could read, by URL."""
+    """Return the text of each page WebRouter's keyless extract backends could read, by requested URL.
+
+    Each URL is read in its own call, so a page whose backend reports another URL
+    (after a redirect or normalization) still belongs to the URL that was asked for.
+    At most PAGE_READ_CONCURRENCY reads run at once. Reads still running when
+    ``timeout`` ends are cancelled, and the pages that finished in time are kept.
+    """
     entry = _get_entry(DEFAULT_BACKEND, None)
+    deadline = time.monotonic() + timeout
+    slots = asyncio.Semaphore(PAGE_READ_CONCURRENCY)
+
+    async def read(url: str):
+        async with slots:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('no time left')
+            return await entry.router.extract([url], timeout=left, data_apis=False)
+
+    tasks = {asyncio.ensure_future(read(url)): url for url in urls}
     entry.in_flight += 1
     try:
-        response = await entry.router.extract(urls, timeout=timeout, data_apis=False)
-    except Exception as e:  # noqa: BLE001 - reading pages is best effort; the search results still answer
-        log.warning('WebRouter could not read the result pages, using the search snippets: %s', e)
-        return {}
+        await asyncio.wait(tasks, timeout=timeout)
     finally:
-        entry.in_flight -= 1
-        entry.last_used = time.monotonic()
-    log.debug('WebRouter extract served by %s (%d of %d pages)', response.provider, len(response.documents), len(urls))
-    return {document.url: document.content for document in response.documents if document.content}
+        for task in tasks:
+            task.cancel()  # a no-op for finished reads
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            # Runs even if the caller cancels the search during this cleanup,
+            # so the router is never left marked busy.
+            entry.in_flight -= 1
+            entry.last_used = time.monotonic()
+
+    pages: dict[str, str] = {}
+    for task, url in tasks.items():
+        if task.cancelled():
+            log.warning('WebRouter did not read %s within the timeout, using its search snippet', url)
+            continue
+        if task.exception() is not None:
+            log.warning('WebRouter could not read %s, using its search snippet: %s', url, task.exception())
+            continue
+        text = next((document.content for document in task.result().documents if document.content), '')
+        if text:
+            pages[url] = text
+        else:
+            log.warning('WebRouter returned no text for %s, using its search snippet', url)
+    log.debug('WebRouter read %d of %d pages', len(pages), len(urls))
+    return pages
