@@ -59,7 +59,13 @@
 #                      or one WebRouter backend name. A WebRouter backend that needs a
 #                      key takes it from api_key (not allowed with auto).
 #   timeout:           WebRouter only — seconds for the whole search (default: 30, must
-#                      be positive)
+#                      be positive); with fetch_pages, also for reading the pages
+#   fetch_pages:       WebRouter only — read the full text of the top N results and give
+#                      it to the LLM with the snippets (default: 0, off). Pages are read
+#                      by WebRouter's keyless extract backends: Nimble, Tavily, Jina
+#                      Reader, Firecrawl, Keenable (never with api_key). A page that
+#                      can't be read keeps its snippet.
+#   max_page_chars:    WebRouter only — characters kept from each page (default: 4000)
 #
 # NOTE on allowed_search_providers: a runtime-selected entry REPLACES the adapter's
 # static web_search block entirely — endpoint_url is not inherited from it. Set
@@ -368,7 +374,9 @@ adapters:
   # No API key. Tries WebRouter's keyless search backends in turn and falls back
   # to the next one when a backend fails: Nimble, Tavily, You.com MCP, Exa MCP,
   # Parallel MCP, Keenable (third-party services that receive the user's query).
-  # Search keys in the environment are not read. https://docs.webrouter.net/
+  # Search keys in the environment are not read. fetch_pages: 3 also reads the
+  # top 3 result pages (keyless) so the answer uses their full text, not only
+  # the snippets. https://docs.webrouter.net/
   - name: "web-search-webrouter"
     enabled: false
     type: "web-search"
@@ -380,6 +388,7 @@ adapters:
     web_search:
       provider: "webrouter"
       result_count: 5
+      fetch_pages: 3  # answer from the full text of the top 3 pages, not just snippets
     capabilities:
       supports_threading: false  # Conversational/web-search adapters do not thread conversations on a retrieved dataset
       expose_as_skill: true

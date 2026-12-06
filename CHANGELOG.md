@@ -3,6 +3,7 @@
 ## [UNRELEASED]
 
 ### Core Features
+- **WebRouter page reading**: The `webrouter` web search provider takes a new `fetch_pages` option that reads the full text of the top results through WebRouter's keyless extract backends, so answers draw on the pages rather than snippets alone (`max_page_chars` caps each page, default 4000). Off by default; the disabled `web-search-webrouter` adapter sets `fetch_pages: 3`. `SearchResult` gains an optional `content` field, which `WebSearchStep` adds to the LLM context.
 - **WebRouter web search provider**: Added `webrouter` as a keyless search backend with a disabled `web-search-webrouter` adapter. Adds `webrouter>=0.17,<0.18` to the default install profile. ([#472](https://github.com/schmitech/orbit/pull/472))
 - **Atlas Cloud image and video providers**: Added `atlascloud` as an image and video generation provider. Disabled by default; requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
 

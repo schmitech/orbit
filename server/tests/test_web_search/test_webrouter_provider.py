@@ -2,7 +2,7 @@ import pytest
 
 pytest.importorskip("web_router")
 
-from web_router import SearchResponse
+from web_router import ExtractedDocument, ExtractResponse, SearchResponse
 from web_router import SearchResult as RouterResult
 from web_search.providers import webrouter as webrouter_provider
 from web_search.providers.webrouter import close_webrouter_routers, search_webrouter
@@ -22,7 +22,14 @@ def _clear_routers():
     webrouter_provider._routers.clear()
 
 
-def _install(monkeypatch, seen: list, results=RESULTS, error: Exception | None = None):
+def _install(
+    monkeypatch,
+    seen: list,
+    results=RESULTS,
+    error: Exception | None = None,
+    pages: dict[str, str] | None = None,
+    extract_error: Exception | None = None,
+):
     class FakeRouter:
         def __init__(self, provider="auto", **kwargs):
             seen.append({"init": (provider, kwargs)})
@@ -33,6 +40,13 @@ def _install(monkeypatch, seen: list, results=RESULTS, error: Exception | None =
             if error is not None:
                 raise error
             return SearchResponse(query=query, provider="nimble", results=list(results))
+
+        async def extract(self, urls, **kwargs):
+            seen.append({"extract": (self, list(urls), kwargs)})
+            if extract_error is not None:
+                raise extract_error
+            documents = [ExtractedDocument(url=url, content=(pages or {})[url]) for url in urls if url in (pages or {})]
+            return ExtractResponse(provider="jina", documents=documents)
 
         async def aclose(self):
             seen.append({"aclose": True})
@@ -48,6 +62,10 @@ def _inits(seen):
 
 def _searches(seen):
     return [s["search"] for s in seen if "search" in s]
+
+
+def _extracts(seen):
+    return [s["extract"] for s in seen if "extract" in s]
 
 
 def test_registered():
@@ -345,3 +363,123 @@ async def test_failed_search_still_releases_router(monkeypatch):
         await search_webrouter("query", 5)
 
     assert webrouter_provider._routers[("auto", None)].in_flight == 0
+
+
+# --- fetch_pages: read the top result pages -------------------------------------------------
+
+PAGES = {"https://example.com/a": "  Full text of page A.  ", "https://docs.example.org/b": "Full text of page B."}
+
+
+@pytest.mark.asyncio
+async def test_pages_are_not_read_by_default(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    results = await search_webrouter("query", 5)
+
+    assert _extracts(seen) == []
+    assert all(r.content is None for r in results)
+
+
+@pytest.mark.asyncio
+async def test_fetch_pages_reads_the_top_results(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    results = await search_webrouter("query", 5, fetch_pages=1, timeout=12)
+
+    [(_, urls, kwargs)] = _extracts(seen)
+    assert urls == ["https://example.com/a"]
+    assert kwargs == {"timeout": 12.0, "data_apis": False}
+    assert results[0].content == "Full text of page A."
+    assert results[0].snippet == "snippet a"  # the snippet is kept
+    assert results[1].content is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_pages_larger_than_the_results(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    results = await search_webrouter("query", 5, fetch_pages=10)
+
+    assert _extracts(seen)[0][1] == ["https://example.com/a", "https://docs.example.org/b"]
+    assert [r.content for r in results] == ["Full text of page A.", "Full text of page B."]
+
+
+@pytest.mark.asyncio
+async def test_page_that_cannot_be_read_keeps_its_snippet(monkeypatch):
+    _install(monkeypatch, [], pages={"https://docs.example.org/b": "Full text of page B."})
+
+    results = await search_webrouter("query", 5, fetch_pages=2)
+
+    assert results[0].content is None
+    assert results[0].snippet == "snippet a"
+    assert results[1].content == "Full text of page B."
+
+
+@pytest.mark.asyncio
+async def test_extract_error_returns_the_search_results(monkeypatch):
+    from web_router import WebRouterError
+
+    _install(monkeypatch, [], extract_error=WebRouterError("no page came back"))
+
+    results = await search_webrouter("query", 5, fetch_pages=2)
+
+    assert [r.link for r in results] == ["https://example.com/a", "https://docs.example.org/b"]
+    assert all(r.content is None for r in results)
+    assert webrouter_provider._routers[("auto", None)].in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_max_page_chars_trims_page_text(monkeypatch):
+    _install(monkeypatch, [], pages={"https://example.com/a": "x" * 50})
+
+    results = await search_webrouter("query", 5, fetch_pages=1, max_page_chars=10)
+
+    assert results[0].content == "x" * 10
+
+
+@pytest.mark.asyncio
+async def test_default_max_page_chars(monkeypatch):
+    _install(monkeypatch, [], pages={"https://example.com/a": "x" * 10_000})
+
+    results = await search_webrouter("query", 5, fetch_pages=1)
+
+    assert len(results[0].content) == webrouter_provider.DEFAULT_MAX_PAGE_CHARS
+
+
+@pytest.mark.asyncio
+async def test_pages_are_read_keyless_even_with_an_api_key(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, pages=PAGES)
+
+    await search_webrouter("query", 5, backend="brave", api_key="brave-key", fetch_pages=1)
+
+    assert _inits(seen) == [
+        ("brave", {"provider_config": {"brave": {"api_key": "brave-key"}}, "use_environment": False}),
+        ("auto", {"provider_config": None, "use_environment": False}),
+    ]
+    extract_router = _extracts(seen)[0][0]
+    assert extract_router is webrouter_provider._routers[("auto", None)].router
+
+
+@pytest.mark.asyncio
+async def test_no_results_reads_no_pages(monkeypatch):
+    seen: list = []
+    _install(monkeypatch, seen, results=[], pages=PAGES)
+
+    assert await search_webrouter("query", 5, fetch_pages=3) == []
+    assert _extracts(seen) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("option", "value"), [("fetch_pages", -1), ("max_page_chars", 0), ("max_page_chars", -5)])
+async def test_bad_page_options_are_rejected(monkeypatch, option, value):
+    seen: list = []
+    _install(monkeypatch, seen)
+
+    with pytest.raises(ValueError, match=option):
+        await search_webrouter("query", 5, **{option: value})
+
+    assert seen == []
