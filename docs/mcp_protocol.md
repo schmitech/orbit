@@ -10,7 +10,81 @@ ORBIT exposes its own REST API as an [MCP](https://modelcontextprotocol.io) serv
 - **Implementation**: [FastMCP](https://gofastmcp.com)'s `FastMCP.from_fastapi(...)`, which reflects every FastAPI route that declares an `operation_id` into an MCP tool. `POST /v1/chat` (`operation_id="chat"`) is exposed this way, so `chat` is always available as an MCP tool.
 - **Advertised via A2A**: the [A2A](a2a-protocol.md) agent card includes `extensions.mcp_url` pointing at this endpoint.
 
-## Connecting
+## Protocol versions
+
+`/mcp` serves both generations of the MCP protocol on the same URL, and picks
+one **per request** from the `MCP-Protocol-Version` header:
+
+| Revision | How a client connects | Session |
+|---|---|---|
+| `2026-07-28` | Optional `server/discover` probe. Every request carries `MCP-Protocol-Version: 2026-07-28` plus a matching `_meta` envelope in its params. | None: each request stands alone. |
+| `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` (handshake era) | `initialize` + `notifications/initialized`. The server answers with the newest version both sides support; ORBIT agrees on `2025-11-25` with current clients. | `mcp-session-id` header. |
+
+Any `MCP-Protocol-Version` outside the handshake-era list goes to the
+2026-07-28 code path. Older clients need no changes. Both eras are covered by
+`server/tests/test_server/test_mcp_mount.py`.
+
+## Connecting (2026-07-28)
+
+No handshake. Each request is self-describing: the `MCP-Protocol-Version`
+header and `Mcp-Method` header (plus `Mcp-Name` on `tools/call`) must agree
+with the JSON-RPC body and its `_meta`. This exchange was captured from the
+Python SDK (`mcp.client.Client(mode="auto")`) against `/mcp`:
+
+```bash
+# Optional probe: which versions and capabilities does the server support?
+curl -X POST http://localhost:3000/mcp \
+  -H "Host: localhost" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: server/discover" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "server/discover",
+    "params": {
+      "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "my-client", "version": "1.0"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  }'
+```
+
+The result lists `"supportedVersions": ["2026-07-28"]`, the server
+capabilities, and `serverInfo` inside `_meta`. Calling a tool:
+
+```bash
+curl -X POST http://localhost:3000/mcp \
+  -H "Host: localhost" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: chat" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "chat",
+      "arguments": {"message": "hi"},
+      "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "my-client", "version": "1.0"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  }'
+```
+
+The response is plain JSON (`Content-Type: application/json`) with
+`content`, `structuredContent` and `"resultType": "complete"`. No
+`mcp-session-id` is issued or needed.
+
+## Connecting (handshake era)
 
 ```bash
 # Handshake
@@ -23,14 +97,14 @@ curl -i -X POST http://localhost:3000/mcp \
     "id": 1,
     "method": "initialize",
     "params": {
-      "protocolVersion": "2025-06-18",
+      "protocolVersion": "2025-11-25",
       "capabilities": {},
       "clientInfo": {"name": "my-client", "version": "1.0"}
     }
   }'
 ```
 
-A successful response includes an `mcp-session-id` header and a JSON-RPC result with the negotiated `protocolVersion` and server capabilities. Reuse the `mcp-session-id` header on subsequent requests in the same session (`tools/list`, `tools/call`, etc.), per the [MCP Streamable HTTP transport spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports).
+A successful response includes an `mcp-session-id` header and a JSON-RPC result with the negotiated `protocolVersion` and server capabilities. Reuse the `mcp-session-id` header, together with `MCP-Protocol-Version: 2025-11-25`, on subsequent requests in the same session (`tools/list`, `tools/call`, etc.), per the [MCP Streamable HTTP transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Sessions exist only in the handshake era; 2026-07-28 requests don't use `mcp-session-id`.
 
 ## Capabilities
 
@@ -38,7 +112,7 @@ Currently only **tools** are exposed (one per `operation_id`-tagged FastAPI rout
 
 ## Security
 
-The `/mcp` mount bypasses ORBIT's normal `X-API-Key` middleware — MCP tool calls are unauthenticated at this layer. To guard against [DNS rebinding](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-w48q-cv73-mx4w) (a malicious webpage using a hostname that resolves to `127.0.0.1` to reach a locally-running, unauthenticated MCP server through a victim's browser), ORBIT validates the `Host` and `Origin` headers on every `/mcp` request:
+The `/mcp` mount bypasses ORBIT's normal `X-API-Key` middleware — MCP tool calls are unauthenticated at this layer. To guard against [DNS rebinding](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-w48q-cv73-mx4w) (a malicious webpage using a hostname that resolves to `127.0.0.1` to reach a locally-running, unauthenticated MCP server through a victim's browser), ORBIT validates the `Host` and `Origin` headers on every `/mcp` request, in both protocol eras:
 
 - Loopback hosts (`localhost`, `127.0.0.1`, `::1`) are always allowed.
 - Any hostname listed in `security.cors.allowed_origins` (`config.yaml`) is allowed, for deployments that front `/mcp` with a real domain.
@@ -58,6 +132,13 @@ negotiation, `tools/list`/`tools/call` schemas, session headers, DNS-rebinding
 protection, etc). It's a Node/TypeScript CLI, run via `npx` — no install step,
 no changes to this repo's Python toolchain.
 
+**Pin the runner to `0.2.0-alpha.11`.** The npm `latest` tag (`0.1.16`) has no
+2026-07-28 support and rejects that revision. The `0.2.0-alpha` line runs both
+eras. Its `--spec-version` both selects scenarios and sets the wire version:
+`2025-11-25` connects with `initialize`, `2026-07-28` sends every request with
+`MCP-Protocol-Version: 2026-07-28`. Move the pin deliberately and rerun both
+revisions when you do.
+
 ### Prerequisites
 
 - Node.js (any recent LTS; the suite is fetched on demand via `npx`)
@@ -66,25 +147,40 @@ no changes to this repo's Python toolchain.
   ./bin/orbit.sh start --config config/config.yaml
   ```
 
-### Run the full server suite
+### Run the full server suite (both protocol revisions)
 
 ```bash
-npx @modelcontextprotocol/conformance server \
+npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
   --url http://localhost:3000/mcp \
+  --spec-version 2025-11-25 \
+  --expected-failures ./conformance-baseline.yml
+
+npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
+  --url http://localhost:3000/mcp \
+  --spec-version 2026-07-28 \
   --expected-failures ./conformance-baseline.yml
 ```
+
+Both runs must end with "Baseline check passed". As of this writing the
+`2025-11-25` run fails exactly the 20 baselined scenarios and the
+`2026-07-28` run fails 13 of them. The 2026-07-28 suite drops the scenarios
+for features that revision deprecates (logging, sampling, elicitation,
+resource subscriptions).
 
 - `server` — test mode; the suite also has a `client` mode for testing an MCP
   *client* implementation (not applicable here — see the note at the top of
   this page about ORBIT's client-side MCP support instead).
 - `--url` — the endpoint under test.
-- `--expected-failures ./conformance-baseline.yml` — see below.
+- `--spec-version` — the protocol revision to test (and speak on the wire).
+- `--expected-failures ./conformance-baseline.yml` — see below. One file
+  serves both revisions.
 
 ### Run a single scenario (useful while debugging one failure)
 
 ```bash
-npx @modelcontextprotocol/conformance server \
+npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
   --url http://localhost:3000/mcp \
+  --spec-version 2026-07-28 \
   --scenario tools-list
 ```
 
@@ -94,9 +190,10 @@ npx @modelcontextprotocol/conformance server \
 |---|---|
 | `--suite active\|all\|draft\|pending` | Which scenario group to run (default `active`) |
 | `--spec-version 2025-11-25\|2026-07-28\|draft` | Target a specific MCP spec revision |
-| `--timeout <ms>` | Per-scenario timeout (default 30000) |
+| `--requirements 2026-07-28` | Run exactly the scenarios that revision requires, frozen at its release |
+| `-o, --output-dir <path>` | Save results |
 
-Results are written to `results/server-<scenario>-<timestamp>/checks.json` for each run — useful for diffing what changed between two invocations.
+With `-o`, results are written to `<path>/server-<scenario>-<timestamp>/checks.json` — useful for diffing what changed between two invocations. They record check outcomes, not the HTTP requests sent.
 
 ### The `conformance-baseline.yml` file (repo root)
 
@@ -117,14 +214,16 @@ Each entry in the checked-in file has an inline comment explaining why it's ther
 
 ### CI integration (not yet wired up)
 
-There is no `.github/workflows/` in this repo today. If/when one is added, the conformance suite ships a ready-made GitHub Action:
+There is no `.github/workflows/` in this repo today. The suite ships a GitHub Action (`modelcontextprotocol/conformance@v0.1.16`), but its newest tag is the 0.1.x runner, which can't test 2026-07-28, and the `0.2.0-alpha` releases have no git tags. Until a tagged release supports both revisions, call the pinned npm package from a step instead:
 
 ```yaml
-- uses: modelcontextprotocol/conformance@v0.1.16
-  with:
-    mode: server
-    url: http://localhost:3000/mcp
-    expected-failures: ./conformance-baseline.yml
+- name: MCP conformance
+  run: |
+    for rev in 2025-11-25 2026-07-28; do
+      npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
+        --url http://localhost:3000/mcp --spec-version "$rev" \
+        --expected-failures ./conformance-baseline.yml
+    done
 ```
 
-(pin to whatever release is current at [github.com/modelcontextprotocol/conformance/releases](https://github.com/modelcontextprotocol/conformance/releases) — `v0.1.16` was latest as of this writing).
+Switch to the Action once [a tagged release](https://github.com/modelcontextprotocol/conformance/releases) covers 2026-07-28.

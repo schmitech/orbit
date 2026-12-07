@@ -17,7 +17,7 @@ ORBIT actually stands today:
 
 | Side | Code | Protocol in use today |
 |---|---|---|
-| ORBIT as MCP **server** (`/mcp`) | `FastMCP.from_fastapi(...).http_app(path="/mcp")`, `server/inference_server.py:171-174` | **Both eras, untested.** The SDK's `StreamableHTTPSessionManager._handle_request` sends any request whose `MCP-Protocol-Version` header is outside `HANDSHAKE_PROTOCOL_VERSIONS` to `handle_modern_request`. A standalone probe of the same `from_fastapi` + `http_app` wiring answered a handshake client at `2025-11-25` **and** a `discover()` client at `2026-07-28`, and both listed and called tools. It has not been verified through ORBIT's own middleware stack, and no test or conformance run covers it. |
+| ORBIT as MCP **server** (`/mcp`) | `FastMCP.from_fastapi(...).http_app(path="/mcp")`, `server/inference_server.py:171-174` | **Both eras, verified (Phase 0) and pinned by tests (Phase 1).** The SDK's `StreamableHTTPSessionManager._handle_request` sends any request whose `MCP-Protocol-Version` header is outside `HANDSHAKE_PROTOCOL_VERSIONS` to `handle_modern_request`. Phase 0 confirmed it against a running ORBIT, through its full middleware stack: both conformance runs pass on the existing baseline, and the SDK `Client` negotiates `2025-11-25` in `legacy` mode and `2026-07-28` in `auto` mode. See [Phase 0 results](#phase-0-results-2026-12-07) and [Phase 1 results](#phase-1-results-2026-12-07). |
 | ORBIT as MCP **client** (`mcp-agent`, opportunistic `mcp_tools`, admin test-connection) | `ClientSession(...).initialize()`, `server/services/mcp_client_service.py:720-722` | **Handshake only — capped at `2025-11-25`.** `ClientSession.initialize()` always proposes `LATEST_HANDSHAKE_VERSION`, so ORBIT never speaks 2026-07-28 to any server, even one that supports it, and cannot connect to a 2026-07-28-only server at all. |
 | CLI OAuth login | `session.initialize()`, `bin/orbit/commands/mcp.py:296-297` | Handshake only, same as above. |
 | Sample CRM server (`examples/mcp-server`) | `@modelcontextprotocol/sdk` `^1.23.0` (1.29.0 installed) | Handshake only (`LATEST_PROTOCOL_VERSION = '2025-11-25'`). |
@@ -60,11 +60,14 @@ Pure measurement, no code changes. Its output decides how much of Phase 1 is
   `0.2.0-alpha` line adds the modern runner, and `0.2.0-alpha.11` includes
   `2026-07-28`. (`0.2.0-alpha.12` is the current `alpha` tag. Moving the pin
   forward is fine, but change it deliberately and rerun both eras.)
-- **Verify the first exchange of each run** rather than trusting the flag:
-  the `2025-11-25` run must open with `initialize`, and the `2026-07-28` run
-  with `server/discover` carrying `MCP-Protocol-Version: 2026-07-28`. Check
-  the runner's `results/…/checks.json` or ORBIT's request log. If the modern
-  run doesn't open with `server/discover`, its results don't count.
+- **Verify the wire version of each run** rather than trusting the flag:
+  the `2025-11-25` run must open with `initialize`. The `2026-07-28` run must
+  contain no `initialize`, and every request in it must carry
+  `MCP-Protocol-Version: 2026-07-28`. (Phase 0 found that the modern runner
+  sends requests directly with the header. It calls `server/discover` only in
+  the `dns-rebinding-protection` scenario, so "opens with `server/discover`"
+  is the wrong test.) The runner's `-o <dir>` `checks.json` files don't record
+  requests. Capture them with a logging proxy in front of `/mcp` instead.
 - **Recheck the legacy baseline on the same runner.** The existing
   `conformance-baseline.yml` was built with an unpinned 0.1.x runner and no
   explicit revision. If the pinned `2025-11-25` run disagrees with it, fix the
@@ -81,6 +84,52 @@ Pure measurement, no code changes. Its output decides how much of Phase 1 is
   (`server/middleware/mcp_host_validation_middleware.py`) and the
   ETag/compression middlewares (`server/middleware/etag_middleware.py:45`
   lists `/mcp` as a streaming path) don't interfere with modern-era requests.
+
+### Phase 0 results (2026-12-07)
+
+**Status: done.** ORBIT was started with `config/config.yaml` and checked
+with `@modelcontextprotocol/conformance@0.2.0-alpha.11` and `mcp` 2.3.0.
+No genuine protocol gaps were found, so Phase 1 is tests and docs only.
+
+| Run | Result | What was sent (logging proxy) |
+|---|---|---|
+| `--spec-version 2025-11-25 --expected-failures conformance-baseline.yml` | 45 passed, 20 failed. All 20 are in the baseline (exit 0). | 145 requests. Each session opens with `initialize` (no version header), and later requests carry `2025-11-25`. |
+| `--spec-version 2026-07-28` | 27 passed, 13 failed (exit 1 without a baseline). | 23 requests, all with `MCP-Protocol-Version: 2026-07-28`. Zero `initialize`; 2 `server/discover`. |
+| `--spec-version 2026-07-28 --expected-failures conformance-baseline.yml` | Same 13 failures. All are in the baseline (exit 0). | n/a |
+
+- **Legacy baseline recheck:** the pinned run fails exactly the 20 scenarios
+  in `conformance-baseline.yml`, no more and no fewer. The file needs no
+  change.
+- **2026-07-28 failures**, all in the "fixture doesn't exist" category and
+  all already in the existing baseline:
+  - `completion-complete`: Method not found.
+  - `tools-call-image`, `tools-call-audio`, `tools-call-embedded-resource`,
+    `tools-call-mixed-content`: no such fixture content.
+  - `tools-call-with-progress`: no progress notifications.
+  - `resources-read-text`, `resources-read-binary`,
+    `resources-templates-read`: no `test://…` resources.
+  - `prompts-get-simple`, `prompts-get-with-args`,
+    `prompts-get-embedded-resource`, `prompts-get-with-image`: no `test_*`
+    prompts.
+
+  The 2026-07-28 suite drops the deprecated `tools-call-with-logging`,
+  `tools-call-sampling`, `tools-call-elicitation`, `elicitation-*` and
+  `resources-(un)subscribe` scenarios. Their failures therefore don't appear
+  in this run.
+- **Host validation on modern requests:** in `dns-rebinding-protection`, a
+  `server/discover` with `Host: evil.example.com` and
+  `MCP-Protocol-Version: 2026-07-28` was rejected with `400`. A
+  `localhost` request with the same version was answered with `200`.
+- **SDK probe** (`mcp.client.Client` on a custom `httpx2.AsyncClient` with
+  request/response hooks, `Host: localhost:3000`):
+  - `mode="legacy"`: `initialize` → `notifications/initialized` →
+    `tools/list` (163 tools) → `tools/call health_check_health_get` returned
+    `{"status":"ok"}`. Negotiated `2025-11-25`.
+  - `mode="auto"`: `server/discover` → `tools/list` (163) → `tools/call`, the
+    same result. Negotiated `2026-07-28`, with no `initialize`.
+  - No `/mcp` response in either era carried an `ETag` or
+    `Content-Encoding`. The ETag and compression middlewares leave `/mcp`
+    alone.
 
 ## Phase 1 — Server: prove and pin dual-era support on `/mcp`
 
@@ -108,10 +157,12 @@ genuine gap Phase 0 finds gets fixed here first.
   - With `auth.require_authenticated_user: true`, `/mcp` stays unmounted for
     both eras (existing behavior, `docs/mcp_protocol.md#security`). Extend the
     current test only if it currently probes with a handshake request alone.
-- **Conformance baseline:** the CLI takes one `--expected-failures` file per
-  run. If the 2026-07-28 run's fixture-only failures differ from the current
-  list, add `conformance-baseline-2026-07-28.yml` with the same per-line
-  justification comments and the same rule: never baseline a genuine
+- **Conformance baseline:** no new file. Phase 0 showed that the 2026-07-28
+  run's failures are a subset of `conformance-baseline.yml`, and the runner
+  accepts that file for both revisions. Update only its header `Usage:` line
+  to the pinned runner and the two `--spec-version` commands. If a later
+  runner adds a 2026-07-28-only fixture scenario, add the entry to the same
+  file with the usual justification comment. Never baseline a genuine
   violation.
 - **Docs** (`docs/mcp_protocol.md`):
   - New "Protocol versions" section: `/mcp` serves `2026-07-28` (via
@@ -131,6 +182,50 @@ genuine gap Phase 0 finds gets fixed here first.
   - The "reuse `mcp-session-id`" guidance (`docs/mcp_protocol.md:33`) applies
     to the handshake era only. Say so.
   - "Conformance testing": document both runs.
+
+### Phase 1 results (2026-12-07)
+
+**Status: done.** No server code changed; Phase 0 found nothing to fix.
+
+- **Fixture:** `_build_server` in `server/tests/test_server/test_mcp_mount.py`
+  now gives the patched `RouteConfigurator` a stub `POST /v1/chat`
+  (`operation_id="chat"`) that returns `{"reply": "echo: <message>"}`.
+- **Tests added** (`test_mcp_mount.py`, 10 tests total, all passing):
+  - `TestMCPProtocolVersions`: the SDK `Client` runs against the real app
+    served by uvicorn on a free port. An in-process ASGI transport buffers
+    responses and would hang the handshake client's standalone SSE `GET`.
+    `mode="legacy"` must negotiate `2025-11-25` with `initialize` first.
+    `mode="auto"` must negotiate `2026-07-28` with `server/discover` first and
+    no `initialize`. Both must list `chat` and get `echo: hi` back from it.
+  - `TestMCPHostValidation`: modern-era (`server/discover` +
+    `MCP-Protocol-Version: 2026-07-28`) copies of the Host/Origin tests. A
+    hostile `Host` or `Origin` returns `400`, and `127.0.0.1:3000` returns
+    `200`. The allowed case proves that the rejections come from the host
+    check, not from a malformed request.
+  - `TestMCPMountDisabledByAuth`: with `auth.require_authenticated_user: true`,
+    `mcp_app` is `None` and both an `initialize` and a `server/discover`
+    request get `404`. The existing `test_mcp_auth_policy.py` covered only
+    hot reload, against a stand-in app.
+- **Conformance baseline:** unchanged apart from the header `Usage:` lines
+  (pinned runner, both `--spec-version` runs).
+- **`docs/mcp_protocol.md`:**
+  - New "Protocol versions" section.
+  - A 2026-07-28 curl example (`server/discover`, `tools/call` with `_meta`,
+    `Mcp-Method`, `Mcp-Name`), taken from an SDK capture and run as written
+    against the test app.
+  - The handshake example is bumped to `2025-11-25`, and the docs now state
+    that `mcp-session-id` applies to the handshake era only.
+  - The conformance commands are pinned to `0.2.0-alpha.11` for both
+    revisions.
+  - The flag table is fixed: `0.2.0-alpha.11` has no `--timeout`, and results
+    are written only with `-o`.
+  - The CI snippet uses `npx` with the pinned version, because the GitHub
+    Action's newest tag is `v0.1.16` and the 0.2.0 alphas have no git tags.
+- **Noticed, not changed:** the `discover` result advertises `logging`,
+  `prompts` and `resources` capabilities (with `subscribe: true`, while the
+  handshake result says `false`). These are fastmcp defaults, and ORBIT
+  defines none of them. The "Capabilities" section of `mcp_protocol.md`
+  ("only tools") still describes what is actually served.
 
 ## Phase 2 — Client: negotiate 2026-07-28 with automatic fallback
 

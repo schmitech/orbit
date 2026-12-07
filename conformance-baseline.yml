@@ -1,7 +1,11 @@
 # Expected-failures baseline for the official MCP conformance suite:
 #   https://github.com/modelcontextprotocol/conformance
 #
-# Usage:  npx @modelcontextprotocol/conformance server --url <url>/mcp --expected-failures conformance-baseline.yml
+# Usage (run once per protocol revision; this file serves both):
+#   npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server --url <url>/mcp \
+#     --spec-version 2025-11-25 --expected-failures conformance-baseline.yml
+#   npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server --url <url>/mcp \
+#     --spec-version 2026-07-28 --expected-failures conformance-baseline.yml
 # Full docs on how/why this file exists: docs/mcp_protocol.md#the-conformance-baselineyml-file-repo-root
 #
 # ORBIT's /mcp endpoint auto-generates MCP tools by reflecting the existing FastAPI
