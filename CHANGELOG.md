@@ -1,6 +1,6 @@
 # Changelog
 
-## [UNRELEASED]
+## [2.23.0] - 2026-12-07
 
 ### Core Features
 - Added **WebRouter** for keyless web search with optional full-page reading via `fetch_pages`. The adapter is disabled by default. ([#472](https://github.com/schmitech/orbit/pull/472), [#473](https://github.com/schmitech/orbit/pull/473))
