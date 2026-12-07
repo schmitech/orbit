@@ -2,6 +2,8 @@
 
 This is a small Streamable HTTP MCP server you can use to test `config/mcp_clients.yaml` without relying on the dummy Python test server from `docs/adapters/mcp-agent.md`.
 
+It is built on the v2 TypeScript MCP SDK (`@modelcontextprotocol/server`) and serves both MCP 2026-07-28 and older clients that use the `initialize` handshake (2025-11-25 and earlier) from the same tool definitions. ORBIT negotiates 2026-07-28 with it by default, or 2025-11-25 with `protocol: legacy`.
+
 It exposes synthetic CRM and revenue tools backed by deterministic Faker data:
 
 - `list_customers`
@@ -140,6 +142,10 @@ With the server running:
 cd examples/mcp-server
 MCP_URL=http://127.0.0.1:9999/mcp MCP_TOKEN=test-secret npm run smoke
 ```
+
+The smoke test runs every tool check twice: once in `auto` mode, which must
+negotiate MCP `2026-07-28`, and once in `legacy` mode, which must negotiate
+`2025-11-25`. If `auto` falls back to the older protocol, the test fails.
 
 You can also check the non-MCP health endpoint:
 

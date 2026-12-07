@@ -15,11 +15,13 @@
   },
   "dependencies": {
     "@faker-js/faker": "^10.1.0",
-    "@modelcontextprotocol/sdk": "^1.23.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
     "esbuild": "^0.25.0",
     "express": "^5.1.0",
     "pm2": "^5.4.3",
-    "zod": "^3.25.76"
+    "zod": "^4.2.0"
   },
   "engines": {
     "node": ">=20"

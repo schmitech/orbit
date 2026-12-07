@@ -1,25 +1,18 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 const url = process.env.MCP_URL || "http://127.0.0.1:9999/mcp";
 const token = process.env.MCP_TOKEN || "test-secret";
 
-const client = new Client({
-  name: "orbit-business-sample-smoke-test",
-  version: "0.1.0"
-});
+// Run every check once per protocol mode, and assert the version each one
+// negotiated: the client's "auto" mode falls back to the 2025 handshake on
+// any probe failure, so without the assertion a broken 2026-07-28 path would
+// still pass here (as legacy).
+const modes = [
+  { mode: "auto", expectedVersion: "2026-07-28" },
+  { mode: "legacy", expectedVersion: "2025-11-25" }
+];
 
-const transport = new StreamableHTTPClientTransport(new URL(url), {
-  requestInit: {
-    headers: {
-      Authorization: `Bearer ${token}`
-    }
-  }
-});
-
-try {
-  await client.connect(transport);
-
+async function runChecks(client) {
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
   console.log("Discovered tools:", names.join(", "));
@@ -152,11 +145,43 @@ try {
     throw new Error(`Expected oversized limit to be clamped to 25, got ${oversizedLimitPayload.count}`);
   }
   console.log("✓ Clamp limit assertion passed.");
+}
 
-  await client.close();
-  console.log("\nAll smoke tests passed successfully!");
-} catch (error) {
-  await client.close().catch(() => {});
-  console.error(error);
-  process.exitCode = 1;
+for (const { mode, expectedVersion } of modes) {
+  const client = new Client(
+    {
+      name: "orbit-business-sample-smoke-test",
+      version: "0.1.0"
+    },
+    { versionNegotiation: { mode } }
+  );
+
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${token}`
+      }
+    }
+  });
+
+  try {
+    await client.connect(transport);
+    const negotiated = client.getNegotiatedProtocolVersion();
+    if (negotiated !== expectedVersion) {
+      throw new Error(`${mode} mode negotiated MCP ${negotiated}, expected ${expectedVersion}.`);
+    }
+    console.log(`\n[${mode}] negotiated MCP ${negotiated}`);
+
+    await runChecks(client);
+    await client.close();
+  } catch (error) {
+    await client.close().catch(() => {});
+    console.error(`[${mode}]`, error);
+    process.exitCode = 1;
+    break;
+  }
+}
+
+if (!process.exitCode) {
+  console.log("\nAll smoke tests passed successfully in both protocol modes!");
 }

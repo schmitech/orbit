@@ -1,6 +1,6 @@
 import express from "express";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import { z } from "zod";
 import { data, money, normalize } from "./data.js";
 
@@ -32,17 +32,19 @@ function createMcpServer() {
     version: "0.1.0"
   });
 
-  server.tool(
+  server.registerTool(
     "list_customers",
-    "List synthetic customers with useful CRM fields. Filter by region, segment, industry, owner, health score, or ARR.",
     {
-      region: z.string().optional().describe("Case-insensitive region filter, for example North America, EMEA, APAC, LATAM."),
-      segment: z.string().optional().describe("Case-insensitive segment filter: SMB, Mid-Market, or Enterprise."),
-      industry: z.string().optional().describe("Case-insensitive industry filter."),
-      owner: z.string().optional().describe("Case-insensitive account owner filter."),
-      minHealthScore: z.number().int().min(0).max(100).optional(),
-      minArr: z.number().int().min(0).optional().describe("Minimum annual recurring revenue in USD."),
-      limit: z.coerce.number().int().optional().describe("Maximum number of customers to return. Values above 25 are clamped to 25.")
+      description: "List synthetic customers with useful CRM fields. Filter by region, segment, industry, owner, health score, or ARR.",
+      inputSchema: z.object({
+        region: z.string().optional().describe("Case-insensitive region filter, for example North America, EMEA, APAC, LATAM."),
+        segment: z.string().optional().describe("Case-insensitive segment filter: SMB, Mid-Market, or Enterprise."),
+        industry: z.string().optional().describe("Case-insensitive industry filter."),
+        owner: z.string().optional().describe("Case-insensitive account owner filter."),
+        minHealthScore: z.number().int().min(0).max(100).optional(),
+        minArr: z.number().int().min(0).optional().describe("Minimum annual recurring revenue in USD."),
+        limit: z.coerce.number().int().optional().describe("Maximum number of customers to return. Values above 25 are clamped to 25.")
+      })
     },
     async ({ region, segment, industry, owner, minHealthScore, minArr, limit }) => {
       const resultLimit = clampLimit(limit);
@@ -72,11 +74,13 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "get_customer_health",
-    "Get a detailed health snapshot for one synthetic customer, including risk signals and related open opportunities.",
     {
-      customerId: z.string().describe("Customer id returned by list_customers, for example cus_0007.")
+      description: "Get a detailed health snapshot for one synthetic customer, including risk signals and related open opportunities.",
+      inputSchema: z.object({
+        customerId: z.string().describe("Customer id returned by list_customers, for example cus_0007.")
+      })
     },
     async ({ customerId }) => {
       const customer = data.customers.find((row) => row.id === customerId);
@@ -102,16 +106,18 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "search_opportunities",
-    "Search synthetic sales opportunities by stage, region, owner, value, or close date.",
     {
-      stage: z.string().optional().describe("Case-insensitive stage, for example Proposal or Negotiation."),
-      region: z.string().optional(),
-      owner: z.string().optional(),
-      minAmount: z.number().int().min(0).optional(),
-      closeBefore: z.string().optional().describe("ISO date string, for example 2026-09-30."),
-      limit: z.coerce.number().int().optional().describe("Maximum number of opportunities to return. Values above 25 are clamped to 25.")
+      description: "Search synthetic sales opportunities by stage, region, owner, value, or close date.",
+      inputSchema: z.object({
+        stage: z.string().optional().describe("Case-insensitive stage, for example Proposal or Negotiation."),
+        region: z.string().optional(),
+        owner: z.string().optional(),
+        minAmount: z.number().int().min(0).optional(),
+        closeBefore: z.string().optional().describe("ISO date string, for example 2026-09-30."),
+        limit: z.coerce.number().int().optional().describe("Maximum number of opportunities to return. Values above 25 are clamped to 25.")
+      })
     },
     async ({ stage, region, owner, minAmount, closeBefore, limit }) => {
       const resultLimit = clampLimit(limit);
@@ -129,13 +135,15 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "summarize_pipeline",
-    "Summarize synthetic revenue pipeline by region, segment, and stage.",
     {
-      region: z.string().optional(),
-      segment: z.string().optional(),
-      includeClosed: z.boolean().default(false)
+      description: "Summarize synthetic revenue pipeline by region, segment, and stage.",
+      inputSchema: z.object({
+        region: z.string().optional(),
+        segment: z.string().optional(),
+        includeClosed: z.boolean().default(false)
+      })
     },
     async ({ region, segment, includeClosed }) => {
       const rows = data.opportunities
@@ -159,12 +167,14 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "build_account_plan",
-    "Build a short account follow-up plan for a customer and business objective.",
     {
-      customerId: z.string(),
-      objective: z.string().describe("Example: renewal save, executive expansion, support escalation, procurement follow-up.")
+      description: "Build a short account follow-up plan for a customer and business objective.",
+      inputSchema: z.object({
+        customerId: z.string(),
+        objective: z.string().describe("Example: renewal save, executive expansion, support escalation, procurement follow-up.")
+      })
     },
     async ({ customerId, objective }) => {
       const customer = data.customers.find((row) => row.id === customerId);
@@ -200,11 +210,13 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "get_product_telemetry",
-    "Get detailed product adoption metrics, seat utilization, and inactivity risks for a customer.",
     {
-      customerId: z.string().describe("Customer ID, e.g. cus_0007.")
+      description: "Get detailed product adoption metrics, seat utilization, and inactivity risks for a customer.",
+      inputSchema: z.object({
+        customerId: z.string().describe("Customer ID, e.g. cus_0007.")
+      })
     },
     async ({ customerId }) => {
       const customer = data.customers.find((c) => c.id === customerId);
@@ -235,17 +247,19 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "list_support_tickets",
-    "List and filter customer support tickets by customer ID, region, owner, priority, status, or SLA breach status.",
     {
-      customerId: z.string().optional().describe("Filter by specific customer ID."),
-      region: z.string().optional().describe("Filter by region (e.g. North America, EMEA)."),
-      owner: z.string().optional().describe("Filter by account owner name."),
-      priority: z.string().optional().describe("Filter priority: P1 - Critical, P2 - High, P3 - Medium, or P4 - Low."),
-      status: z.string().optional().describe("Filter status: open, in_progress, or resolved."),
-      slaBreachedOnly: z.boolean().optional().describe("Set true to only return SLA breached tickets."),
-      limit: z.coerce.number().int().optional().describe("Maximum tickets to return (max 25).")
+      description: "List and filter customer support tickets by customer ID, region, owner, priority, status, or SLA breach status.",
+      inputSchema: z.object({
+        customerId: z.string().optional().describe("Filter by specific customer ID."),
+        region: z.string().optional().describe("Filter by region (e.g. North America, EMEA)."),
+        owner: z.string().optional().describe("Filter by account owner name."),
+        priority: z.string().optional().describe("Filter priority: P1 - Critical, P2 - High, P3 - Medium, or P4 - Low."),
+        status: z.string().optional().describe("Filter status: open, in_progress, or resolved."),
+        slaBreachedOnly: z.boolean().optional().describe("Set true to only return SLA breached tickets."),
+        limit: z.coerce.number().int().optional().describe("Maximum tickets to return (max 25).")
+      })
     },
     async ({ customerId, region, owner, priority, status, slaBreachedOnly, limit }) => {
       const resultLimit = clampLimit(limit);
@@ -262,11 +276,13 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "get_support_ticket",
-    "Get one synthetic support ticket by id. Use this to read a ticket before updating or deleting it.",
     {
-      ticketId: z.string().describe("Support ticket id returned by list_support_tickets, for example tkt_0001.")
+      description: "Get one synthetic support ticket by id. Use this to read a ticket before updating or deleting it.",
+      inputSchema: z.object({
+        ticketId: z.string().describe("Support ticket id returned by list_support_tickets, for example tkt_0001.")
+      })
     },
     async ({ ticketId }) => {
       const ticket = data.supportTickets.find((row) => row.id === ticketId);
@@ -278,15 +294,17 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "create_support_ticket",
-    "Create a synthetic support ticket for an existing customer. Returns the new ticket, including its server-assigned id. This changes only the sample server's in-memory data.",
     {
-      customerId: z.string().describe("Customer id to create the ticket for, for example cus_0007."),
-      subject: z.string().trim().min(1).max(300).describe("A concise description of the support issue."),
-      priority: z.enum(["P1 - Critical", "P2 - High", "P3 - Medium", "P4 - Low"]).default("P3 - Medium"),
-      status: z.enum(["open", "in_progress", "resolved"]).default("open"),
-      slaBreached: z.boolean().default(false).describe("Whether this ticket has already breached its SLA.")
+      description: "Create a synthetic support ticket for an existing customer. Returns the new ticket, including its server-assigned id. This changes only the sample server's in-memory data.",
+      inputSchema: z.object({
+        customerId: z.string().describe("Customer id to create the ticket for, for example cus_0007."),
+        subject: z.string().trim().min(1).max(300).describe("A concise description of the support issue."),
+        priority: z.enum(["P1 - Critical", "P2 - High", "P3 - Medium", "P4 - Low"]).default("P3 - Medium"),
+        status: z.enum(["open", "in_progress", "resolved"]).default("open"),
+        slaBreached: z.boolean().default(false).describe("Whether this ticket has already breached its SLA.")
+      })
     },
     async ({ customerId, subject, priority, status, slaBreached }) => {
       const customer = data.customers.find((row) => row.id === customerId);
@@ -313,15 +331,17 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "update_support_ticket",
-    "Update the mutable fields of a synthetic support ticket. Read the ticket first when the current state matters. This changes only the sample server's in-memory data.",
     {
-      ticketId: z.string().describe("Support ticket id to update, for example tkt_0001."),
-      subject: z.string().trim().min(1).max(300).optional(),
-      priority: z.enum(["P1 - Critical", "P2 - High", "P3 - Medium", "P4 - Low"]).optional(),
-      status: z.enum(["open", "in_progress", "resolved"]).optional(),
-      slaBreached: z.boolean().optional()
+      description: "Update the mutable fields of a synthetic support ticket. Read the ticket first when the current state matters. This changes only the sample server's in-memory data.",
+      inputSchema: z.object({
+        ticketId: z.string().describe("Support ticket id to update, for example tkt_0001."),
+        subject: z.string().trim().min(1).max(300).optional(),
+        priority: z.enum(["P1 - Critical", "P2 - High", "P3 - Medium", "P4 - Low"]).optional(),
+        status: z.enum(["open", "in_progress", "resolved"]).optional(),
+        slaBreached: z.boolean().optional()
+      })
     },
     async ({ ticketId, subject, priority, status, slaBreached }) => {
       const ticket = data.supportTickets.find((row) => row.id === ticketId);
@@ -344,11 +364,13 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "delete_support_ticket",
-    "Permanently delete one synthetic support ticket by id. Use only after the user has clearly requested removal; this changes only the sample server's in-memory data.",
     {
-      ticketId: z.string().describe("Support ticket id to delete, for example tkt_0001.")
+      description: "Permanently delete one synthetic support ticket by id. Use only after the user has clearly requested removal; this changes only the sample server's in-memory data.",
+      inputSchema: z.object({
+        ticketId: z.string().describe("Support ticket id to delete, for example tkt_0001.")
+      })
     },
     async ({ ticketId }) => {
       const ticketIndex = data.supportTickets.findIndex((row) => row.id === ticketId);
@@ -361,12 +383,14 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "simulate_churn_risk_scenario",
-    "Run hypothetical churn & ARR impact simulations based on current health score, seat utilization, and support escalations.",
     {
-      customerId: z.string().describe("Customer ID to model."),
-      arrImpactPct: z.number().min(0).max(100).optional().default(100).describe("Percentage of ARR affected if renewed at risk (0-100%).")
+      description: "Run hypothetical churn & ARR impact simulations based on current health score, seat utilization, and support escalations.",
+      inputSchema: z.object({
+        customerId: z.string().describe("Customer ID to model."),
+        arrImpactPct: z.number().min(0).max(100).optional().default(100).describe("Percentage of ARR affected if renewed at risk (0-100%).")
+      })
     },
     async ({ customerId, arrImpactPct }) => {
       const customer = data.customers.find((c) => c.id === customerId);
@@ -406,11 +430,13 @@ function createMcpServer() {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "get_sales_rep_performance",
-    "Get quota attainment, active pipeline health, and support ticket burden for account representatives.",
     {
-      owner: z.string().optional().describe("Case-insensitive account owner filter.")
+      description: "Get quota attainment, active pipeline health, and support ticket burden for account representatives.",
+      inputSchema: z.object({
+        owner: z.string().optional().describe("Case-insensitive account owner filter.")
+      })
     },
     async ({ owner }) => {
       const reps = data.salesReps
@@ -517,32 +543,16 @@ app.get("/health", (_req, res) => {
   });
 });
 
-app.all(MCP_PATH, requireBearerToken, async (req, res) => {
-  if (req.method !== "POST") {
-    res.set("Allow", "POST").status(405).json({ error: "Method Not Allowed" });
-    return;
-  }
-
-  const server = createMcpServer();
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined
-  });
-
-  res.on("close", () => {
-    transport.close();
-    server.close();
-  });
-
-  try {
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
-  } catch (error) {
-    console.error("[mcp-server] request failed", error);
-    if (!res.headersSent) {
-      res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
-    }
-  }
+// One handler serves both protocol eras from the same tool definitions:
+// MCP 2026-07-28 (server/discover, per-request _meta) natively, and 2025-era
+// clients (initialize) through the SDK's stateless legacy fallback. Each
+// request gets a fresh McpServer from createMcpServer.
+const mcpHandler = createMcpHandler(createMcpServer, {
+  onerror: (error) => console.error("[mcp-server] request failed", error)
 });
+const nodeMcpHandler = toNodeHandler(mcpHandler);
+
+app.all(MCP_PATH, requireBearerToken, (req, res) => nodeMcpHandler(req, res, req.body));
 
 const httpServer = app.listen(PORT, HOST, () => {
   console.log(`[mcp-server] listening on http://${HOST}:${PORT}${MCP_PATH}`);
@@ -556,8 +566,12 @@ httpServer.on("error", (error) => {
   process.exitCode = 1;
 });
 
+// Close the MCP handler first: it ends open 2026-07-28 streams (such as a
+// client's subscriptions/listen for tool-list changes), which otherwise stay
+// open until the client disconnects and keep httpServer.close() waiting.
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => {
+  process.on(signal, async () => {
+    await mcpHandler.close();
     httpServer.close(() => {
       process.exit(0);
     });
