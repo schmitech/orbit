@@ -22,7 +22,7 @@ from services.cache_backends.base import CircuitBreaker
 
 
 class MCPConnection:
-    """A live, initialized MCP session plus the exit stack that tears down
+    """A live, connected MCP client (`mcp.client.Client`) plus the exit stack that tears down
     its transport (subprocess or HTTP client) when closed."""
 
     def __init__(self, session: Any, stack: Any):

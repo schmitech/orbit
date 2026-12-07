@@ -394,9 +394,42 @@ loosening the budget for a fast local filesystem server:
 | `max_tool_iterations` | `5` | See below |
 | `pool_size` | `2` | Warm connections (subprocess+session for stdio, HTTP session for http) kept per server and reused across calls. `0` disables pooling — every call opens and tears down its own one-shot connection |
 | `pool_idle_timeout` | `300` | Seconds a pooled connection may sit idle before it is discarded and rebuilt on next use. `0` disables idle eviction |
+| `protocol` | `auto` | How ORBIT negotiates the MCP protocol version with that server. See [Protocol versions](#protocol-versions) |
 
 `enabled` is **not** overridable in this sense: the top-level `mcp_clients.enabled`
 gates MCP entirely, while each server's own `enabled` toggles that one server.
+
+### Protocol versions
+
+ORBIT speaks both generations of MCP to the servers it connects to:
+
+- **`protocol: auto`** (default): ORBIT first sends the 2026-07-28
+  `server/discover` probe. A server that supports 2026-07-28 answers it, and
+  every later request carries the 2026-07-28 headers and `_meta`. A server
+  that only speaks the older protocol answers the probe with an error, and
+  ORBIT falls back to the `initialize` handshake (`2025-11-25` with current
+  servers). This fallback is immediate, so older servers need no changes.
+- **`protocol: legacy`**: ORBIT skips the probe and sends `initialize`
+  directly.
+
+**Limitation of `auto`:** a server that *ignores* `server/discover`
+(sends no reply at all, rather than an error) will not connect. The MCP SDK
+waits 10 seconds for the probe before falling back, which is longer than
+`discovery_timeout` (5 seconds by default). ORBIT logs:
+
+```
+MCP server '<name>': tool discovery timed out after 5s. If this server ignores the
+2026-07-28 `server/discover` probe, set `protocol: legacy` on its mcp_clients.yaml entry.
+```
+
+Set `protocol: legacy` on that server's entry (or from the admin panel's
+**Protocol** setting). Raising `discovery_timeout` instead is not
+recommended: it would hide a 10-second fallback behind slower discovery for
+that server on every dial.
+
+The version each server actually negotiated is shown as `protocol_version`
+in the admin panel's server status (`GET /admin/mcp/servers`) and in
+`GET /admin/mcp/tools`.
 
 Two settings are per-request rather than per-call, so they resolve across every
 server a request can reach:
@@ -1223,6 +1256,12 @@ Set `mcp_clients.enabled: true` in `config/mcp_clients.yaml` (or wherever `mcp_c
 - Check that at least one server entry has `enabled: true`.
 - For stdio servers, verify the command is on `$PATH` (e.g. `which npx`).
 - Check server startup logs — the manager logs `MCP server '<name>': discovered N tools` on first use.
+
+### Tool discovery times out on a server that works with other clients
+
+If the log shows `tool discovery timed out ... set protocol: legacy`, the
+server most likely ignores the 2026-07-28 `server/discover` probe. Set
+`protocol: legacy` on its entry. See [Protocol versions](#protocol-versions).
 
 ### Tool calls time out
 

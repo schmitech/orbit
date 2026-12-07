@@ -52,6 +52,18 @@ _SAFE_ENV_KEYS = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
                   "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TERM"}
 
 
+_PROTOCOL_MODES = ("auto", "legacy")
+
+
+def _coerce_protocol(value: Any) -> str:
+    """Coerce a `protocol` setting; an unknown value raises so _coerce falls
+    back to the next level down with a warning."""
+    mode = str(value).strip().lower()
+    if mode not in _PROTOCOL_MODES:
+        raise ValueError(f"protocol must be one of {_PROTOCOL_MODES}")
+    return mode
+
+
 def _compat_attr(obj: Any, snake_name: str, camel_name: str, default: Any = None) -> Any:
     """Read `snake_name` (MCP 2.x) off `obj`, falling back to `camel_name`
     (MCP 1.x) — the SDK renamed several fields to snake_case, and this lets
@@ -118,10 +130,17 @@ class MCPClientManager:
         # governs how long the connection-pool circuit breaker stays open
         # after a failed connection attempt.
         "discovery_retry_interval": (lambda v: max(0, int(v)), 30),
-        # Discovery is only initialize + tools/list, so it gets a much tighter
-        # budget than tool_timeout (which is sized for real tool work).  This
-        # bounds how long a request can stall on an unreachable server.
+        # Discovery is only protocol negotiation (server/discover, or the
+        # initialize handshake) + tools/list, so it gets a much tighter budget
+        # than tool_timeout (which is sized for real tool work).  This bounds
+        # how long a request can stall on an unreachable server.
         "discovery_timeout": (int, 5),
+        # Protocol negotiation. "auto" probes `server/discover` (2026-07-28)
+        # and falls back to the `initialize` handshake when the server rejects
+        # the probe. "legacy" skips the probe and sends `initialize` directly —
+        # needed for a server that ignores the probe without replying, since
+        # the SDK waits 10s for it, longer than discovery_timeout.
+        "protocol": (_coerce_protocol, "auto"),
         "max_tool_iterations": (int, 5),
         # Cap on tool result text injected into the model context (not just
         # preview). Prevents unbounded context growth and limits
@@ -166,8 +185,12 @@ class MCPClientManager:
 
         # cache: server_name -> list of OpenAI-format tool dicts
         self._tools_cache: dict[str, list[dict[str, Any]]] = {}
+        # server_name -> the MCP protocol version the last successful
+        # connection negotiated ("2026-07-28", or a handshake-era version such
+        # as "2025-11-25" when the server fell back). Admin-panel visibility.
+        self._server_protocol_versions: dict[str, str] = {}
         # server_name -> the free-text `instructions` the server returned at
-        # MCP `initialize` (server-authored guidance for the whole toolset,
+        # MCP `server/discover` or `initialize` (server-authored guidance for the whole toolset,
         # separate from any one tool's description). Admin-panel/diagnostic
         # visibility only — third-party server content, so it is never fed
         # into a model prompt or otherwise used for tool-use decisions.
@@ -250,14 +273,28 @@ class MCPClientManager:
             return self._coerce(key, server_config[key], fallback=default)
         return default
 
+    def _protocol_for(self, server_config: dict[str, Any]) -> str:
+        """`protocol` for this connection, read from the config actually being
+        dialed: the admin test-connection passes an unsaved entry that isn't
+        in _server_configs, so setting() alone would miss its value."""
+        default = self.setting(server_config.get("name", ""), "protocol")
+        if "protocol" in server_config:
+            return self._coerce("protocol", server_config["protocol"], fallback=default)
+        return default
+
     def is_reachable(self, server_name: str) -> bool:
         """Whether the server's circuit breaker is currently closed (i.e. not
         marked as failed). Servers never discovered yet are reported reachable."""
         pool = self._pools.get(server_name)
         return pool is None or pool.is_reachable()
 
+    def server_protocol_version(self, server_name: str) -> str | None:
+        """The protocol version the last successful connection to this server
+        negotiated, or None if it has never connected."""
+        return self._server_protocol_versions.get(server_name)
+
     def server_instructions(self, server_name: str) -> Optional[str]:
-        """The server's self-described `instructions` from MCP `initialize`,
+        """The server's self-described `instructions` from MCP `server/discover` or `initialize`,
         if any connection has negotiated one. Admin-panel display only — see
         the field comment on `_server_instructions`."""
         return self._server_instructions.get(server_name)
@@ -445,6 +482,7 @@ class MCPClientManager:
         async with self._cache_lock:
             self._tools_cache.pop(name, None)
             self._server_instructions.pop(name, None)
+            self._server_protocol_versions.pop(name, None)
             self._tool_annotations.pop(name, None)
             self._derived_caches_dirty = True
             if entry is None or not entry.get("enabled", True):
@@ -570,6 +608,23 @@ class MCPClientManager:
                 if annotations
             }
             logger.info("MCP server '%s': discovered %d tools", server_name, len(tools))
+        except TimeoutError:
+            # In "auto" mode a handshake-era server that ignores the
+            # `server/discover` probe (never replies) can't connect inside
+            # this budget: the SDK waits 10s for the probe before falling
+            # back to `initialize`. Name the fix, since nothing else points
+            # at it.
+            hint = (
+                " If this server ignores the 2026-07-28 `server/discover` probe, set "
+                "`protocol: legacy` on its mcp_clients.yaml entry."
+                if self.setting(server_name, "protocol") == "auto" else ""
+            )
+            logger.warning(
+                "MCP server '%s': tool discovery timed out after %ss.%s",
+                server_name, self.setting(server_name, "discovery_timeout"), hint,
+            )
+            self._tools_cache[server_name] = []
+            self._tool_annotations[server_name] = {}
         except Exception as exc:  # noqa: BLE001 - MCP SDK collapses transport errors into one generic type
             # The MCP SDK's Streamable HTTP transport collapses every non-2xx
             # response into the same generic JSON-RPC error ("Server returned
@@ -618,9 +673,18 @@ class MCPClientManager:
         await asyncio.gather(*(p.drain() for p in pools), return_exceptions=True)
 
     async def _create_connection(self, server_config: dict[str, Any]) -> MCPConnection:
-        """Build and initialize a new MCP session that stays open until its
-        stack is closed (i.e. does not tear down when this call returns)."""
-        from mcp.client.session import ClientSession
+        """Build and connect a new MCP client that stays open until its stack
+        is closed (i.e. does not tear down when this call returns).
+
+        The connection is an `mcp.client.Client`: in "auto" mode it probes
+        `server/discover` (2026-07-28) and falls back to the `initialize`
+        handshake; in "legacy" mode it sends `initialize` directly (see the
+        `protocol` setting). ORBIT still builds the transport itself, so its
+        HTTP hooks, OAuth provider and stdio env scrubbing stay on the wire
+        path. `Client.call_tool` also recovers from a 2026-07-28
+        HEADER_MISMATCH by re-listing tools, which a pooled connection that
+        never ran `tools/list` itself relies on."""
+        from mcp.client import Client
 
         server_name = server_config.get("name", "")
         transport = server_config.get("transport", "stdio")
@@ -629,7 +693,7 @@ class MCPClientManager:
         oauth_had_valid_token = False
         # Tracks whether this connection attempt actually saw the server
         # issue a 401 — i.e. the endpoint demonstrably checks credentials
-        # (as opposed to one that accepts `initialize`/`tools/list`
+        # (as opposed to one that accepts discovery/`tools/list`
         # unauthenticated regardless of what's sent, per the CLI login
         # flow's own note on this). Only this positive signal can confirm a
         # previously recorded refresh_rejected is now resolved; a bare
@@ -653,7 +717,7 @@ class MCPClientManager:
                     args=server_config.get("args") or [],
                     env=env,
                 )
-                read, write = await stack.enter_async_context(stdio_client(params))
+                client_transport = stdio_client(params)
 
             elif transport == "http":
                 from mcp.client.streamable_http import streamable_http_client
@@ -689,8 +753,8 @@ class MCPClientManager:
                     # this same httpx client too — a 401 from the token
                     # endpoint (a failed refresh) must not count, or a failed
                     # refresh followed by an endpoint that allows anonymous
-                    # `initialize` would be wrongly treated as proof the
-                    # credential now works.
+                    # discovery/`initialize` would be wrongly treated as proof
+                    # the credential now works.
                     _resource_url = url.rstrip("/")
 
                     async def _observe_oauth_401(response, _flag=oauth_401_observed, _resource_url=_resource_url) -> None:
@@ -702,24 +766,21 @@ class MCPClientManager:
                                 self._log_http_request(server_name)],
                     "response": response_hooks,
                 }
-                # MCP 1.x yielded (read, write, get_session_id); MCP 2.x
-                # standardizes every transport on the (read, write) pair.
-                # Only the streams are needed by ClientSession, so accepting
-                # either shape keeps existing MCP 1 installations working
-                # while allowing FastMCP 4 / MCP 2 installations.
-                transport = await stack.enter_async_context(
-                    streamable_http_client(url, http_client=http_client)
-                )
-                read, write = transport[:2]
+                client_transport = streamable_http_client(url, http_client=http_client)
 
             else:
                 raise ValueError(
                     f"Unsupported MCP transport '{transport}'. Use 'stdio' or 'http'."
                 )
 
-            session = await stack.enter_async_context(ClientSession(read, write))
-            init_result = await session.initialize()
-            self._record_server_instructions(server_name, init_result.instructions)
+            # cache=None: ORBIT owns tool-schema caching (refresh_tool_cache
+            # must always reach the server), so opt out of the SDK's
+            # ttlMs-driven response cache.
+            client = await stack.enter_async_context(
+                Client(client_transport, mode=self._protocol_for(server_config), cache=None)
+            )
+            self._record_server_instructions(server_name, client.instructions)
+            self._server_protocol_versions[server_name] = client.protocol_version
         except BaseException as exc:
             await stack.aclose()
             oauth_exc = self._find_oauth_error(exc)
@@ -757,7 +818,7 @@ class MCPClientManager:
             # credential still works — never clear last_error from the
             # pre-warm path alone, and not just because the handshake
             # happened to succeed (some OAuth-configured MCP endpoints allow
-            # an unauthenticated `initialize`, so a successful connection
+            # unauthenticated discovery/`initialize`, so a successful connection
             # with no valid/matching token on hand proves nothing about
             # credentials and must not erase a recorded fingerprint_mismatch
             # or refresh_rejected).
@@ -773,7 +834,7 @@ class MCPClientManager:
             # token also "changes" (to None) on that path — require the new
             # token to be a real, present value, not just different from
             # before, or a failed refresh followed by an endpoint that
-            # accepts anonymous `initialize` would be misread as proof.
+            # accepts anonymous discovery/`initialize` would be misread as proof.
             token_was_refreshed = (
                 oauth_access_token_after is not None and oauth_access_token_after != oauth_access_token_before
             )
@@ -782,7 +843,7 @@ class MCPClientManager:
             ):
                 await oauth_storage.clear_last_error()
 
-        return MCPConnection(session=session, stack=stack)
+        return MCPConnection(session=client, stack=stack)
 
     @staticmethod
     def _should_clear_oauth_last_error(
@@ -796,7 +857,7 @@ class MCPClientManager:
         the server actually checked and accepted credentials this time, not
         just a silent 200 that an endpoint accepting unauthenticated
         requests would produce regardless (per the CLI login flow's own
-        note that initialize/tools-list don't require auth on every
+        note that discovery/tools-list don't require auth on every
         provider). Either of two signals counts as proof: the server issued
         a 401 that this attempt recovered from (`observed_401`), or the
         access token actually changed (`token_was_refreshed` — a refresh
@@ -813,7 +874,7 @@ class MCPClientManager:
 
     @asynccontextmanager
     async def _open_session(self, server_config: dict[str, Any]):
-        """Async context manager that yields an initialized ClientSession for
+        """Async context manager that yields a connected `mcp.client.Client` for
         a single one-shot use, torn down on exit. Used directly by callers
         that opt out of pooling (pool_size: 0)."""
         conn = await self._create_connection(server_config)
@@ -877,6 +938,9 @@ class MCPClientManager:
     # case-insensitively, so a deployment's own header (e.g. "X-My-Api-Key")
     # is caught without needing an exhaustive exact-name list.
     _SENSITIVE_HEADER_HINTS = ("authorization", "cookie", "token", "secret", "key", "auth")
+    # Prefix of the per-argument headers the SDK sends on 2026-07-28
+    # `tools/call` requests (mcp.shared.inbound.MCP_PARAM_HEADER_PREFIX).
+    _MIRRORED_ARGUMENT_HEADER_PREFIX = "mcp-param-"
 
     @classmethod
     def _header_display_value(cls, name: str, value: str) -> str:
@@ -885,6 +949,12 @@ class MCPClientManager:
         confirm against a working `curl` call (same token, same length, no
         stray whitespace) without ever logging the secret itself."""
         lname = name.lower()
+        if lname.startswith(cls._MIRRORED_ARGUMENT_HEADER_PREFIX):
+            # 2026-07-28 mirrors `x-mcp-header` tool arguments into these
+            # headers. They are tool-call data (possibly private, whatever
+            # the parameter is called), not transport config: keep the name
+            # for diagnosis, never the value or any part of it.
+            return f"<redacted tool argument, len={len(str(value))}>"
         if any(hint in lname for hint in cls._SENSITIVE_HEADER_HINTS):
             return mask_api_key(str(value), show_both=True)
         return value
@@ -924,19 +994,39 @@ class MCPClientManager:
                         response.status_code, response.request.url,
                     )
                 return
-            # Bounded read: a large or slow-drip error body must not stall
-            # discovery or be buffered in full just to log 500 chars of it.
-            # Stopping early leaves the stream only partially consumed, so
-            # the SDK's own later attempt to read the body for JSON-RPC
-            # error parsing raises httpx.StreamConsumed — a subclass of the
-            # httpx.StreamError it already treats as "fall back to a generic
-            # message", so this is a no-op for it, not a break.
+            if 300 <= response.status_code < 400:
+                # The SDK decides on a redirect (follow within the origin,
+                # reject a cross-origin one) from its headers alone. Never
+                # touch the body: reading even part of a slow one would
+                # delay that decision just to log it.
+                logger.warning(
+                    "MCP server '%s': HTTP %d %s from %s %s — redirect to %s (body not read)",
+                    server_name, response.status_code, response.reason_phrase,
+                    response.request.method, response.request.url,
+                    response.headers.get("location", "<no Location header>"),
+                )
+                return
+            # Some non-2xx bodies carry an error the SDK acts on, and it
+            # reads those in full with aread() (see _sdk_reads_error_body).
+            # Read exactly those the same way: httpx caches the content, so
+            # the SDK's read gets the same bytes. A partial read would leave
+            # the stream consumed and break that handling (e.g. 2026-07-28's
+            # HEADER_MISMATCH 400, which Client.call_tool recovers from).
+            #
+            # Every other body (e.g. the standalone SSE GET, where the SDK
+            # checks only the status) gets a bounded read: a large or
+            # slow-drip error body must not stall failure handling or be
+            # buffered in full just to log 500 chars of it. Leaving those
+            # streams partially consumed costs nothing.
             try:
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=500):
-                    body += chunk
-                    if len(body) >= 500:
-                        break
+                if cls._sdk_reads_error_body(response):
+                    body = bytearray(await response.aread())
+                else:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=500):
+                        body += chunk
+                        if len(body) >= 500:
+                            break
                 encoding = response.encoding or "utf-8"
                 snippet = bytes(body[:500]).decode(encoding, errors="replace")
             except Exception:  # noqa: BLE001 - best-effort diagnostic body read over an httpx stream
@@ -947,6 +1037,48 @@ class MCPClientManager:
                 response.request.method, response.request.url, snippet,
             )
         return hook
+
+    # Keys of an RFC 7591 client-metadata document, the body the SDK POSTs
+    # to an OAuth dynamic-registration endpoint (OAuthClientMetadata).
+    _CLIENT_REGISTRATION_KEYS = frozenset({
+        "redirect_uris", "grant_types", "response_types", "token_endpoint_auth_method",
+    })
+
+    @classmethod
+    def _sdk_reads_error_body(cls, response) -> bool:
+        """Whether the MCP SDK reads this non-2xx response's body itself,
+        decided from the request it answers (mirrors the SDK's handlers):
+
+        - a JSON-RPC request, when the reply is JSON (streamable_http parses
+          the JSON-RPC error);
+        - an OAuth token request, form-encoded with `grant_type=` (the
+          token-exchange handler reads the body for its error message);
+        - an OAuth dynamic-registration request (the registration handler
+          reads the body for OAuthRegistrationError).
+
+        Everything else is status-only for the SDK.
+        """
+        request = response.request
+        if request.method != "POST":
+            return False
+        try:
+            content = request.content
+        except Exception:  # noqa: BLE001 - a streamed request body can't be inspected; treat as status-only
+            return False
+        request_type = request.headers.get("content-type", "").lower()
+        if request_type.startswith("application/x-www-form-urlencoded"):
+            return b"grant_type=" in content
+        if not request_type.startswith("application/json"):
+            return False
+        try:
+            message = json.loads(content)
+        except ValueError:
+            return False
+        if not isinstance(message, dict):
+            return False
+        if "method" in message and "id" in message:
+            return response.headers.get("content-type", "").lower().startswith("application/json")
+        return not cls._CLIENT_REGISTRATION_KEYS.isdisjoint(message)
 
     @staticmethod
     def _find_oauth_error(exc: BaseException):
@@ -1104,7 +1236,8 @@ class MCPClientManager:
 
     def _record_server_instructions(self, server_name: str, instructions: Optional[str]) -> None:
         """Cache the free-text `instructions` a server returned at
-        `initialize` (once any connection successfully negotiates one).
+        `server/discover` or `initialize` (once any connection successfully
+        negotiates one).
         Admin-panel/diagnostic display only — see the field comment on
         `_server_instructions` for why this never reaches a model prompt."""
         if instructions:

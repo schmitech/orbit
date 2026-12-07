@@ -18,7 +18,7 @@ ORBIT actually stands today:
 | Side | Code | Protocol in use today |
 |---|---|---|
 | ORBIT as MCP **server** (`/mcp`) | `FastMCP.from_fastapi(...).http_app(path="/mcp")`, `server/inference_server.py:171-174` | **Both eras, verified (Phase 0) and pinned by tests (Phase 1).** The SDK's `StreamableHTTPSessionManager._handle_request` sends any request whose `MCP-Protocol-Version` header is outside `HANDSHAKE_PROTOCOL_VERSIONS` to `handle_modern_request`. Phase 0 confirmed it against a running ORBIT, through its full middleware stack: both conformance runs pass on the existing baseline, and the SDK `Client` negotiates `2025-11-25` in `legacy` mode and `2026-07-28` in `auto` mode. See [Phase 0 results](#phase-0-results-2026-12-07) and [Phase 1 results](#phase-1-results-2026-12-07). |
-| ORBIT as MCP **client** (`mcp-agent`, opportunistic `mcp_tools`, admin test-connection) | `ClientSession(...).initialize()`, `server/services/mcp_client_service.py:720-722` | **Handshake only — capped at `2025-11-25`.** `ClientSession.initialize()` always proposes `LATEST_HANDSHAKE_VERSION`, so ORBIT never speaks 2026-07-28 to any server, even one that supports it, and cannot connect to a 2026-07-28-only server at all. |
+| ORBIT as MCP **client** (`mcp-agent`, opportunistic `mcp_tools`, admin test-connection) | `mcp.client.Client(transport, mode=<protocol>)` in `MCPClientManager._create_connection` | **Both eras (Phase 2).** `protocol: auto` (default) negotiates `2026-07-28` and falls back to the handshake; `protocol: legacy` sends `initialize` directly. Before Phase 2 this was `ClientSession.initialize()`, capped at `2025-11-25`. See [Phase 2 results](#phase-2-results-2026-12-07). |
 | CLI OAuth login | `session.initialize()`, `bin/orbit/commands/mcp.py:296-297` | Handshake only, same as above. |
 | Sample CRM server (`examples/mcp-server`) | `@modelcontextprotocol/sdk` `^1.23.0` (1.29.0 installed) | Handshake only (`LATEST_PROTOCOL_VERSION = '2025-11-25'`). |
 
@@ -364,7 +364,9 @@ that the extra `tools/list` round-trip on cold connections is acceptable.
 
 ### Other tests
 
-In `server/tests/test_middleware/test_mcp_client.py`, using
+In `server/tests/test_services/` (the plan originally named
+`test_middleware/test_mcp_client.py`, which is a manual chat-endpoint script,
+not an MCP client test), using
 `server/tests/test_services/mcp_http_test_server.py`:
 
 - Add a legacy mode to the test server: (i) rejects `server/discover`, (ii)
@@ -377,6 +379,125 @@ In `server/tests/test_middleware/test_mcp_client.py`, using
 - Existing suites (`test_mcp_tool_loop.py`, `test_mcp_agent_step.py`,
   `test_llm_inference_mcp_tools.py`, `test_admin_mcp_reload.py`,
   `test_admin_mcp_connection.py`, `test_mcp_auth_policy.py`) pass unchanged.
+
+### Phase 2 results (2026-12-07)
+
+**Status: done for the server's client path.** Gate 2a's third item (CLI
+login) and gate 2b's condition 4 (CLI honors `protocol`) are Phase 3 work.
+The CLI (`bin/orbit/commands/mcp.py`) builds its own session and is not
+affected by this phase. `protocol: auto` is the default for every server.
+
+**What changed**
+
+- `MCPClientManager._create_connection` builds ORBIT's transport as before,
+  hands it to `mcp.client.Client(transport, mode=..., cache=None)`, and pools
+  the `Client`.
+  - `cache=None` turns off the SDK's ttlMs-driven response cache, so
+    `refresh_tool_cache` always reaches the server.
+  - The pool needed no change. `MCPConnection` holds the `Client`, and its
+    exit stack closes it.
+- **New per-server setting `protocol: auto | legacy`.** It goes through
+  `_OVERRIDABLE`, so it can be set at the `mcp_clients` level or on a server
+  entry.
+  - An unknown value falls back to the next level with a warning.
+  - `_protocol_for()` reads it from the config actually being dialed.
+  - **Admin Test connection** sends the form's mode: the pending `protocol`
+    edit, or else the server's saved or inherited value, and the default for
+    a new server. `POST /admin/mcp/test-connection` validates it (422 on a bad
+    value, before dialing) and dials with it. A pass counts only for the mode
+    that was tested: changing the mode afterwards blocks saving a URL or
+    headers edit until the connection is tested again.
+- **Negotiated version:** recorded per server and exposed through
+  `server_protocol_version()`. It appears as `protocol_version` in
+  `GET /admin/mcp/servers` (`status`) and `GET /admin/mcp/tools`.
+- **Admin panel:** a new `choice` setting type.
+  - `_MCP_SETTING_CHOICES` validates the value; a bad one returns 422 and
+    writes nothing.
+  - The settings schema sends `type: "choice"` with `options`.
+  - `tabs/mcp.js` renders a select.
+- **Discovery timeout log:** in `auto` mode, a discovery timeout now logs
+  the server name and suggests `protocol: legacy`.
+- **Mirrored arguments redacted in the DEBUG request log:** 2026-07-28 copies
+  `x-mcp-header` tool arguments into `Mcp-Param-*` headers. Their values are
+  now always logged as `<redacted tool argument, len=N>`, with the header
+  name kept. Before, only headers whose names looked like credentials were
+  masked.
+- **Bug fix found by gate 2c:** `_log_http_response` read only the first 500
+  bytes of every non-2xx body. That left the stream consumed, so the SDK
+  collapsed a JSON-RPC error into a generic one. The hook now handles error
+  responses in three ways, mirroring the SDK's own handlers:
+  - **Redirects (3xx):** the body is never read. Only the `Location` is
+    logged, because the SDK follows or rejects a redirect from its headers
+    alone.
+  - **Bodies the SDK reads** (`_sdk_reads_error_body`) are read in full.
+    httpx caches the body, so the SDK reads the same bytes. There are three
+    cases:
+    - a JSON reply to a JSON-RPC request;
+    - any reply to an OAuth token request (form-encoded with
+      `grant_type=`);
+    - any reply to a dynamic-registration request (RFC 7591 client
+      metadata), which the SDK needs for `OAuthRegistrationError`.
+  - **Every other error body,** including status-only cases such as the
+    standalone SSE `GET` or a JSON-RPC notification, keeps the bounded
+    500-byte read.
+
+  This bug predates the migration; two things depended on the fix:
+  - `Client.call_tool` could not see `HEADER_MISMATCH` (-32020), so the
+    gate 2c recovery never ran.
+  - A token refresh rejected with a JSON body crashed the connection,
+    because the SDK's refresh handler hit a consumed stream, instead of
+    failing gracefully.
+
+**Gates**
+
+| Gate | Result | Test |
+|---|---|---|
+| 2a.1 Expired token refreshed through `OAuthClientProvider` and persisted | Pass. One `grant_type=refresh_token` call. The new tokens are on disk, and the `server/discover` probe carried `Bearer fresh-access`. A prior `refresh_rejected` is cleared. | `test_expired_token_is_refreshed_and_persisted` |
+| 2a.2 A token-endpoint 401 is not proof | Pass. The refresh fails, the connection still succeeds against an anonymous endpoint, and `refresh_rejected` survives. The URL-matcher unit tests also still pass. | `test_token_endpoint_401_does_not_clear_refresh_rejected` |
+| 2a.3 CLI login | Phase 3 | — |
+| 2b.1 Rejected probe, `auto`, connects fast | Pass. `2025-11-25` in under 3 s, over HTTP and stdio. | `TestNegotiation` |
+| 2b.2 Silent probe, `legacy`, connects | Pass. No `server/discover` sent, over HTTP and stdio. | `TestSilentProbe` |
+| 2b.3 Silent probe, `auto`, fails within budget with a hint | Pass. Discovery gives up at `discovery_timeout` (5 s), and the log names the server and `protocol: legacy`, over HTTP and stdio. | `TestSilentProbe` |
+| 2b.4 CLI honors `protocol` | Phase 3 | — |
+| 2b.5 Docs | Pass. `docs/adapters/mcp-agent.md` ("Protocol versions", the settings table, troubleshooting) and the `protocol` comment in `config/mcp_clients.yaml`. | — |
+| 2c `x-mcp-header` tool on a fresh connection | Pass. With `pool_size: 0` the wire shows `server/discover`, then `tools/call` without the header (rejected -32020), `tools/list`, and the resent `tools/call` with `Mcp-Param-Region: eu`. A pooled connection that already listed tools sends the header on the first try. | `TestHeaderMirroringOnFreshConnection` |
+
+The extra round trip in gate 2c is one `tools/list` on the first call to a
+header-annotated tool, on a 2026-07-28 connection that never listed tools.
+Pooled connections that ran discovery don't pay it. ORBIT's own `/mcp`
+exposes no header-annotated tools. Accepted as is.
+
+**Tests**
+
+- New `server/tests/test_services/test_mcp_protocol_negotiation.py`, with
+  12 tests against real servers:
+  - uvicorn on a free port for HTTP;
+  - the new handshake-only stdio fixture
+    `server/tests/test_services/mcp_stdio_legacy_server.py`;
+  - a minimal token endpoint for OAuth.
+- `mcp_http_test_server.py` gained:
+  - a `discover` mode (`accept | reject | ignore`, also a `--discover` CLI
+    flag);
+  - a `route` tool with an `x-mcp-header` argument;
+  - server `instructions`;
+  - a request log.
+- `test_mcp_client_service.py`:
+  - The 14 tests that patched `mcp.client.session.ClientSession` now patch
+    `mcp.client.Client` through a shared `_fake_client`.
+  - 7 tests cover the `protocol` setting.
+  - The logging hook leaves JSON-RPC, token and registration error bodies
+    readable. The registration test runs the SDK's own
+    `handle_registration_response` afterwards. A redirect body is never
+    read, and status-only bodies stay bounded. Each of these tests fails
+    against the hook version it guards against.
+  - `Mcp-Param-*` values are redacted in the request log.
+- `test_admin_mcp_connection.py` gained 15 tests: the choice schema, a
+  round trip, rejection of invalid values, `protocol_version` in both
+  payloads, and test-connection honoring and validating `protocol`.
+- Full suite: 5691 passed. The 24 failures and 2 errors are
+  environment-only and unrelated to MCP: integration tests that need a live
+  server on `:3000`, missing vLLM modules, DuckDB/OpenAI/provider-logging
+  tests.
 
 ## Phase 3 — CLI OAuth login
 

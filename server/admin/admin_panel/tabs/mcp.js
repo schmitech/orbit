@@ -101,6 +101,7 @@ export function createMcpTab({
     discovery_retry_interval: { label: "Discovery retry", hint: "Seconds before retrying a server that failed", unit: "s" },
     pool_size: { label: "Pool size", hint: "Connections kept open per server; 0 opens a fresh connection each call" },
     pool_idle_timeout: { label: "Pool idle timeout", hint: "Seconds an idle pooled connection is kept before closing", unit: "s" },
+    protocol: { label: "Protocol", hint: "auto tries MCP 2026-07-28 first, then falls back; legacy skips straight to the older handshake (for servers that ignore the probe)" },
   };
 
   var MCP_TRANSPORT_LABELS = { stdio: "Subprocess", http: "Streamable HTTP" };
@@ -872,7 +873,13 @@ export function createMcpTab({
             syncCreateBtn();
           }, { keyMaxLength: MCP_CONNECTION_HEADER_KEY_MAX_LENGTH, valueMaxLength: MCP_CONNECTION_HEADER_VALUE_MAX_LENGTH, maxEntries: MCP_CONNECTION_HEADER_MAX_ENTRIES, keyPattern: /^[A-Za-z0-9_-]+$/ });
           ledger.appendChild(mapEditor);
-          testCtl = mcpTestConnectionButton(function () { return draft.url; }, function () { return draft.headers; }, function () { syncCreateBtn(); });
+          testCtl = mcpTestConnectionButton(
+            function () { return draft.url; },
+            function () { return draft.headers; },
+            function () { syncCreateBtn(); },
+            // A new server has no override yet, so it dials with the default.
+            function () { return mcpData.defaults.protocol; }
+          );
           ledger.appendChild(testCtl.row);
         }
       } else {
@@ -1274,7 +1281,13 @@ export function createMcpTab({
                 return Object.prototype.hasOwnProperty.call(mcpPending, "connection.headers")
                   ? mcpPending["connection.headers"] : server.connection.headers;
               },
-              mcpSyncDirty
+              mcpSyncDirty,
+              // The mode the server will dial with once saved: a pending
+              // edit (null = revert to the default) or the saved value.
+              function () {
+                if (!Object.prototype.hasOwnProperty.call(mcpPending, "protocol")) return server.effective.protocol;
+                return mcpPending.protocol === null ? mcpData.defaults.protocol : mcpPending.protocol;
+              }
             );
             connLedger.appendChild(testCtl.row);
           }
@@ -2066,22 +2079,27 @@ export function createMcpTab({
   // tested — any further edit (even retyping the same value, since we can't
   // tell it's unchanged without also tracking that) invalidates it and
   // requires a fresh test, so a stale pass can never wave through a
-  // different, untested value.
-  function mcpTestConnectionButton(getUrl, getHeaders, onVerifiedChange) {
+  // different, untested value. The same holds for the protocol mode
+  // (getProtocol: the draft or inherited `protocol` setting): the test dials
+  // in that mode, and a pass in one mode does not vouch for the other.
+  function mcpTestConnectionButton(getUrl, getHeaders, onVerifiedChange, getProtocol) {
     var btn = el("button", { type: "button", className: "btn btn--neutral" }, "Test connection");
     var status = el("span", { className: "mcp-test-status", role: "status" });
     var verifiedUrl = null;
     var verifiedHeaders = null;
+    var verifiedProtocol = null;
 
-    function setVerified(url, headers) {
+    function setVerified(url, headers, protocol) {
       verifiedUrl = url;
       verifiedHeaders = JSON.stringify(headers || {});
+      verifiedProtocol = protocol;
       if (onVerifiedChange) onVerifiedChange();
     }
     function clearVerified() {
       if (verifiedUrl === null) return;
       verifiedUrl = null;
       verifiedHeaders = null;
+      verifiedProtocol = null;
       if (onVerifiedChange) onVerifiedChange();
     }
 
@@ -2094,12 +2112,13 @@ export function createMcpTab({
         var urlError = mcpEndpointUrlError(url);
         if (urlError) throw new Error(urlError);
         var headers = getHeaders();
-        var res = await api("POST", endpoints.mcpTestConnection, { transport: "http", url: url, headers: headers });
+        var protocol = getProtocol();
+        var res = await api("POST", endpoints.mcpTestConnection, { transport: "http", url: url, headers: headers, protocol: protocol });
         status.classList.add(res.reachable ? "is-ok" : "is-error");
         status.textContent = res.reachable
           ? "Reachable" + (res.tool_count != null ? " · " + res.tool_count + " tool" + (res.tool_count === 1 ? "" : "s") : "")
           : "Unreachable: " + (res.error || "unknown error");
-        if (res.reachable) setVerified(url, headers);
+        if (res.reachable) setVerified(url, headers, protocol);
       });
     });
     // Any edit to the URL/headers fields must invalidate a prior pass —
@@ -2110,7 +2129,9 @@ export function createMcpTab({
       row: el("div", { className: "mcp-test-row" }, btn, status),
       onFieldEdited: onFieldEdited,
       isVerified: function () {
-        return verifiedUrl !== null && verifiedUrl === getUrl() && verifiedHeaders === JSON.stringify(getHeaders() || {});
+        return verifiedUrl !== null && verifiedUrl === getUrl()
+          && verifiedHeaders === JSON.stringify(getHeaders() || {})
+          && verifiedProtocol === getProtocol();
       },
     };
   }
@@ -2380,6 +2401,16 @@ export function createMcpTab({
         on: !!opts.value,
         label: meta.label,
         onChange: opts.onChange,
+      });
+    } else if (spec.type === "choice") {
+      control = el("select", { "aria-label": meta.label },
+        (spec.options || []).map(function (option) {
+          return el("option", { value: option }, option);
+        })
+      );
+      control.value = String(opts.value);
+      control.addEventListener("change", function () {
+        opts.onChange(control.value);
       });
     } else if (spec.nullable) {
       // Number inputs ignore maxlength. Use bounded text inputs so typing

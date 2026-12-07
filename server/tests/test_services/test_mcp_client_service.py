@@ -1122,16 +1122,21 @@ def _make_manager():
     return MCPClientManager({"servers": [], "tool_timeout": 5})
 
 
-def _fake_session_cm():
-    """Returns an async context manager that yields a mock ClientSession."""
-    session = MagicMock()
-    session.initialize = AsyncMock()
+def _fake_client(instructions=None, protocol_version="2026-07-28", seen=None):
+    """A stand-in for `mcp.client.Client`. Like the real one it enters the
+    transport it is given (so a fake transport's own side effects, e.g. HTTP
+    calls through the hooked client, still happen), then yields an object
+    carrying the negotiated-connection fields _create_connection reads.
+    `seen`, if given, records the constructor kwargs (mode, cache)."""
 
     @asynccontextmanager
-    async def _cm(*args, **kwargs):
-        yield session
+    async def fake(transport, **kwargs):
+        if seen is not None:
+            seen.update(kwargs)
+        async with transport:
+            yield SimpleNamespace(instructions=instructions, protocol_version=protocol_version)
 
-    return _cm
+    return fake
 
 
 class TestOpenSessionTransportSelection:
@@ -1151,15 +1156,9 @@ class TestOpenSessionTransportSelection:
         async def fake_create_mcp_http_client(headers=None, **kwargs):
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock()
-            yield s
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session(server_cfg) as session:
                 assert session is not None
 
@@ -1174,15 +1173,9 @@ class TestOpenSessionTransportSelection:
         async def fake_create_mcp_http_client(headers=None, **kwargs):
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            session = MagicMock()
-            session.initialize = AsyncMock()
-            yield session
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session({"transport": "http", "url": "http://example.com/mcp"}) as session:
                 assert session is not None
 
@@ -1201,15 +1194,9 @@ class TestOpenSessionTransportSelection:
             received_headers.update(headers or {})
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock()
-            yield s
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session(server_cfg):
                 pass
 
@@ -1230,15 +1217,9 @@ class TestOpenSessionTransportSelection:
             received_headers.update(headers or {})
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock()
-            yield s
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session(server_cfg):
                 pass
 
@@ -1260,8 +1241,9 @@ class TestOpenSessionTransportSelection:
             assert "http" in str(exc)
 
     async def test_http_transport_captures_server_instructions(self):
-        """`initialize()`'s `instructions` (server-authored guidance for the
-        whole toolset) must be captured for admin-panel display."""
+        """The negotiated connection's `instructions` (server-authored
+        guidance for the whole toolset, from `server/discover` or
+        `initialize`) must be captured for admin-panel display."""
         mgr = _make_manager()
 
         @asynccontextmanager
@@ -1272,17 +1254,9 @@ class TestOpenSessionTransportSelection:
         async def fake_create_mcp_http_client(headers=None, **kwargs):
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock(
-                return_value=SimpleNamespace(instructions="Call search before write_file.")
-            )
-            yield s
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client(instructions="Call search before write_file.")):
             async with mgr._open_session(
                 {"transport": "http", "url": "http://example.com/mcp", "name": "srv"}
             ):
@@ -1297,16 +1271,8 @@ class TestOpenSessionTransportSelection:
         async def fake_stdio_client(params):
             yield MagicMock(), MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock(
-                return_value=SimpleNamespace(instructions="Only touch files under /data.")
-            )
-            yield s
-
         with patch("mcp.client.stdio.stdio_client", fake_stdio_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client(instructions="Only touch files under /data.")):
             async with mgr._open_session({"transport": "stdio", "command": "x", "name": "fs"}):
                 pass
 
@@ -1323,21 +1289,88 @@ class TestOpenSessionTransportSelection:
         async def fake_create_mcp_http_client(headers=None, **kwargs):
             yield MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            s = MagicMock()
-            s.initialize = AsyncMock(return_value=SimpleNamespace(instructions=None))
-            yield s
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session(
                 {"transport": "http", "url": "http://example.com/mcp", "name": "srv"}
             ):
                 pass
 
         assert mgr.server_instructions("srv") is None
+
+
+class TestProtocolNegotiationSetting:
+    """`protocol` picks the mcp.client.Client mode: "auto" (default) probes
+    `server/discover` and falls back; "legacy" sends `initialize` directly."""
+
+    @staticmethod
+    @asynccontextmanager
+    async def _fake_stdio_client(params):
+        yield MagicMock(), MagicMock()
+
+    async def _connect(self, mgr, server_config, **fake_kwargs):
+        seen: dict = {}
+        with patch("mcp.client.stdio.stdio_client", self._fake_stdio_client), \
+             patch("mcp.client.Client", _fake_client(seen=seen, **fake_kwargs)):
+            async with mgr._open_session(server_config):
+                pass
+        return seen
+
+    async def test_default_is_auto_with_sdk_response_cache_disabled(self):
+        mgr = MCPClientManager({"servers": [{"name": "fs", "transport": "stdio", "command": "x"}]})
+        seen = await self._connect(mgr, mgr._server_configs["fs"])
+        assert seen["mode"] == "auto"
+        # ORBIT owns tool-schema caching; refresh_tool_cache must reach the server.
+        assert seen["cache"] is None
+
+    async def test_per_server_legacy_override(self):
+        mgr = MCPClientManager({
+            "protocol": "auto",
+            "servers": [{"name": "old", "transport": "stdio", "command": "x", "protocol": "legacy"}],
+        })
+        seen = await self._connect(mgr, mgr._server_configs["old"])
+        assert seen["mode"] == "legacy"
+
+    async def test_mcp_clients_level_default_applies(self):
+        mgr = MCPClientManager({
+            "protocol": "legacy",
+            "servers": [{"name": "old", "transport": "stdio", "command": "x"}],
+        })
+        seen = await self._connect(mgr, mgr._server_configs["old"])
+        assert seen["mode"] == "legacy"
+
+    async def test_unknown_value_falls_back_with_warning(self, caplog):
+        mgr = MCPClientManager({
+            "servers": [{"name": "fs", "transport": "stdio", "command": "x", "protocol": "2026"}],
+        })
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            seen = await self._connect(mgr, mgr._server_configs["fs"])
+        assert seen["mode"] == "auto"
+        assert "protocol" in caplog.text
+
+    async def test_unsaved_config_protocol_is_honored(self):
+        # The admin test-connection dials an entry that isn't in
+        # _server_configs; its own `protocol` must still apply.
+        mgr = _make_manager()
+        seen = await self._connect(
+            mgr, {"name": "draft", "transport": "stdio", "command": "x", "protocol": "legacy"}
+        )
+        assert seen["mode"] == "legacy"
+
+    async def test_negotiated_version_is_recorded_and_cleared_on_removal(self):
+        mgr = MCPClientManager({"servers": [{"name": "fs", "transport": "stdio", "command": "x"}]})
+        assert mgr.server_protocol_version("fs") is None
+        await self._connect(mgr, mgr._server_configs["fs"], protocol_version="2025-11-25")
+        assert mgr.server_protocol_version("fs") == "2025-11-25"
+
+        await mgr.update_server("fs", None)
+        assert mgr.server_protocol_version("fs") is None
+
+    def test_protocol_is_not_an_unknown_server_key(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            MCPClientManager({"servers": [{"name": "fs", "transport": "stdio", "command": "x", "protocol": "legacy"}]})
+        assert "unrecognized" not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -1924,6 +1957,26 @@ class TestHttpRequestDiagnosticHook:
         assert f"(len={len('Bearer ' + token)})" in caplog.text
         assert "*****" in caplog.text  # the short X-Api-Key masks fully
 
+    async def test_mirrored_tool_arguments_are_redacted(self, caplog):
+        """2026-07-28 mirrors x-mcp-header tool arguments into Mcp-Param-*
+        headers. Their values are tool-call data, so no part of them may be
+        logged, whatever the parameter is called."""
+        from mcp.shared.inbound import MCP_PARAM_HEADER_PREFIX
+
+        assert MCP_PARAM_HEADER_PREFIX.lower() == MCPClientManager._MIRRORED_ARGUMENT_HEADER_PREFIX
+        hook = MCPClientManager._log_http_request("myServer")
+        request = httpx.Request(
+            "POST", "https://example.test/mcp",
+            headers={"Mcp-Param-Region": "patient-4711-oncology", "Mcp-Name": "route"},
+        )
+        with caplog.at_level(logging.DEBUG, logger=_LOGGER_NAME):
+            await hook(request)
+
+        assert "mcp-param-region" in caplog.text  # name kept for diagnosis
+        assert "patient" not in caplog.text and "4711" not in caplog.text and "ogy" not in caplog.text
+        assert "len=21" in caplog.text
+        assert "route" in caplog.text  # the tool name header is not an argument
+
     async def test_silent_when_debug_not_enabled(self, caplog):
         hook = MCPClientManager._log_http_request("myServer")
         request = httpx.Request("GET", "https://example.test/mcp")
@@ -1985,6 +2038,156 @@ class TestHttpResponseDiagnosticHook:
         snippet = record.message.split("response body: ", 1)[1]
         assert len(snippet) == 500
 
+    @staticmethod
+    def _chunked_stream(body: bytes):
+        class _ChunkedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for i in range(0, len(body), 100):
+                    yield body[i:i + 100]
+
+        return _ChunkedStream()
+
+    async def test_jsonrpc_error_body_stays_readable_for_the_sdk(self, caplog):
+        """2026-07-28 sends JSON-RPC errors (e.g. HEADER_MISMATCH) at HTTP
+        4xx. The SDK reads the body afterwards to recover the error code, so
+        the hook must not leave the stream partially consumed."""
+        body = json.dumps({
+            "jsonrpc": "2.0", "id": 2,
+            "error": {"code": -32020, "message": "Mcp-Param-Region header is missing " + "x" * 600},
+        }).encode()
+        request = httpx.Request(
+            "POST", "https://example.test/mcp",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "route"}},
+        )
+        response = httpx.Response(
+            400, request=request, stream=self._chunked_stream(body), headers={"content-type": "application/json"},
+        )
+        hook = MCPClientManager._log_http_response("myServer")
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            await hook(response)
+
+        assert await response.aread() == body
+        assert "-32020" in caplog.text
+
+    async def test_token_endpoint_error_body_stays_readable_for_the_sdk(self):
+        """The OAuth refresh handler parses a rejected token response."""
+        body = b'{"error": "invalid_grant", "error_description": "' + b"x" * 600 + b'"}'
+        request = httpx.Request(
+            "POST", "https://auth.example.test/token",
+            content=b"grant_type=refresh_token&refresh_token=r",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        response = httpx.Response(
+            401, request=request, stream=self._chunked_stream(body), headers={"content-type": "application/json"},
+        )
+        await MCPClientManager._log_http_response("myServer")(response)
+        assert await response.aread() == body
+
+    async def test_status_only_json_error_body_stays_bounded(self, caplog):
+        """A JSON error the SDK only checks the status of (e.g. on the
+        standalone SSE GET) must not be read in full just to log it."""
+        stream = _NeverEndingStream()
+        request = httpx.Request("GET", "https://example.test/mcp")
+        response = httpx.Response(
+            405, request=request, stream=stream, headers={"content-type": "application/json"},
+        )
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            await MCPClientManager._log_http_response("myServer")(response)
+        assert stream.chunks_served <= 2
+        assert "HTTP 405" in caplog.text
+
+    # The cases below use httpx2, the client ORBIT's MCP transport actually
+    # runs on, and hand the response to the SDK's own handler afterwards.
+
+    @staticmethod
+    def _counting_stream(chunks):
+        import httpx2
+
+        class _Stream(httpx2.AsyncByteStream):
+            served = 0
+
+            async def __aiter__(self):
+                for chunk in chunks:
+                    type(self).served += 1
+                    yield chunk
+
+        return _Stream()
+
+    async def test_registration_error_body_reaches_the_sdk_handler(self):
+        """The SDK's dynamic-registration handler reads the failed response
+        body to build OAuthRegistrationError; a partially consumed stream
+        would raise StreamConsumed instead."""
+        import httpx2
+        from mcp.client.auth import OAuthRegistrationError
+        from mcp.client.auth.utils import create_client_registration_request, handle_registration_response
+        from mcp.shared.auth import OAuthClientMetadata
+
+        request = create_client_registration_request(
+            None,
+            OAuthClientMetadata(redirect_uris=["http://127.0.0.1:8765/callback"], client_name="ORBIT"),
+            "https://auth.example.test",
+        )
+        stream = self._counting_stream([b'{"error": "invalid_client_metadata", "pad": "'] + [b"x" * 100] * 8 + [b'"}'])
+        response = httpx2.Response(400, request=request, stream=stream, headers={"content-type": "application/json"})
+
+        await MCPClientManager._log_http_response("myServer")(response)
+
+        with pytest.raises(OAuthRegistrationError, match="invalid_client_metadata"):
+            await handle_registration_response(response)
+
+    async def test_token_exchange_non_json_error_body_stays_readable(self):
+        """The token-exchange handler reads the error body whatever its
+        content type."""
+        import httpx2
+
+        body = b"<html>" + b"x" * 800 + b"</html>"
+        request = httpx2.Request(
+            "POST", "https://auth.example.test/token",
+            content=b"grant_type=authorization_code&code=c",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        response = httpx2.Response(
+            400, request=request, stream=self._counting_stream([body[i:i + 100] for i in range(0, len(body), 100)]),
+            headers={"content-type": "text/html"},
+        )
+        await MCPClientManager._log_http_response("myServer")(response)
+        assert await response.aread() == body
+
+    async def test_redirect_body_is_never_read(self, caplog):
+        """The SDK rejects a cross-origin redirect from its headers alone; a
+        slow body must not delay that, even on a JSON-RPC request."""
+        import httpx2
+
+        stream = self._counting_stream([b"y" * 100] * 8)
+        request = httpx2.Request(
+            "POST", "https://example.test/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        response = httpx2.Response(
+            307, request=request, stream=stream,
+            headers={"content-type": "application/json", "location": "https://elsewhere.test/mcp"},
+        )
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            await MCPClientManager._log_http_response("myServer")(response)
+
+        assert type(stream).served == 0
+        assert "https://elsewhere.test/mcp" in caplog.text
+        assert "307" in caplog.text
+
+    async def test_jsonrpc_notification_error_body_stays_bounded(self):
+        """A notification has no id, so the SDK never parses its reply: a
+        genuinely status-only POST."""
+        import httpx2
+
+        stream = self._counting_stream([b"z" * 300] * 50)
+        request = httpx2.Request(
+            "POST", "https://example.test/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        response = httpx2.Response(400, request=request, stream=stream, headers={"content-type": "application/json"})
+        await MCPClientManager._log_http_response("myServer")(response)
+        assert type(stream).served <= 2
+
     async def test_read_failure_falls_back_to_placeholder(self, caplog):
         """A body that errors on read (closed stream, decode failure, ...)
         must still produce a usable warning, not raise out of the hook."""
@@ -2024,15 +2227,9 @@ class TestCreateConnectionWiresDiagnosticHooks:
         async def fake_streamable_http_client(url, http_client=None):
             yield MagicMock(), MagicMock()
 
-        @asynccontextmanager
-        async def fake_client_session(read, write):
-            session = MagicMock()
-            session.initialize = AsyncMock()
-            yield session
-
         with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             async with mgr._open_session(
                 {"transport": "http", "url": "http://example.com/mcp", "name": "srv"}
             ):
@@ -2062,13 +2259,6 @@ class TestCreateConnectionOauthLastErrorClearing:
     async def _fake_streamable_http_client(url, http_client=None):
         yield MagicMock(), MagicMock()
 
-    @staticmethod
-    @asynccontextmanager
-    async def _fake_client_session(read, write):
-        session = MagicMock()
-        session.initialize = AsyncMock(return_value=MagicMock(instructions=None))
-        yield session
-
     async def _run_connection(self, mgr, server_config):
         from contextlib import asynccontextmanager as _acm
 
@@ -2078,7 +2268,7 @@ class TestCreateConnectionOauthLastErrorClearing:
 
         with patch("mcp.client.streamable_http.streamable_http_client", self._fake_streamable_http_client), \
              patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-             patch("mcp.client.session.ClientSession", self._fake_client_session):
+             patch("mcp.client.Client", _fake_client()):
             conn = await mgr._create_connection(server_config)
             await conn.close()
 
@@ -2191,7 +2381,7 @@ class TestCreateConnectionOauthLastErrorClearing:
             mgr = _make_manager()
             with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
                  patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-                 patch("mcp.client.session.ClientSession", self._fake_client_session):
+                 patch("mcp.client.Client", _fake_client()):
                 conn = await mgr._create_connection(server_config)
                 await conn.close()
 
@@ -2232,7 +2422,7 @@ class TestCreateConnectionOauthLastErrorClearing:
             mgr = _make_manager()
             with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
                  patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-                 patch("mcp.client.session.ClientSession", self._fake_client_session):
+                 patch("mcp.client.Client", _fake_client()):
                 conn = await mgr._create_connection(server_config)
                 await conn.close()
 
@@ -2285,7 +2475,7 @@ class TestCreateConnectionOauthLastErrorClearing:
             mgr = _make_manager()
             with patch("mcp.client.streamable_http.streamable_http_client", fake_streamable_http_client), \
                  patch("mcp.shared._httpx_utils.create_mcp_http_client", fake_create_mcp_http_client), \
-                 patch("mcp.client.session.ClientSession", self._fake_client_session):
+                 patch("mcp.client.Client", _fake_client()):
                 conn = await mgr._create_connection(server_config)
                 await conn.close()
 

@@ -1634,3 +1634,99 @@ class TestSsrfDenylist:
         def _fake_reload(_config_path):
             return {"mcp_clients": yaml.safe_load((tmp_path / "mcp_clients.yaml").read_text())["mcp_clients"]}
         return _fake_reload
+
+
+class TestProtocolSetting:
+    """`protocol` (auto | legacy) is a choice setting, not a number."""
+
+    async def test_schema_reports_choice_with_options(self, tmp_path):
+        request = _fake_request(_write_temp_config(tmp_path))
+        data = await admin_routes.list_mcp_servers(request)
+        spec = next(s for s in data["settings"] if s["key"] == "protocol")
+        assert spec["type"] == "choice"
+        assert spec["options"] == ["auto", "legacy"]
+        assert spec["default"] == "auto"
+
+    async def test_per_server_override_round_trips(self, tmp_path):
+        request = _fake_request(_write_temp_config(tmp_path))
+        with patch.object(admin_routes, "_reload_mcp_clients", new=AsyncMock(return_value={})):
+            await admin_routes.update_mcp_server("http-server", request, {"settings": {"protocol": "legacy"}})
+            data = await admin_routes.list_mcp_servers(request)
+        server = next(s for s in data["servers"] if s["name"] == "http-server")
+        assert server["overrides"]["protocol"] == "legacy"
+        assert server["effective"]["protocol"] == "legacy"
+        written = yaml.safe_load((tmp_path / "mcp_clients.yaml").read_text())
+        entry = next(s for s in written["mcp_clients"]["servers"] if s["name"] == "http-server")
+        assert entry["protocol"] == "legacy"
+
+    @pytest.mark.parametrize("value", ["modern", "2026-07-28", 1, True, ""])
+    async def test_invalid_value_is_rejected_without_writing(self, tmp_path, value):
+        request = _fake_request(_write_temp_config(tmp_path))
+        with pytest.raises(HTTPException) as exc:
+            await admin_routes.update_mcp_server("http-server", request, {"settings": {"protocol": value}})
+        assert exc.value.status_code == 422
+        assert (tmp_path / "mcp_clients.yaml").read_text() == MCP_YAML
+
+
+class TestConnectionTestHonorsProtocol:
+    """The form's Test connection dials in the mode the server will use, so a
+    pass can't come from `auto` for a server that only works in `legacy`."""
+
+    async def _run(self, payload):
+        seen = {}
+
+        async def fake_create_connection(self, server_config):
+            seen.update(server_config)
+            raise RuntimeError("stop after capturing the config")
+
+        request = _fake_request(Path("/unused/config.yaml"))
+        with patch.object(mcp_client_service.MCPClientManager, "_create_connection", fake_create_connection):
+            result = await admin_routes.test_mcp_connection(request, payload)
+        assert result["reachable"] is False
+        return seen
+
+    async def test_protocol_reaches_the_connection(self):
+        seen = await self._run({"transport": "http", "url": "http://127.0.0.1:9999/mcp", "protocol": "legacy"})
+        assert seen["protocol"] == "legacy"
+
+    async def test_omitted_protocol_uses_the_default(self):
+        seen = await self._run({"transport": "http", "url": "http://127.0.0.1:9999/mcp"})
+        assert "protocol" not in seen
+
+    @pytest.mark.parametrize("value", ["modern", 1, True, ""])
+    async def test_invalid_protocol_is_rejected_before_dialing(self, value):
+        request = _fake_request(Path("/unused/config.yaml"))
+        dialed = AsyncMock()
+        with patch.object(mcp_client_service.MCPClientManager, "_create_connection", dialed), \
+             pytest.raises(HTTPException) as exc:
+            await admin_routes.test_mcp_connection(
+                request, {"transport": "http", "url": "http://127.0.0.1:9999/mcp", "protocol": value}
+            )
+        assert exc.value.status_code == 422
+        dialed.assert_not_called()
+
+
+class TestNegotiatedProtocolVersionInPayloads:
+    def _live_manager(self):
+        manager = mcp_client_service.MCPClientManager({
+            "servers": [{"name": "http-server", "transport": "http", "url": "http://127.0.0.1:9999/mcp"}],
+        })
+        manager._tools_cache["http-server"] = []
+        manager._server_protocol_versions["http-server"] = "2025-11-25"
+        manager._cache_populated = True
+        return manager
+
+    async def test_servers_listing_reports_protocol_version(self, tmp_path):
+        request = _fake_request(_write_temp_config(tmp_path))
+        mcp_client_service._instance = self._live_manager()
+        data = await admin_routes.list_mcp_servers(request)
+        server = next(s for s in data["servers"] if s["name"] == "http-server")
+        assert server["status"]["protocol_version"] == "2025-11-25"
+
+    async def test_tools_discovery_reports_protocol_version(self, tmp_path):
+        request = _fake_request(_write_temp_config(tmp_path), config={"mcp_clients": {"enabled": True}})
+        manager = self._live_manager()
+        manager.refresh_tool_cache = AsyncMock()
+        mcp_client_service._instance = manager
+        data = await admin_routes.discover_mcp_tools(request, server="http-server")
+        assert data["servers"]["http-server"]["protocol_version"] == "2025-11-25"

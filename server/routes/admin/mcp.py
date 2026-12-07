@@ -64,6 +64,12 @@ _MCP_SETTING_BOUNDS: dict[str, tuple] = {
     "max_duration_seconds": (0, 86400),
 }
 
+# Allowed values per enumerated (string) setting, served to the panel as
+# `type: "choice"` so its select and this validation cannot disagree.
+_MCP_SETTING_CHOICES: dict[str, tuple] = {
+    "protocol": ("auto", "legacy"),
+}
+
 _MCP_GLOBAL_BUDGETS = {
     "max_total_tokens": "integer",
     "max_duration_seconds": "number",
@@ -101,6 +107,11 @@ def _validate_mcp_settings(settings: Any, overridable: dict[str, Any], *, allow_
             low, high = _MCP_SETTING_BOUNDS[key]
             if not low <= value <= high:
                 raise HTTPException(status_code=422, detail=f"'{key}' must be between {low} and {high}")
+            continue
+        if key in _MCP_SETTING_CHOICES:
+            if value not in _MCP_SETTING_CHOICES[key]:
+                options = ", ".join(_MCP_SETTING_CHOICES[key])
+                raise HTTPException(status_code=422, detail=f"'{key}' must be one of: {options}")
             continue
         _coerce, fallback = overridable[key]
         if isinstance(fallback, bool):
@@ -729,9 +740,12 @@ async def list_mcp_servers(request: Request):
                 "tools": _serialize_mcp_tools(
                     manager._tools_cache[name], manager._tool_annotations.get(name)
                 ),
-                # Server-authored guidance from MCP `initialize`, display-only
-                # (see MCPClientManager._server_instructions).
+                # Server-authored guidance from MCP `server/discover` or
+                # `initialize`, display-only (see MCPClientManager._server_instructions).
                 "instructions": manager.server_instructions(name),
+                # Negotiated MCP protocol version, e.g. "2026-07-28", or a
+                # handshake-era version when the server fell back.
+                "protocol_version": manager.server_protocol_version(name),
             }
             connection_status = "reachable" if reachable else "unreachable"
         servers.append({
@@ -759,9 +773,11 @@ async def list_mcp_servers(request: Request):
             {
                 "key": key,
                 "default": defaults[key],
-                "type": "boolean" if isinstance(fallback, bool) else "number",
+                "type": "choice" if key in _MCP_SETTING_CHOICES
+                else "boolean" if isinstance(fallback, bool) else "number",
                 "min": _MCP_SETTING_BOUNDS.get(key, (0, 0))[0],
                 "max": _MCP_SETTING_BOUNDS.get(key, (0, 0))[1],
+                **({"options": list(_MCP_SETTING_CHOICES[key])} if key in _MCP_SETTING_CHOICES else {}),
             }
             for key, (_c, fallback) in overridable.items()
         ],
@@ -914,6 +930,7 @@ async def discover_mcp_tools(request: Request, server: Optional[str] = None):
                 manager._tools_cache.get(name, []), manager._tool_annotations.get(name)
             ),
             "instructions": manager.server_instructions(name),
+            "protocol_version": manager.server_protocol_version(name),
         }
 
     return {"available": True, "servers": servers}
@@ -941,11 +958,19 @@ async def test_mcp_connection(request: Request, payload: dict = Body(...)):
         for k, v in headers.items()
     ):
         raise HTTPException(status_code=422, detail="'headers' must be a flat object of string keys/values")
+    # The mode the form's server will dial with (its draft or inherited
+    # `protocol`), so a pass here holds for the saved config. Omitted means
+    # the built-in default.
+    protocol = payload.get("protocol")
+    if protocol is not None:
+        _validate_mcp_settings({"protocol": protocol}, _mcp_overridable())
 
     from services.mcp_client_service import MCPClientManager
 
     manager = MCPClientManager({})
     server_config = {"name": payload.get("name") or "connection-test", "transport": "http", "url": url, "headers": headers}
+    if protocol is not None:
+        server_config["protocol"] = protocol
     try:
         conn = await manager._create_connection(server_config)
     except Exception as exc:  # noqa: BLE001 - reachability check must report, not raise
