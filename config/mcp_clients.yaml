@@ -62,6 +62,16 @@ mcp_clients:
   max_duration_seconds: null       # Elapsed loop time; does not interrupt stalled calls
   pool_size: 2
   pool_idle_timeout: 300
+  # MCP protocol negotiation, overridable per server.
+  #   auto   — try the 2026-07-28 protocol (`server/discover`) and fall back
+  #            to the older `initialize` handshake if the server rejects it.
+  #   legacy — skip straight to the `initialize` handshake.
+  # Limitation of auto: a server that IGNORES `server/discover` (never
+  # replies, rather than returning an error) will not connect, because the
+  # SDK waits 10s for the probe, longer than discovery_timeout. Set
+  # `protocol: legacy` on that server's entry. The log says
+  # "tool discovery timed out ... set `protocol: legacy`" when this happens.
+  protocol: auto
 
   # ── Per-turn tool relevance filtering ──────────────────────────────────
   # With several servers enabled (especially a large one like GitHub's MCP
@@ -99,7 +109,7 @@ mcp_clients:
       command: "npx"
       args: ["-y", "@modelcontextprotocol/server-filesystem", "${ORBIT_DOCS_DIR:-/orbit/docs}"]
       enabled: true
-      allow_opportunistic: false
+      allow_opportunistic: true
       tool_timeout: 60
       max_tool_iterations: 8
     
@@ -118,7 +128,7 @@ mcp_clients:
       enabled: true
       # Per-client overrides of the defaults above — remote CRM calls are
       # slower and this server is safe enough to expose on ordinary turns.
-      allow_opportunistic: false
+      allow_opportunistic: true
 
     # ════════════════════════════════════════════════════════════════════════
     # DEVELOPER WORKFLOW
@@ -134,7 +144,7 @@ mcp_clients:
       url: "https://api.githubcopilot.com/mcp/"
       headers:
         Authorization: "Bearer ${GITHUB_TOKEN}"
-      enabled: true
+      enabled: false
       allow_opportunistic: true
       tool_timeout: 60
       max_tool_iterations: 8
@@ -268,6 +278,28 @@ mcp_clients:
     #   auth:
     #     type: "oauth2"
     #     scopes: ["https://www.googleapis.com/auth/drive"]
+    #   enabled: false
+
+    # ── Cloudflare (remote HTTP / OAuth 2.0) ──────────────────────────────
+    # Cloudflare hosts each product as its own separate remote MCP server —
+    # there is no single server covering the whole account. `client_id` is
+    # deliberately omitted: Cloudflare's servers support RFC 7591 dynamic
+    # client registration, so `mcp login <name>` registers a client and
+    # completes the browser login on first use, with no app to preregister.
+    # Each server below is its own OAuth resource — logging in to one does
+    # not authorize the others; run `mcp login <name>` for each you enable.
+    # Docs: https://github.com/cloudflare/mcp-server-cloudflare
+    # - name: "cloudflare"                          # Docs/search tools
+    #   transport: "http"
+    #   url: "https://mcp.cloudflare.com/mcp"
+    #   auth:
+    #     type: "oauth2"
+    #   enabled: false
+    # - name: "cloudflare-dns-analytics"             # DNS query analytics for your zones
+    #   transport: "http"
+    #   url: "https://dns-analytics.mcp.cloudflare.com/mcp"
+    #   auth:
+    #     type: "oauth2"
     #   enabled: false
 
     # ── Notion (stdio) ────────────────────────────────────────────────────

@@ -273,10 +273,11 @@ class MCPClientManager:
             return self._coerce(key, server_config[key], fallback=default)
         return default
 
-    def _protocol_for(self, server_config: dict[str, Any]) -> str:
+    def protocol_for(self, server_config: dict[str, Any]) -> str:
         """`protocol` for this connection, read from the config actually being
         dialed: the admin test-connection passes an unsaved entry that isn't
-        in _server_configs, so setting() alone would miss its value."""
+        in _server_configs, so setting() alone would miss its value. Also used
+        by `orbit mcp login`, so the CLI negotiates exactly as the server."""
         default = self.setting(server_config.get("name", ""), "protocol")
         if "protocol" in server_config:
             return self._coerce("protocol", server_config["protocol"], fallback=default)
@@ -777,7 +778,7 @@ class MCPClientManager:
             # must always reach the server), so opt out of the SDK's
             # ttlMs-driven response cache.
             client = await stack.enter_async_context(
-                Client(client_transport, mode=self._protocol_for(server_config), cache=None)
+                Client(client_transport, mode=self.protocol_for(server_config), cache=None)
             )
             self._record_server_instructions(server_name, client.instructions)
             self._server_protocol_versions[server_name] = client.protocol_version

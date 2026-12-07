@@ -5,8 +5,11 @@
 ### Core Features
 - Added **WebRouter** for keyless web search with optional full-page reading via `fetch_pages`. The adapter is disabled by default. ([#472](https://github.com/schmitech/orbit/pull/472), [#473](https://github.com/schmitech/orbit/pull/473))
 - Added **Atlas Cloud** image and video generation. Disabled by default and requires `ATLASCLOUD_API_KEY`. ([#469](https://github.com/schmitech/orbit/pull/469))
+- Added **MCP 2026-07-28 protocol support** for both ORBIT's `/mcp` server and its MCP client, while still working with older MCP servers and clients. The client tries 2026-07-28 first and falls back to the older handshake automatically. For a server that ignores the new probe, set `protocol: legacy` on its `mcp_clients.yaml` entry or in the admin panel. `orbit mcp login` uses the same setting, and the admin panel shows the version each server negotiated. [Details](docs/roadmap/complete/mcp-2026-07-28-protocol-migration.md)
 
 ### Bug Fixes
+- **MCP client**: a rejected OAuth token refresh or client registration now fails with the right error instead of a generic connection failure, because error-response logging no longer consumes response bodies the SDK needs.
+- **`orbit mcp login`**: the loopback OAuth listener is now closed after every login attempt, Ctrl-C while waiting for the browser exits immediately instead of after the 300 s callback timeout, and the login's `protocol` setting now expands `${VAR}` placeholders the same way the server does.
 - **WebRouter** reuses search clients, fixes domain filtering, and accepts API keys only for named backends. Page reads handle redirects, skip duplicates, and respect the search timeout and text limits. [WebRouter settings](docs/adapters/web-search.md)
 - **OpenRouter** skips empty messages to avoid Google AI Studio's `INVALID_ARGUMENT` error.
 

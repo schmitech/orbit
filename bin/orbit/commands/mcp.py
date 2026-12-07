@@ -14,7 +14,9 @@ benefit in ORBIT's single-deployment model.
 import argparse
 import asyncio
 import os
+import socket
 import sys
+import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -50,13 +52,39 @@ except ImportError:
     pass
 
 
-def _load_server_config(config_path: str, server_name: str | None = None):
+def _load_mcp_clients_block(config_path: str) -> dict:
     path = Path(config_path)
     if not path.is_absolute():
         path = _PROJECT_ROOT / config_path
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    servers = ((data.get("mcp_clients") or {}).get("servers")) or []
+    return data.get("mcp_clients") or {}
+
+
+def _resolve_protocol(config_path: str, server_config: dict) -> str:
+    """The `protocol` mode (auto | legacy) this server is dialed with: its own
+    entry, else the mcp_clients-level default, else "auto". Resolved by the
+    server's own MCPClientManager logic, so precedence and the fallback for
+    an invalid value can't drift from what the running server does.
+
+    Both values first get the server's own ${VAR} / ${VAR:-default}
+    expansion (config_manager._process_env_vars) — left as a literal
+    placeholder, a `${ORBIT_MCP_MODE}` that the server reads as legacy would
+    be invalid here and fall back to auto, probing a peer the operator
+    configured not to be probed. (Env vars only: the server's optional
+    secrets backend is configured in config.yaml, which the CLI doesn't load.)"""
+    from config.config_manager import _process_env_vars
+    from services.mcp_client_service import MCPClientManager
+
+    def _expanded_protocol(entry: dict) -> dict:
+        return _process_env_vars({"protocol": entry["protocol"]}) if "protocol" in entry else {}
+
+    defaults = _expanded_protocol(_load_mcp_clients_block(config_path))
+    return MCPClientManager(defaults).protocol_for({**server_config, **_expanded_protocol(server_config)})
+
+
+def _load_server_config(config_path: str, server_name: str | None = None):
+    servers = _load_mcp_clients_block(config_path).get("servers") or []
     if server_name is None:
         return servers
     for entry in servers:
@@ -66,10 +94,53 @@ def _load_server_config(config_path: str, server_name: str | None = None):
 
 
 class _CallbackResult:
+    received: bool = False
     code: str | None = None
     state: str | None = None
     iss: str | None = None
     error: str | None = None
+
+
+class _CallbackHTTPServer(HTTPServer):
+    """HTTPServer whose wait can be ended from another thread: interrupt()
+    sets `stop` (checked between accept slices) and shuts down the
+    connection being served, if any — a blocked read on it returns EOF at
+    once, so a peer that connected but never finished its request can't
+    hold the worker."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stop = threading.Event()
+        self._lock = threading.Lock()
+        self._connection: socket.socket | None = None
+
+    def finish_request(self, request, client_address):
+        # The lock makes "register this connection" and interrupt()'s
+        # "set stop, shut down the registered connection" mutually ordered:
+        # a connection accepted after interrupt() sees `stop` and is dropped.
+        with self._lock:
+            if self.stop.is_set():
+                return
+            self._connection = request
+        try:
+            super().finish_request(request, client_address)
+        finally:
+            with self._lock:
+                self._connection = None
+
+    def interrupt(self) -> None:
+        with self._lock:
+            self.stop.set()
+            if self._connection is not None:
+                try:
+                    self._connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def handle_error(self, request, client_address):
+        # A connection cut by interrupt() fails mid-read or mid-reply; that's
+        # expected, not worth a traceback on the operator's terminal.
+        pass
 
 
 def _bind_loopback_listener(port: int) -> HTTPServer:
@@ -84,6 +155,10 @@ def _bind_loopback_listener(port: int) -> HTTPServer:
             pass
 
         def do_GET(self):
+            if self.server.stop.is_set():
+                # Cut by interrupt(): whatever was read is a truncated request,
+                # not a redirect (a bare "GET /callback?code=" parses as one).
+                return
             parsed = urlparse(self.path)
             params = parse_qs(parsed.query)
             result.code = (params.get("code") or [None])[0]
@@ -93,37 +168,62 @@ def _bind_loopback_listener(port: int) -> HTTPServer:
             # the SDK rejects a missing iss for those servers.
             result.iss = (params.get("iss") or [None])[0]
             result.error = (params.get("error") or [None])[0]
+            result.received = True
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(b"<html><body>Login complete. You may close this tab.</body></html>")
 
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    server = _CallbackHTTPServer(("127.0.0.1", port), Handler)
     server.result = result  # type: ignore[attr-defined]
     return server
 
 
-def _wait_for_callback(server: HTTPServer, timeout: float = 300.0) -> _CallbackResult:
-    """Block the calling thread for exactly one request on an already-bound
-    listener, then close it and return the captured callback params.
+# How long the callback worker waits for a connection between checks of
+# its stop flag. A connection already being read is cut by interrupt().
+_CALLBACK_POLL_SECONDS = 0.2
 
-    If the caller cancels (Ctrl-C) and closes this same socket from the main
-    thread while this is blocked in handle_request(), that raises here too —
-    swallow it rather than let it print as an unhandled exception in a
-    thread nothing is still waiting on; the cancellation is already being
-    reported on the main thread.
+
+def _wait_for_callback(server: _CallbackHTTPServer) -> _CallbackResult:
+    """Block the calling thread until one request arrives on an already-bound
+    listener or server.interrupt() is called, then close it and return the
+    captured callback params.
+
+    It has to stop promptly when interrupted: on Ctrl-C, asyncio.run()
+    cancels the awaiting task but then joins its default executor *before*
+    re-raising KeyboardInterrupt, so nothing on the main thread runs until
+    this worker returns. Waiting for a connection happens in short slices
+    that check `stop`; reading an accepted connection is ended by
+    interrupt() shutting that connection down.
     """
-    server.timeout = timeout
+    result = server.result  # type: ignore[attr-defined]
+    server.timeout = _CALLBACK_POLL_SECONDS
     try:
-        server.handle_request()
+        while not result.received and not server.stop.is_set():
+            server.handle_request()
     except OSError:
-        return server.result  # type: ignore[attr-defined]
+        pass  # socket closed under us; the caller is already reporting why
     finally:
         try:
             server.server_close()
         except OSError:
             pass
-    return server.result  # type: ignore[attr-defined]
+    return result
+
+
+async def _await_callback(listener: _CallbackHTTPServer, timeout: float = 300.0) -> _CallbackResult:
+    """Run _wait_for_callback in an executor worker for at most `timeout`
+    seconds. On timeout, cancellation (Ctrl-C) or failure, interrupt the
+    worker, whether it is waiting for a connection or reading one. The
+    deadline is enforced here, on the event loop, because the worker can't
+    check a clock while blocked reading a stalled connection."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(None, _wait_for_callback, listener), timeout)
+    except TimeoutError:
+        return listener.result  # type: ignore[attr-defined]
+    finally:
+        listener.interrupt()
 
 
 async def _prime_static_client(provider, storage, client_id: str, client_secret, redirect_uris: list, scope) -> None:
@@ -199,26 +299,31 @@ class MCPLoginCommand(BaseCommand):
         if client_secret:
             client_secret = os.path.expandvars(str(client_secret))
 
-        # Bound here (not inside _login) so a Ctrl-C below can close this
-        # exact socket — see the KeyboardInterrupt handler.
+        # Negotiate exactly as the running server will: a server marked
+        # `protocol: legacy` (it ignores the 2026-07-28 probe) must not be
+        # probed here either, or login would stall on that probe.
+        protocol = _resolve_protocol(args.config, server_config)
+
+        # Bound here (not inside _login) so this exact socket can be closed
+        # below on every exit — success (a still-valid token means no
+        # callback ever consumed it), failure, and Ctrl-C (see that handler).
         listener = _bind_loopback_listener(port)
         try:
-            asyncio.run(self._login(args.server_name, url, scopes, port, client_id, client_secret, listener))
+            asyncio.run(self._login(
+                args.server_name, url, scopes, port, client_id, client_secret, listener, protocol=protocol,
+            ))
         except KeyboardInterrupt:
-            # callback_handler's _wait_for_callback runs in a thread-pool
-            # executor, blocked on a synchronous socket accept() with no way
-            # to cancel it from here — Ctrl-C only interrupts the awaiting
-            # asyncio task. Left alone, that thread keeps blocking (up to its
-            # 300s timeout) and the interpreter hangs at exit trying to join
-            # it. Closing the listener's socket directly unblocks accept()
-            # immediately with an OSError, so the thread (and the process)
-            # actually exits right away instead of needing a second Ctrl-C.
-            listener.server_close()
+            # By the time this runs, asyncio.run() has already cancelled the
+            # login task and joined the callback worker — _await_callback
+            # stops that worker on cancellation, so the join is prompt (see
+            # _wait_for_callback). The listener is closed in the finally below.
             self.formatter.warning("Login cancelled.")
             return 130
         except Exception as e:  # noqa: BLE001 - surfaced to the operator as a login failure
             self.formatter.error(f"Login failed: {e}")
             return 1
+        finally:
+            listener.server_close()
 
         self.formatter.success(
             f"Logged in to '{args.server_name}'. Token stored; ORBIT will refresh it automatically."
@@ -234,9 +339,10 @@ class MCPLoginCommand(BaseCommand):
         client_id: str | None = None,
         client_secret: str | None = None,
         listener: HTTPServer | None = None,
+        protocol: str = "auto",
     ) -> None:
+        from mcp.client import Client
         from mcp.client.auth import OAuthClientProvider
-        from mcp.client.session import ClientSession
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
         from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
@@ -246,9 +352,15 @@ class MCPLoginCommand(BaseCommand):
         # browser, and before the SDK calls redirect_handler, which happens
         # strictly before callback_handler — see
         # OAuthClientProvider._perform_authorization_code_grant) so it can
-        # close this exact socket from its own KeyboardInterrupt handler.
+        # close this exact socket on every exit. One bound here is ours to close.
         if listener is None:
             listener = _bind_loopback_listener(port)
+            try:
+                return await self._login(
+                    server_name, url, scopes, port, client_id, client_secret, listener, protocol=protocol,
+                )
+            finally:
+                listener.server_close()
 
         async def redirect_handler(authorize_url: str) -> None:
             console.print(f"[blue]Opening browser for authorization:[/blue]\n  {authorize_url}")
@@ -256,8 +368,7 @@ class MCPLoginCommand(BaseCommand):
                 console.print("[yellow]Could not open a browser automatically — open the URL above manually.[/yellow]")
 
         async def callback_handler() -> AuthorizationCodeResult:
-            loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(None, _wait_for_callback, listener)
+            result = await _await_callback(listener)
             if result.error or not result.code:
                 raise RuntimeError(f"Authorization callback did not return a code (error={result.error})")
             return AuthorizationCodeResult(code=result.code, state=result.state, iss=result.iss)
@@ -290,25 +401,28 @@ class MCPLoginCommand(BaseCommand):
             await _prime_static_client(provider, storage, client_id, client_secret, redirect_uris, metadata.scope)
 
         headers = {"Accept": "application/json, text/event-stream"}
-        async with create_mcp_http_client(headers=headers, auth=provider) as http_client:
-            async with streamable_http_client(url, http_client=http_client) as transport:
-                read, write = transport[:2]
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    # `initialize`/`tools/list` don't require credentials on
-                    # every provider (Google Drive's MCP endpoint answers both
-                    # unauthenticated) — only an actual tool call is. The SDK's
-                    # OAuthClientProvider only starts the interactive
-                    # authorization-code flow (opening the browser, exchanging
-                    # the code, storing tokens) in response to a real 401, so
-                    # without this call `initialize()` alone would report
-                    # "logged in" without ever having run the OAuth dance.
-                    # Any one authenticated tool call is enough to trigger
-                    # it — its own result (success or business-logic error) is
-                    # irrelevant here, only the 401 challenge it provokes.
-                    tools = (await session.list_tools()).tools
-                    if tools:
-                        await session.call_tool(tools[0].name, {})
+        # Same connection as the server's (MCPClientManager._create_connection):
+        # mcp.client.Client in the server's `protocol` mode — "auto" probes
+        # `server/discover` (2026-07-28) and falls back to `initialize`,
+        # "legacy" sends `initialize` directly.
+        async with (
+            create_mcp_http_client(headers=headers, auth=provider) as http_client,
+            Client(streamable_http_client(url, http_client=http_client), mode=protocol, cache=None) as client,
+        ):
+            # Protocol negotiation (`server/discover` or `initialize`) and
+            # `tools/list` don't require credentials on every provider
+            # (Google Drive's MCP endpoint answers them unauthenticated) —
+            # only an actual tool call is. The SDK's OAuthClientProvider
+            # only starts the interactive authorization-code flow (opening
+            # the browser, exchanging the code, storing tokens) in response
+            # to a real 401, so without this call connecting alone would
+            # report "logged in" without ever having run the OAuth dance.
+            # Any one authenticated tool call is enough to trigger it — its
+            # own result (success or business-logic error) is irrelevant
+            # here, only the 401 challenge it provokes.
+            tools = (await client.list_tools()).tools
+            if tools:
+                await client.call_tool(tools[0].name, {})
 
         if not provider.context.current_tokens or not provider.context.current_tokens.access_token:
             raise RuntimeError(

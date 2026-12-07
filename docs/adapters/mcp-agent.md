@@ -431,6 +431,15 @@ The version each server actually negotiated is shown as `protocol_version`
 in the admin panel's server status (`GET /admin/mcp/servers`) and in
 `GET /admin/mcp/tools`.
 
+`./bin/orbit.sh mcp login <server>` reads the same `protocol` setting (the
+server entry, then the `mcp_clients` default), so an OAuth login against a
+`legacy` server never sends the probe either.
+
+ORBIT's MCP client registers no sampling, roots, elicitation or logging
+callbacks, so the features the 2026-07-28 revision deprecates (roots,
+server-initiated sampling, `logging/setLevel`) are never offered to a
+server, in either protocol era.
+
 Two settings are per-request rather than per-call, so they resolve across every
 server a request can reach:
 

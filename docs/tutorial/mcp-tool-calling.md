@@ -45,6 +45,15 @@ Every setting under `mcp_clients:` other than `enabled` is a default that a
 server entry can override this way — `tool_timeout`, `max_tool_iterations`,
 `tool_result_max_chars`, and the `discovery_*` budgets included.
 
+> **Protocol version:** the sample server is built on the v1 TypeScript MCP
+> SDK (1.x), which only speaks the older `initialize` handshake. ORBIT
+> probes it with the 2026-07-28 `server/discover` request, the server
+> answers at once with `400 Unsupported protocol version`, and ORBIT falls
+> back to `initialize`, so the admin panel shows
+> `protocol_version: 2025-11-25` for `business-sample`. That is expected,
+> not a bug. A server built on a 2026-07-28 SDK shows `2026-07-28`. See
+> [Protocol versions](../adapters/mcp-agent.md#protocol-versions).
+
 Export the same token in the terminal where ORBIT runs:
 
 ```bash

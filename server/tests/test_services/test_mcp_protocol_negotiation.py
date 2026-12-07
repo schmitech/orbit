@@ -1,6 +1,6 @@
 """
 End-to-end protocol negotiation for MCPClientManager (roadmap:
-docs/roadmap/mcp-2026-07-28-protocol-migration.md, Phase 2).
+docs/roadmap/complete/mcp-2026-07-28-protocol-migration.md, Phase 2).
 
 Real servers, no mocks of the MCP SDK:
   - HTTP: mcp_http_test_server's fastmcp app on uvicorn (a free port), in
