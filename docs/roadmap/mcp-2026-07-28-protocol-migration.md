@@ -1,0 +1,358 @@
+# MCP 2026-07-28 Protocol Migration
+
+## Summary
+
+MCP spec revisions are identified by date, not by a semantic version. The
+revision released in summer 2026 is **`2026-07-28`**. Its headline change is
+that the `initialize` handshake is gone: a client probes the server with
+`server/discover`, and every request carries its own versioned `_meta`
+envelope (no session-wide negotiation). It also deprecates `roots`,
+server-initiated `sampling`, and `logging/setLevel` (SEP-2577).
+
+ORBIT already depends on SDKs that implement it —
+`install/dependencies.toml:55-56` pins `fastmcp>=4.2.6` and `mcp>=2.3.0`
+(`mcp.types.LATEST_PROTOCOL_VERSION == "2026-07-28"`). (The "2.x" in `mcp`
+2.3.0 is the Python SDK's package version, not a protocol version.) Where
+ORBIT actually stands today:
+
+| Side | Code | Protocol in use today |
+|---|---|---|
+| ORBIT as MCP **server** (`/mcp`) | `FastMCP.from_fastapi(...).http_app(path="/mcp")`, `server/inference_server.py:171-174` | **Both eras, untested.** The SDK's `StreamableHTTPSessionManager._handle_request` sends any request whose `MCP-Protocol-Version` header is outside `HANDSHAKE_PROTOCOL_VERSIONS` to `handle_modern_request`. A standalone probe of the same `from_fastapi` + `http_app` wiring answered a handshake client at `2025-11-25` **and** a `discover()` client at `2026-07-28`, and both listed and called tools. It has not been verified through ORBIT's own middleware stack, and no test or conformance run covers it. |
+| ORBIT as MCP **client** (`mcp-agent`, opportunistic `mcp_tools`, admin test-connection) | `ClientSession(...).initialize()`, `server/services/mcp_client_service.py:720-722` | **Handshake only — capped at `2025-11-25`.** `ClientSession.initialize()` always proposes `LATEST_HANDSHAKE_VERSION`, so ORBIT never speaks 2026-07-28 to any server, even one that supports it, and cannot connect to a 2026-07-28-only server at all. |
+| CLI OAuth login | `session.initialize()`, `bin/orbit/commands/mcp.py:296-297` | Handshake only, same as above. |
+| Sample CRM server (`examples/mcp-server`) | `@modelcontextprotocol/sdk` `^1.23.0` (1.29.0 installed) | Handshake only (`LATEST_PROTOCOL_VERSION = '2025-11-25'`). |
+
+This roadmap brings both directions onto 2026-07-28 **while keeping
+handshake-era interoperability**: older clients must keep working against
+`/mcp`, and ORBIT must keep connecting to MCP servers that have not upgraded.
+Nothing is removed. Every connection simply uses the newest version both
+sides support.
+
+**Scope.** Protocol-version negotiation and its knock-on effects only.
+ORBIT's MCP feature surface (tools only on the server side, no resources,
+prompts, or sampling) stays the same.
+
+Reference: `docs/mcp_protocol.md` (server), `docs/adapters/mcp-agent.md` and
+`docs/tutorial/mcp-tool-calling.md` (client), `conformance-baseline.yml`,
+SDK internals cited below under
+`venv/lib/python3.12/site-packages/mcp/`.
+
+---
+
+## Phase 0 — Measure the baseline against a real ORBIT
+
+Pure measurement, no code changes. Its output decides how much of Phase 1 is
+"lock in with tests" and how much is "fix."
+
+- Start ORBIT (`./bin/orbit.sh start --config config/config.yaml`) and run the
+  conformance suite twice, saving both result sets. Use **one pinned runner
+  that speaks both wire versions** for both runs, and name the spec revision
+  on each:
+  ```bash
+  npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server --url http://localhost:3000/mcp \
+    --spec-version 2025-11-25 --expected-failures ./conformance-baseline.yml   # handshake era
+  npx @modelcontextprotocol/conformance@0.2.0-alpha.11 server --url http://localhost:3000/mcp \
+    --spec-version 2026-07-28                                                  # modern era, no baseline yet
+  ```
+  **Why not `latest` (0.1.16):** its bundle contains no `2026-07-28` at all,
+  so it rejects that revision as an unknown spec version. `--spec-version`
+  there filters which scenarios run; it does not select the wire version. The
+  `0.2.0-alpha` line adds the modern runner, and `0.2.0-alpha.11` includes
+  `2026-07-28`. (`0.2.0-alpha.12` is the current `alpha` tag. Moving the pin
+  forward is fine, but change it deliberately and rerun both eras.)
+- **Verify the first exchange of each run** rather than trusting the flag:
+  the `2025-11-25` run must open with `initialize`, and the `2026-07-28` run
+  with `server/discover` carrying `MCP-Protocol-Version: 2026-07-28`. Check
+  the runner's `results/…/checks.json` or ORBIT's request log. If the modern
+  run doesn't open with `server/discover`, its results don't count.
+- **Recheck the legacy baseline on the same runner.** The existing
+  `conformance-baseline.yml` was built with an unpinned 0.1.x runner and no
+  explicit revision. If the pinned `2025-11-25` run disagrees with it, fix the
+  baseline in this phase before treating it as the reference. Update
+  `docs/mcp_protocol.md`'s commands and its GitHub Action pin
+  (`modelcontextprotocol/conformance@v0.1.16`) to the same runner in Phase 1.
+- For the 2026-07-28 run, sort every failure into one of the existing
+  baseline's categories ("fixture doesn't exist" — e.g. `test://static-text`)
+  or "genuine protocol gap." Record the list in this roadmap under Phase 1 —
+  do not guess scenario names ahead of the run.
+- Repeat the standalone probe (handshake `initialize()` vs `discover()`,
+  then `list_tools` + `call_tool`) against the real server, with
+  `Host: localhost`, to confirm `McpHostValidationMiddleware`
+  (`server/middleware/mcp_host_validation_middleware.py`) and the
+  ETag/compression middlewares (`server/middleware/etag_middleware.py:45`
+  lists `/mcp` as a streaming path) don't interfere with modern-era requests.
+
+## Phase 1 — Server: prove and pin dual-era support on `/mcp`
+
+Assuming Phase 0 confirms the probe result, this phase is tests and docs. Any
+genuine gap Phase 0 finds gets fixed here first.
+
+- **Fixture first.** `server/tests/test_server/test_mcp_mount.py` patches
+  `RouteConfigurator` (line 41), so the app under test has no real `chat`
+  route and `from_fastapi` has nothing to reflect. Give the fixture a
+  deterministic stub route with `operation_id="chat"` that returns a fixed
+  body. The tests below then assert that a specific tool is listed and that
+  calling it returns a known result, instead of only checking that a mount
+  exists.
+- **Tests** (extend `server/tests/test_server/test_mcp_mount.py`):
+  - Handshake client (`session.initialize()`) negotiates `2025-11-25`, lists
+    the `chat` tool, calls it.
+  - Modern client (`session.discover()`) gets `2026-07-28` in
+    `supported_versions`, lists and calls the same tool.
+  - **Security parity:** a modern-era request with a non-allowed `Host`
+    (and one with a hostile `Origin`) is rejected with `400`, exactly like a
+    handshake request. The SDK sends modern requests down a separate code
+    path (`handle_modern_request`). ORBIT's host check sits in front of the
+    mount, so it should apply to both eras. Pin that with a test rather than
+    assume it.
+  - With `auth.require_authenticated_user: true`, `/mcp` stays unmounted for
+    both eras (existing behavior, `docs/mcp_protocol.md#security`). Extend the
+    current test only if it currently probes with a handshake request alone.
+- **Conformance baseline:** the CLI takes one `--expected-failures` file per
+  run. If the 2026-07-28 run's fixture-only failures differ from the current
+  list, add `conformance-baseline-2026-07-28.yml` with the same per-line
+  justification comments and the same rule: never baseline a genuine
+  violation.
+- **Docs** (`docs/mcp_protocol.md`):
+  - New "Protocol versions" section: `/mcp` serves `2026-07-28` (via
+    `server/discover`) and the handshake versions `2024-11-05` through
+    `2025-11-25`. The version is chosen per request, from the
+    `MCP-Protocol-Version` header.
+  - Add a 2026-07-28 wire example next to the existing handshake example: a
+    `server/discover` call, then a `tools/call` that shows the per-request
+    `_meta` envelope **and** the HTTP headers that must match it
+    (`MCP-Protocol-Version`, plus any `x-mcp-header`-derived headers).
+    Capture it from a real exchange (an httpx request hook on a test client,
+    as in Phase 2's tests) rather than writing it from the spec by hand, so
+    the example is byte-accurate.
+    Bump the handshake example's `protocolVersion` from `2025-06-18`
+    (`docs/mcp_protocol.md:26`) to `2025-11-25`, the version ORBIT actually
+    agrees on.
+  - The "reuse `mcp-session-id`" guidance (`docs/mcp_protocol.md:33`) applies
+    to the handshake era only. Say so.
+  - "Conformance testing": document both runs.
+
+## Phase 2 — Client: negotiate 2026-07-28 with automatic fallback
+
+The real migration. Change `MCPClientManager._create_connection`
+(`server/services/mcp_client_service.py:720-722`) from an unconditional
+`ClientSession.initialize()` to "probe `server/discover`, fall back to the
+handshake." **Do not switch outbound connections to this by default until
+gates 2a–2c below pass.**
+
+**Approach: the public `mcp.client.Client` in `mode="auto"`, wrapped around
+ORBIT's own transport.** `Client` accepts a user-supplied transport, so
+ORBIT keeps building its HTTP stack exactly as it does today and hands it
+over:
+
+```python
+http_client = ...  # unchanged: create_mcp_http_client(headers=..., auth=oauth_provider) + ORBIT's event hooks
+client = await stack.enter_async_context(
+    Client(streamable_http_client(url, http_client=http_client), mode="auto")
+)
+```
+
+Verified against the installed SDK (`mcp` 2.3.0) with a standalone probe:
+this negotiates `2026-07-28` against a `from_fastapi` server, and a request
+hook on the supplied `http_client` saw every request (3 of 3, all stamped
+`MCP-Protocol-Version: 2026-07-28`). So ORBIT's request/response logging
+hooks, the `oauth_401_observed` signal, and the OAuth provider all stay on
+the wire path. For stdio, `Client` accepts `StdioServerParameters` directly,
+so the env-scrubbing in `_create_connection` carries over unchanged.
+
+Why `Client` rather than calling `mcp.client._probe.negotiate_auto` on a raw
+`ClientSession` (this plan's first draft):
+
+- `_probe` is a private module. `Client(mode="auto")` is the public entry
+  point for the same negotiation policy (`mcp/client/client.py:465`).
+- `Client.call_tool()` recovers from `HEADER_MISMATCH` (`-32020`) on
+  2026-07-28 connections: it re-lists tools and retries
+  (`mcp/client/client.py:783-828`). A raw `ClientSession` does not. ORBIT
+  needs that recovery because of its pooling; see gate 2c.
+
+Integration points:
+
+- **Pool:** `MCPConnection` holds the session as `Any`
+  (`server/services/mcp_connection_pool.py:28`), and every pool op calls only
+  `list_tools` and `call_tool`, which `Client` also provides. The pool itself
+  shouldn't need to change. Confirm that `Client`'s context-manager
+  lifecycle fits `MCPConnection`'s exit-stack teardown and `drain()`.
+- **`instructions`:** read them from whichever negotiation result is set
+  (discover or initialize; `DiscoverResult` also carries `instructions`) and
+  pass them to `_record_server_instructions` unchanged.
+- **Record the negotiated version** (`client.protocol_version`) per server,
+  next to `_server_instructions`, and return it as `protocol_version` in the
+  two admin MCP payloads that already return `instructions`
+  (`server/routes/admin/mcp.py:733`, `:916`). That lets an operator answer
+  "which protocol is ORBIT using with server X?" without reading code.
+- **Comments:** update those that name `initialize` as the first request on
+  the wire (`mcp_client_service.py:121`, around 631-635, 692).
+
+### Gate 2a — OAuth refresh and CLI login, before adopting `Client`
+
+The first request on the wire is now `server/discover`, sent through
+`Client`'s lifecycle instead of ORBIT's direct `ClientSession` use. Before
+anything else in this phase lands, prove these on the new path:
+
+- An expired access token is refreshed through the `OAuthClientProvider`, and
+  the refreshed token is persisted to `mcp_oauth_token_storage`.
+- `_observe_oauth_401` still fires on a resource-endpoint 401 and only on
+  that. It must not fire on a 401 from the token endpoint. The matcher is
+  URL-based, so it should hold, but test it.
+- The CLI login flow (Phase 3) completes end to end.
+
+If any of these can't be made to work through `Client`, fall back to
+`negotiate_auto` on a raw `ClientSession`. In that case, add a test that
+imports `negotiate_auto` so an SDK bump that moves the private module fails
+in CI, and implement `HEADER_MISMATCH` recovery in
+`_call_tool_on_server` yourself (gate 2c).
+
+### Gate 2b — Fallback timing (release gate)
+
+ORBIT gives tool discovery `discovery_timeout: 5` seconds in total
+(`mcp_client_service.py:124`, applied at `:560`). The SDK gives the
+`server/discover` probe `DISCOVER_TIMEOUT_SECONDS = 10.0`
+(`mcp/client/session.py:68`, `:748`) before it can fall back. A legacy server
+that **ignores** the probe (no error, just never answers it) therefore loses
+connectivity under ORBIT's budget, even if it would answer `initialize`
+immediately. A server that **rejects** the probe quickly (method-not-found)
+is fine, because the SDK falls back right away.
+
+**Remedy: per-server override.** Add `protocol: auto | legacy` to server
+entries in `config/mcp_clients.yaml` (default `auto`), plumbed through
+`_OVERRIDABLE`. `legacy` maps to `Client(mode="legacy")`, which skips the
+probe and sends `initialize` directly. Silent peers are expected to be rare: a
+compliant legacy server answers an unknown method with an error, which `auto`
+already handles.
+
+**Pass conditions (all required)**, under ORBIT's real `discovery_timeout`:
+
+1. **Rejected probe, `auto`:** a legacy server that rejects
+   `server/discover` immediately connects at `2025-11-25` well inside 5 s,
+   over HTTP **and** stdio.
+2. **Silent probe, `legacy`:** a legacy server that never answers
+   `server/discover` but answers `initialize` connects with
+   `protocol: legacy` inside `discovery_timeout`, over HTTP **and** stdio.
+3. **Silent probe, `auto`:** the same fixture in `auto` is **asserted to
+   fail** within the budget, with a clear log line naming the server and
+   suggesting `protocol: legacy`. This pins the known limitation so it can't
+   change silently in either direction, and gives the operator a lead.
+4. **CLI login:** `orbit mcp login` honors the same per-server `protocol`
+   setting (Phase 3). Without that, an operator can't authenticate a server
+   that needs `legacy`.
+5. **Docs:** `docs/adapters/mcp-agent.md`, plus the comment for the key in
+   `mcp_clients.yaml`, state the limitation plainly. In `auto` mode, a server
+   that ignores `server/discover` without replying will not connect; set
+   `protocol: legacy` for it.
+
+**Not a fix:** raising `discovery_timeout` above 10 s. It would only hide a
+slow fallback behind a slower startup for every server.
+
+### Gate 2c — Modern tool calls on a fresh pooled connection
+
+On 2026-07-28 connections, the SDK learns each tool's `x-mcp-header`
+mappings from `tools/list` **on that session** (`_x_mcp_header_maps`,
+`mcp/client/session.py:444`, populated around `:1301`). ORBIT discovers tools
+on one session but can call them on another: `_call_tool_on_server`
+(`mcp_client_service.py:842-856`) takes whichever pooled connection is free.
+Pool growth, idle eviction, and the `retries=1` rebuild all produce a session
+that never ran `tools/list`. That session sends a call without the required
+headers, and the happy-path test still passes because it reuses one session.
+
+Regression test: a test-server tool whose input schema declares an
+`x-mcp-header` mapping. Discover it on connection A, force a fresh connection
+B (`pool_size: 0`, or evict A), call the tool on B, and assert both that the
+server received the header and that the call succeeded. With `Client`,
+expect the first call on B to get `HEADER_MISMATCH` and recover through
+`Client.call_tool`'s re-list. Assert on that behavior explicitly, and check
+that the extra `tools/list` round-trip on cold connections is acceptable.
+
+### Other tests
+
+In `server/tests/test_middleware/test_mcp_client.py`, using
+`server/tests/test_services/mcp_http_test_server.py`:
+
+- Add a legacy mode to the test server: (i) rejects `server/discover`, (ii)
+  silently drops it. Do this instead of depending on the Node sample. Gate 2b
+  needs both behaviors.
+- Against a modern-capable server: negotiated version is `2026-07-28`, and
+  instructions, tool discovery, and tool calls work.
+- Against a handshake-only server: falls back to `2025-11-25`, and everything
+  still works.
+- Existing suites (`test_mcp_tool_loop.py`, `test_mcp_agent_step.py`,
+  `test_llm_inference_mcp_tools.py`, `test_admin_mcp_reload.py`,
+  `test_admin_mcp_connection.py`, `test_mcp_auth_policy.py`) pass unchanged.
+
+## Phase 3 — CLI OAuth login
+
+`bin/orbit/commands/mcp.py:296-297` opens its own `ClientSession` and calls
+`initialize()` to drive the OAuth flow. Move it onto the same `Client(...)`
+construction as Phase 2 so the CLI negotiates exactly as the server does.
+Read the server entry's `protocol` setting (gate 2b) and pass it
+through: `auto` → `mode="auto"`, `legacy` → `mode="legacy"`. Otherwise
+`orbit mcp login` would probe a server the operator has already marked as
+legacy-only and time out. This is part of gate 2a: Phase 2 doesn't ship until
+this works. Update the comment there ("`initialize`/`tools/list`
+don't require credentials on…") to name `server/discover`. The server entry
+is already loaded via `_load_server_config` (`bin/orbit/commands/mcp.py:53`),
+so no new plumbing is needed to read `protocol`. Extend
+`server/tests/test_services/test_mcp_cli_oauth.py` with both modes, including
+a login against the silent-probe fixture with `protocol: legacy`, which must
+complete without waiting on the probe.
+
+## Phase 4 — Sample CRM server (`examples/mcp-server`): keep it legacy
+
+The TypeScript SDK supports 2026-07-28 in v2, which is shipped as separate
+packages (`@modelcontextprotocol/server`, 2.4.0 on npm as of this writing)
+instead of the v1 `@modelcontextprotocol/sdk` the sample uses
+(`examples/mcp-server/package.json:18`). Upgrading means migrating to a new
+package and API, not bumping a version number.
+
+- **Keep the sample on v1, handshake-only, for now.** It is the manual,
+  real-world check of Phase 2's fallback path: after Phase 2, ORBIT should
+  report `protocol_version: 2025-11-25` for `business-sample`.
+- Add a note to `docs/tutorial/mcp-tool-calling.md` explaining that, so
+  nobody reads `2025-11-25` in the admin panel as a bug.
+- Track the v2 migration as its own follow-up (see Out of scope).
+
+## Phase 5 — Deprecated-feature audit
+
+2026-07-28 deprecates `roots`, server-initiated `sampling` (no back channel
+for it in this revision, SEP-2322), and `logging/setLevel`.
+
+- Client: ORBIT's `ClientSession(read, write)` registers no `sampling`,
+  `roots`, `elicitation`, or `logging` callbacks today, so there is nothing
+  to remove. Keep it that way when constructing `Client` in Phase 2 (pass
+  none of those callbacks), and add one line to the `mcp-agent.md` docs.
+- Server: `from_fastapi` reflects tools only, so there is nothing to remove
+  here either. Make sure the Phase 0 modern run shows no
+  deprecation-related failures.
+- Watch the server logs for `MCPDeprecationWarning` during the Phase 1 and 2
+  test runs, and fix any that come from ORBIT code (as opposed to the SDK).
+
+## Phase 6 — Docs pass
+
+- `docs/mcp_protocol.md`: covered in Phase 1.
+- `docs/adapters/mcp-agent.md`: a short "Protocol version negotiation"
+  section covering discover-then-handshake, the new `protocol_version` field
+  in the admin panel, and the deprecated-feature note from Phase 5.
+- `docs/tutorial/mcp-tool-calling.md`: the note from Phase 4 that the sample
+  server is expected to stay on `2025-11-25`.
+
+## Out of scope / explicitly deferred
+
+- **Dropping handshake-era support** on either side. The ecosystem (including
+  the Node SDK at the time of writing) is mixed. Revisit only once handshake
+  traffic is negligible, and only together with the SDK's own legacy-path
+  removal (`TODO(L29)` in `mcp/server/runner.py:198`).
+- **Migrating the CRM sample to TypeScript SDK v2**
+  (`@modelcontextprotocol/server`). This is a package and API migration, so
+  track it separately. Once a second, modern-era fixture exists, the v1 sample
+  can stop being the manual fallback check. Until then it stays on v1 (Phase 4).
+- **New MCP server capabilities on `/mcp`** (resources, prompts, declaring
+  `x-mcp-header` annotations on ORBIT's own tools). This plan only moves the
+  protocol version forward. The client side must still *honor* other servers'
+  `x-mcp-header` annotations; that is gate 2c and in scope.
+- **CI wiring of the conformance suite.** Still not set up
+  (`docs/mcp_protocol.md#ci-integration-not-yet-wired-up`). When it is, run
+  both eras.
