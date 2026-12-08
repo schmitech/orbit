@@ -118,6 +118,19 @@ export function createMcpTab({
   var MCP_CONNECTION_HEADER_KEY_MAX_LENGTH = 256;
   var MCP_CONNECTION_HEADER_VALUE_MAX_LENGTH = 8192;
   var MCP_CONNECTION_HEADER_MAX_ENTRIES = 32;
+  // Name rules for the key/value editors, shared by Create, Save and Test
+  // connection so a pending row is rejected with the same reason everywhere.
+  var MCP_HEADER_NAME_OPTS = {
+    itemNoun: "header",
+    keyPattern: /^[A-Za-z0-9_-]+$/,
+    keyPatternError: "Header names may contain only letters, numbers, hyphens, and underscores.",
+    caseInsensitiveKeys: true,
+  };
+  var MCP_ENV_NAME_OPTS = {
+    itemNoun: "environment variable",
+    keyPattern: /^[A-Za-z_][A-Za-z0-9_]*$/,
+    keyPatternError: "Environment variable names must start with a letter or underscore and contain only letters, numbers, and underscores.",
+  };
   // Match the backend's _MCP_AUTH_CLIENT_FIELD_MAX_LENGTH/_MCP_AUTH_SCOPE_*
   // in admin_routes.py so the form can't accept input the server will reject.
   var MCP_AUTH_CLIENT_FIELD_MAX_LENGTH = 512;
@@ -871,14 +884,15 @@ export function createMcpTab({
             draft.headers = next;
             if (testCtl) testCtl.onFieldEdited();
             syncCreateBtn();
-          }, { keyMaxLength: MCP_CONNECTION_HEADER_KEY_MAX_LENGTH, valueMaxLength: MCP_CONNECTION_HEADER_VALUE_MAX_LENGTH, maxEntries: MCP_CONNECTION_HEADER_MAX_ENTRIES, keyPattern: /^[A-Za-z0-9_-]+$/ });
+          }, Object.assign({ keyMaxLength: MCP_CONNECTION_HEADER_KEY_MAX_LENGTH, valueMaxLength: MCP_CONNECTION_HEADER_VALUE_MAX_LENGTH, maxEntries: MCP_CONNECTION_HEADER_MAX_ENTRIES }, MCP_HEADER_NAME_OPTS));
           ledger.appendChild(mapEditor);
           testCtl = mcpTestConnectionButton(
             function () { return draft.url; },
             function () { return draft.headers; },
             function () { syncCreateBtn(); },
             // A new server has no override yet, so it dials with the default.
-            function () { return mcpData.defaults.protocol; }
+            function () { return mcpData.defaults.protocol; },
+            mapEditor
           );
           ledger.appendChild(testCtl.row);
         }
@@ -886,7 +900,7 @@ export function createMcpTab({
         ledger.appendChild(mcpConnectionRow("Command", "Executable launched for this server", draft.command, function (next) { draft.command = next; }, { maxLength: MCP_CONNECTION_COMMAND_MAX_LENGTH }));
         ledger.appendChild(mcpArgsTextEditor("Args", "One argument per line", draft.args, function (next) { draft.args = next; }, { argMaxLength: MCP_CONNECTION_ARG_MAX_LENGTH, maxCount: MCP_CONNECTION_ARGS_MAX_COUNT }));
         mapEditor = mcpKeyValueRows("Env", "Environment variables passed to the server process", draft.env, function (next) { draft.env = next; },
-          { keyMaxLength: MCP_CONNECTION_ENV_KEY_MAX_LENGTH, valueMaxLength: MCP_CONNECTION_ENV_VALUE_MAX_LENGTH, maxEntries: MCP_CONNECTION_ENV_MAX_ENTRIES, keyPattern: /^[A-Za-z_][A-Za-z0-9_]*$/ });
+          Object.assign({ keyMaxLength: MCP_CONNECTION_ENV_KEY_MAX_LENGTH, valueMaxLength: MCP_CONNECTION_ENV_VALUE_MAX_LENGTH, maxEntries: MCP_CONNECTION_ENV_MAX_ENTRIES }, MCP_ENV_NAME_OPTS));
         ledger.appendChild(mapEditor);
       }
       detail.appendChild(ledger);
@@ -902,16 +916,8 @@ export function createMcpTab({
           if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(draft.name)) {
             throw new Error("Name must be a 1–64 character lowercase slug.");
           }
-          if (mapEditor && !mapEditor.commitPending()) {
-            var pendingHeader = mapEditor.pendingKey();
-            if (pendingHeader) {
-              throw new Error(
-                draft.transport === "http"
-                  ? "Header names may contain only letters, numbers, hyphens, and underscores."
-                  : "Environment variable names must start with a letter or underscore and contain only letters, numbers, and underscores."
-              );
-            }
-          }
+          var pendingRowError = mapEditor && mapEditor.commitPendingError();
+          if (pendingRowError) throw new Error(pendingRowError);
           var connection;
           if (draft.transport === "http") {
             var error = mcpEndpointUrlError(draft.url);
@@ -1169,13 +1175,12 @@ export function createMcpTab({
           Object.prototype.hasOwnProperty.call(mcpPending, "connection.env")
             ? mcpPending["connection.env"] : server.connection.env,
           function (next) { mcpPending["connection.env"] = next; mcpSyncDirty(); },
-          {
+          Object.assign({
             keyMaxLength: MCP_CONNECTION_ENV_KEY_MAX_LENGTH,
             valueMaxLength: MCP_CONNECTION_ENV_VALUE_MAX_LENGTH,
             maxEntries: MCP_CONNECTION_ENV_MAX_ENTRIES,
-            keyPattern: /^[A-Za-z_][A-Za-z0-9_]*$/,
             onDirty: mcpSyncDirty,
-          }
+          }, MCP_ENV_NAME_OPTS)
         );
         connLedger.appendChild(envRow);
         mcpDetailPendingRows.push(envRow.hasPendingRow);
@@ -1257,13 +1262,12 @@ export function createMcpTab({
                 if (testCtl) testCtl.onFieldEdited();
                 mcpSyncDirty();
               },
-              {
+              Object.assign({
                 keyMaxLength: MCP_CONNECTION_HEADER_KEY_MAX_LENGTH,
                 valueMaxLength: MCP_CONNECTION_HEADER_VALUE_MAX_LENGTH,
                 maxEntries: MCP_CONNECTION_HEADER_MAX_ENTRIES,
-                keyPattern: /^[A-Za-z0-9_-]+$/,
                 onDirty: mcpSyncDirty,
-              }
+              }, MCP_HEADER_NAME_OPTS)
             );
             connLedger.appendChild(headersRow);
             connPendingRowChecker = headersRow.hasPendingRow;
@@ -1287,7 +1291,8 @@ export function createMcpTab({
               function () {
                 if (!Object.prototype.hasOwnProperty.call(mcpPending, "protocol")) return server.effective.protocol;
                 return mcpPending.protocol === null ? mcpData.defaults.protocol : mcpPending.protocol;
-              }
+              },
+              function () { return headersRow; }
             );
             connLedger.appendChild(testCtl.row);
           }
@@ -1501,17 +1506,8 @@ export function createMcpTab({
       // Save — never sees it. Commit it here too, matching the "Add MCP
       // server" flow, so a forgotten "+" click doesn't strand the edit.
       var mapEditor = server.transport === "stdio" ? envRow : (server.transport === "http" && authMode === "none" ? headersRow : null);
-      if (mapEditor && !mapEditor.commitPending()) {
-        var pendingKey = mapEditor.pendingKey();
-        if (pendingKey) {
-          showError(
-            server.transport === "stdio"
-              ? "Environment variable names must start with a letter or underscore and contain only letters, numbers, and underscores."
-              : "Header names may contain only letters, numbers, hyphens, and underscores."
-          );
-          return;
-        }
-      }
+      var pendingRowError = mapEditor && mapEditor.commitPendingError();
+      if (pendingRowError) { showError(pendingRowError); return; }
       var body = { settings: {}, connection: {} };
       var CONNECTION_FIELDS = ["url", "command", "args", "env", "headers", "auth"];
       Object.keys(mcpPending).forEach(function (key) {
@@ -2082,7 +2078,11 @@ export function createMcpTab({
   // different, untested value. The same holds for the protocol mode
   // (getProtocol: the draft or inherited `protocol` setting): the test dials
   // in that mode, and a pass in one mode does not vouch for the other.
-  function mcpTestConnectionButton(getUrl, getHeaders, onVerifiedChange, getProtocol) {
+  //
+  // headersEditor (optional) is the form's Headers key/value editor: a header
+  // typed into its add row but not yet "+"-added is committed before the
+  // test, so the test dials with what the admin sees rather than without it.
+  function mcpTestConnectionButton(getUrl, getHeaders, onVerifiedChange, getProtocol, headersEditor) {
     var btn = el("button", { type: "button", className: "btn btn--neutral" }, "Test connection");
     var status = el("span", { className: "mcp-test-status", role: "status" });
     var verifiedUrl = null;
@@ -2108,6 +2108,9 @@ export function createMcpTab({
         clear(status);
         status.classList.remove("is-ok", "is-error");
         clearVerified();
+        var editor = typeof headersEditor === "function" ? headersEditor() : headersEditor;
+        var pendingRowError = editor && editor.commitPendingError();
+        if (pendingRowError) throw new Error(pendingRowError);
         var url = getUrl();
         var urlError = mcpEndpointUrlError(url);
         if (urlError) throw new Error(urlError);
@@ -2190,6 +2193,12 @@ export function createMcpTab({
     var valueMaxLength = opts.valueMaxLength || MCP_CONNECTION_ENV_VALUE_MAX_LENGTH;
     var maxEntries = opts.maxEntries || MCP_CONNECTION_ENV_MAX_ENTRIES;
     var keyPattern = opts.keyPattern || null;
+    // HTTP header names are case-insensitive, so `X-API-Key` and `x-api-key`
+    // would be sent as two values for one header; env names are not.
+    var foldKey = opts.caseInsensitiveKeys ? function (k) { return k.toLowerCase(); } : function (k) { return k; };
+    function hasKey(key) {
+      return Object.keys(current).some(function (k) { return foldKey(k) === foldKey(key); });
+    }
     var current = Object.assign({}, valueMap || {});
     var pristineJson = JSON.stringify(current);
     var commitPending = function () { return false; };
@@ -2241,7 +2250,7 @@ export function createMcpTab({
         keyInput.addEventListener("change", function () {
           var nextKey = keyInput.value.trim().slice(0, keyMaxLength);
           if (!nextKey || nextKey === mapKey) { keyInput.value = mapKey; return; }
-          if (Object.prototype.hasOwnProperty.call(current, nextKey)) {
+          if (Object.keys(current).some(function (k) { return k !== mapKey && foldKey(k) === foldKey(nextKey); })) {
             keyInput.value = mapKey;
             return;
           }
@@ -2277,7 +2286,7 @@ export function createMcpTab({
       }, mcpPlusIcon());
       commitPending = function () {
           var newKey = newKeyInput.value.trim().slice(0, keyMaxLength);
-          if (!newKey || Object.prototype.hasOwnProperty.call(current, newKey)) return false;
+          if (!newKey || hasKey(newKey)) return false;
           if (keyPattern && !keyPattern.test(newKey)) return false;
           if (Object.keys(current).length >= maxEntries) return false;
           current[newKey] = newValueInput.value.slice(0, valueMaxLength);
@@ -2333,6 +2342,21 @@ export function createMcpTab({
     };
     // Typed-but-not-"+"-added content: the add-row's key or value has text,
     // even though onChange (and thus mcpPending) hasn't fired yet.
+    // Commits the add row and returns null, or returns why it can't be
+    // committed. An empty add row is not an error. Create, Save and Test
+    // connection all call this so none of them silently drops a typed row.
+    row.commitPendingError = function () {
+      if (commitPending() || !row.hasPendingRow()) return null;
+      var noun = opts.itemNoun || "entry";
+      var article = /^[aeiou]/i.test(noun) ? "an " : "a ";
+      var key = row.pendingKey();
+      if (!key) return "Enter " + article + noun + " name for the pending value, or clear it.";
+      if (keyPattern && !keyPattern.test(key)) return opts.keyPatternError || "\"" + key + "\" is not a valid " + noun + " name.";
+      if (hasKey(key)) {
+        return article.charAt(0).toUpperCase() + article.slice(1) + noun + " named \"" + key + "\" already exists" + (opts.caseInsensitiveKeys ? " (names are not case-sensitive)." : ".");
+      }
+      return "Limit of " + maxEntries + " entries reached.";
+    };
     row.hasPendingRow = function () {
       if (row.pendingKey()) return true;
       var input = rowsEl.querySelector(".mcp-kv-add-row .mcp-kv-value");

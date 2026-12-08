@@ -10,6 +10,7 @@
 ### Bug Fixes
 - **MCP client**: a rejected OAuth token refresh or client registration now fails with the right error instead of a generic connection failure, because error-response logging no longer consumes response bodies the SDK needs.
 - **`orbit mcp login`**: the loopback OAuth listener is now closed after every login attempt, Ctrl-C while waiting for the browser exits immediately instead of after the 300 s callback timeout, and the login's `protocol` setting now expands `${VAR}` placeholders the same way the server does.
+- **Admin panel MCP tab**: a header or environment variable typed into the add row without clicking **+** is now used by Test connection, Create, and Save changes instead of being silently dropped. Previously Test connection ran without it, so a server needing an API-key header always failed the test and Create stayed disabled. A value with no name, a duplicate name, or an invalid name is now rejected with a specific message, and header names are compared case-insensitively (`X-API-Key` and `x-api-key` are the same header).
 - **WebRouter** reuses search clients, fixes domain filtering, and accepts API keys only for named backends. Page reads handle redirects, skip duplicates, and respect the search timeout and text limits. [WebRouter settings](docs/adapters/web-search.md)
 - **OpenRouter** skips empty messages to avoid Google AI Studio's `INVALID_ARGUMENT` error.
 
