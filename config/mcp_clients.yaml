@@ -151,6 +151,25 @@ mcp_clients:
       discovery_retry_interval: 33
       discovery_timeout: 7
 
+    # ── Floo (hosted Streamable HTTP) ─────────────────────────────────────
+    # Build and run production web apps with your agent: hosting, Postgres,
+    # auth, scheduled jobs and storage, managed through MCP. Floo hosts this
+    # endpoint; ORBIT connects to it directly — no Docker. Set FLOO_KEY in
+    # .env or your shell to your Floo API key.
+    # Floo's tools include writes (create_app, plan_deploy, set_env_var), so
+    # this entry stays disabled and out of opportunistic mode until an admin
+    # enables it deliberately.
+    # Docs: https://getfloo.com/docs/guides/mcp
+    - name: "floo"
+      transport: "http"
+      url: "https://api.getfloo.com/mcp"
+      headers:
+        Authorization: "Bearer ${FLOO_KEY}"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 60
+      max_tool_iterations: 8
+
     # ── Azure DevOps (local stdio) ─────────────────────────────────────────
     # Work items, repositories, pull requests, pipelines, test plans, and
     # wikis. Use the official local server until ORBIT supports the hosted
