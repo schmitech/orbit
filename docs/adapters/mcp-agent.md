@@ -958,6 +958,44 @@ Round 3 → final answer
 
 ---
 
+### Floo — deploy and manage apps (requires `FLOO_KEY`)
+
+[Floo](https://getfloo.com/docs/guides/mcp) lets agents build and run production web apps: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. Enable the shipped `floo` entry in `config/mcp_clients.yaml` (it is disabled by default) and set `FLOO_KEY` to your Floo API key:
+
+```yaml
+- name: "floo"
+  transport: "http"
+  url: "https://api.getfloo.com/mcp"
+  headers:
+    Authorization: "Bearer ${FLOO_KEY}"
+  enabled: true
+```
+
+Floo's tools include writes (for example `floo__create_app`, `floo__plan_deploy`, `floo__set_env_var`), so the shipped entry keeps `allow_opportunistic: false`: reach it through the explicit `mcp-agent` skill rather than on ordinary conversational turns.
+
+```bash
+curl -X POST http://localhost:3000/v1/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <your-api-key>" \
+  -H "X-Session-ID: <session-id>" \
+  -d '{
+    "messages": [
+      {"role": "user", "content": "List my Floo apps and show the latest deploy status for each one"}
+    ],
+    "skill": "mcp-agent"
+  }'
+```
+
+Typical loop:
+
+```
+Round 1 → floo__list_apps()
+Round 2 → floo__list_deploys(app=<each app>)
+Round 3 → final answer
+```
+
+---
+
 ### Streaming response
 
 All of the above work with `"stream": true`. Tool calls still happen server-side before the first text chunk.
