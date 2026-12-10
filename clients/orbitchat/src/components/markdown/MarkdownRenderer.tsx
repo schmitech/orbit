@@ -12,6 +12,122 @@ import { preprocessMarkdown, splitPendingStreamBlock } from './preprocessing';
 import { CodeBlock } from './CodeBlock';
 import { BLOCK_LEVEL_TAGS, type MarkdownRendererProps } from './types';
 import { StreamingDots } from '../StreamingDots';
+import {
+  MIN_SORTABLE_ROWS,
+  hastContains,
+  hastElements,
+  hastText,
+  nextSortState,
+  sortedRowOrder,
+  type HastLike,
+  type TableSortState,
+} from './tableSort';
+
+/**
+ * Passed through context rather than closed over in the memoized `components`
+ * map: adding `isStreaming` to that memo's deps would change every component's
+ * identity when a stream finishes, remounting all rich blocks.
+ */
+const StreamingContext = React.createContext(false);
+
+interface TableSortContextValue {
+  headerCells: HastLike[];
+  sort: TableSortState | null;
+  onSort: (column: number) => void;
+}
+
+/** Provided by a SortableTable only when it is sortable. */
+const TableSortContext = React.createContext<TableSortContextValue | null>(null);
+
+type SortableTableProps = React.TableHTMLAttributes<HTMLTableElement> & { node?: HastLike };
+
+const SortableTable: React.FC<SortableTableProps> = ({ node, children, ...props }) => {
+  const isStreaming = React.useContext(StreamingContext);
+  const [sort, setSort] = React.useState<TableSortState | null>(null);
+
+  const headerCells = hastElements(hastElements(node, 'thead')[0], 'tr')
+    .flatMap(row => hastElements(row, 'th'));
+  const rowTexts = hastElements(hastElements(node, 'tbody')[0], 'tr')
+    .map(row => row.children?.filter(cell => cell.type === 'element').map(hastText) ?? []);
+
+  const sortable = !isStreaming && headerCells.length > 0 && rowTexts.length >= MIN_SORTABLE_ROWS;
+  const activeSort = sortable ? sort : null;
+
+  // Reorder the already-rendered <tr> elements so cell content (math, links,
+  // code) and column alignment are kept exactly as react-markdown rendered them.
+  // Every sort state, unsorted included, goes through the same Children.map /
+  // toArray path so element keys never change: a key change would remount the
+  // header and drop keyboard focus from the sort button.
+  const renderedChildren = React.Children.map(children, child => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child) || child.type !== 'tbody') return child;
+    const rows = React.Children.toArray(child.props.children).filter(React.isValidElement);
+    const order = activeSort && rows.length === rowTexts.length
+      ? sortedRowOrder(rowTexts, activeSort)
+      : rows.map((_, index) => index);
+    return React.cloneElement(child, undefined, order.map(index => rows[index]));
+  });
+
+  const contextValue: TableSortContextValue | null = sortable
+    ? { headerCells, sort, onSort: column => setSort(current => nextSortState(current, column)) }
+    : null;
+
+  return (
+    <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+      <TableSortContext.Provider value={contextValue}>
+        <table {...props}>{renderedChildren}</table>
+      </TableSortContext.Provider>
+    </div>
+  );
+};
+
+type SortableHeaderCellProps = React.ThHTMLAttributes<HTMLTableCellElement> & { node?: HastLike };
+
+const SortableHeaderCell: React.FC<SortableHeaderCellProps> = ({ node, children, ...props }) => {
+  const table = React.useContext(TableSortContext);
+  const column = table && node ? table.headerCells.indexOf(node) : -1;
+  if (!table || column < 0) return <th {...props}>{children}</th>;
+
+  const direction = table.sort?.column === column ? table.sort.direction : null;
+  const ariaSort = direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : 'none';
+  const icon = (
+    <span
+      className={`markdown-table__sort-icon${direction ? ' markdown-table__sort-icon--active' : ''}`}
+      aria-hidden="true"
+    >
+      {direction === 'asc' ? '▲' : direction === 'desc' ? '▼' : '↕'}
+    </span>
+  );
+
+  // A link can't live inside a button (nested interactive content, and its
+  // click would bubble into a sort), so such headers get the sort control as a
+  // separate icon button beside the content instead of wrapping it.
+  if (node && hastContains(node, 'a')) {
+    return (
+      <th {...props} aria-sort={ariaSort}>
+        <span className="markdown-table__sort-group">
+          <span>{children}</span>
+          <button
+            type="button"
+            className="markdown-table__sort"
+            aria-label={`Sort by ${hastText(node).trim()}`}
+            onClick={() => table.onSort(column)}
+          >
+            {icon}
+          </button>
+        </span>
+      </th>
+    );
+  }
+
+  return (
+    <th {...props} aria-sort={ariaSort}>
+      <button type="button" className="markdown-table__sort" onClick={() => table.onSort(column)}>
+        <span>{children}</span>
+        {icon}
+      </button>
+    </th>
+  );
+};
 
 /**
  * Custom link component for ReactMarkdown that opens links in new tabs
@@ -21,9 +137,13 @@ interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement
   // citation on its own line) - the full-width card treatment only makes
   // sense there, never for a URL embedded mid-sentence.
   standalone?: boolean;
+  // Passed by react-markdown to custom components; must not reach the DOM.
+  node?: unknown;
 }
 
 export const MarkdownLink: React.FC<MarkdownLinkProps> = ({
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- pulled out only to keep it off the <a>
+  node,
   children,
   href = '',
   className = '',
@@ -148,11 +268,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
       return hasLanguageTag ? <>{children}</> : <pre {...props}>{children}</pre>;
     },
-    table: ({ children, ...props }) => (
-      <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-        <table {...props}>{children}</table>
-      </div>
-    ),
+    table: SortableTable,
+    th: SortableHeaderCell,
     a: MarkdownLink,
     code: (props) => {
       const { className, children, ...rest } = props;
@@ -279,13 +396,15 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   return (
     <div className={`markdown-content ${className}`}>
       {processedContent && (
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          components={components}
-        >
-          {processedContent}
-        </ReactMarkdown>
+        <StreamingContext.Provider value={isStreaming}>
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={components}
+          >
+            {processedContent}
+          </ReactMarkdown>
+        </StreamingContext.Provider>
       )}
       {pending && (
         <StreamingDots size="sm" />
