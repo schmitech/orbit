@@ -18,6 +18,106 @@ bypass. This item tracks them.
 2. **Shipped realtime adapters don't opt out of the keyless lane.**
 3. **`requires_api_key_validation` now carries two unrelated meanings.**
 
+## Status (2026-12-12)
+
+§1 is being implemented in five stages, each reviewed before the next. Stages
+1–2 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stages 3–5 are
+pending. §2 and §3 have not started. **Do not release stages 1–2 on their
+own:** existing sessions have no owner record until the stage 4 migration, so
+they are refused for every caller (fail closed).
+
+| Stage | Scope | Status |
+|-------|-------|--------|
+| 1 | Owner records, atomic first-owner claim, write reservation and row stamping | **Done** |
+| 2 | Ownership enforced at fetch time: access rules for keyed and keyless callers, visibility predicate, versions | **Done** |
+| 3 | Mutations: copy-on-write edits, epoch-bump deletes, version-aware trimming/retention, message-visibility checks on feedback and thread creation | Pending |
+| 4 | Backfill migration (`orbit migrate session-owners`), completion marker and 503 gate, post-cutover legacy-write detection, `allow_default` + issued keys startup warning | Pending |
+| 5 | Admin commands `release-ownership` / `resolve-denied`, audited | Pending |
+
+### Done in stage 1
+
+- `chat_session_owners` collection/table (`session_id` unique; `inherited`
+  stored as JSON text on SQL backends) and `chat_history.owner_epoch`,
+  `owner_seq`, `message_key`, with index `(session_id, owner_epoch, owner_seq)`.
+- `DatabaseService.find_one_and_update()` on **all three** backends (the plan
+  said "both": `PostgresService` exists too). SQLite and Postgres use one
+  `UPDATE ... WHERE id = (SELECT ... LIMIT 1) AND <query> RETURNING *`; the
+  query is repeated on the outer statement so Postgres re-checks it on the
+  latest row version under `READ COMMITTED`. Mongo uses `findOneAndUpdate`
+  with `ReturnDocument.AFTER`. A storage failure raises rather than reading as
+  "no match".
+- `ChatHistoryService.add_message()` claims a session with no record (insert
+  against the unique index; the loser of a race reads the winner's record),
+  then reserves `seq` with `find_one_and_update({session_id, owner, epoch},
+  {$inc: {seq: 1}})` and stamps the row. Both `insert_one()` outcomes on a
+  duplicate claim are handled (all backends raise `DatabaseDuplicateKeyError`;
+  a `None` return re-reads and fails if no record exists).
+- History without an owner record fails closed, after re-reading the record
+  once (a concurrent first write may have claimed the session and written its
+  row between the lookup and the row count).
+- Tests: `server/tests/test_services/test_session_ownership.py`.
+
+### Done in stage 2
+
+- `authorize_session()` decides from the owner record for every caller; its
+  `if not api_key: return True` short-circuit is removed, and it fails closed
+  on a storage error. `PipelineChatService.authorize_session_access()` (used
+  by `/v1/chat`, `/v1/chat/completions`, `/ws/voice`, A2A), `GET`/`DELETE
+  /api/threads/{id}` and `GET`/`POST /api/feedback` no longer skip keyless
+  callers. Keyless feedback is still allowed without a check when there is no
+  chat history service at all.
+- `get_context_messages()`, `get_conversation_history()` and the new
+  `get_visible_message()` take the caller's key, read the owner record at
+  fetch time and query with the visibility predicate built from that
+  snapshot. A new session reads as empty and is not claimed by the read.
+- `POST /api/threads` authorizes the parent session first, then loads the
+  parent message through `get_visible_message()` (a 404 no longer reveals
+  messages in foreign sessions).
+- The token-usage warning and the language-detection prior pass the caller's
+  key. The admin route `GET /admin/chat-history/{session_id}` reads with
+  `as_admin=True`: access rules skipped, visibility filter kept; a session
+  without an owner record returns no messages.
+- Versions are resolved over **every** visible row before any limit, date
+  cutoff or token budget applies: reads scan lightweight stubs (id,
+  `message_key`, stamps, timestamp) in one unbounded query
+  (`find_many(limit=None)`, now supported on all backends), keep the newest
+  version per logical message, then load full rows for the selection only.
+- Tests cover read denial (service, `/v1/chat`, `/v1/chat/completions`, voice
+  WebSocket), the read race, orphaned history, snapshot/unstamped
+  invisibility, release with/without history and legacy reads (simulated by
+  editing the owner record until stage 5), versions vs. limits and budgets.
+
+### Decisions taken during implementation
+
+- **Open question (below): `allow_default` + issued keys → startup warning.**
+  Keep allowing the combination; log a warning at startup when
+  `allow_default: true` and the key store is non-empty. Lands in stage 4.
+- **No startup column migration; v2.3 is a breaking schema release.** Per the
+  v2.0 clean-schema policy (`docs/sqlite-schema.md`, `docs/postgres-schema.md`),
+  the new columns and table exist only in `CREATE TABLE`. A server started on a
+  pre-v2.3 SQL database currently fails at chat-history startup (missing
+  `owner_epoch`). **Open for stage 4:** either detect the old schema at startup
+  and refuse with a message pointing to `orbit migrate session-owners` (which
+  then adds the columns), or require recreating the database and drop the
+  in-place backfill for SQL backends (Mongo still needs it).
+- **Reservation is conditioned on owner *and* epoch**, as specified. A write
+  paused across its own owner's delete is refused rather than landing in the
+  new epoch.
+- **First versions carry no `message_key`**: a row's logical message is
+  `message_key`, or its own id. No id is generated before insert, and
+  pre-upgrade rows need no key.
+- **Stage 3 must keep a version's original timestamp** when inserting edit
+  rows, so history order is unchanged (versions are already resolved by
+  stamp, not timestamp, so correctness does not depend on it).
+
+### Left open by stages 1–2 (stage 3)
+
+- `clear_conversation_history()` still uses the row-based
+  `_api_key_owns_session()` check and skips it for keyless callers.
+- `_replace_message_content()` still updates rows in place.
+- `get_visible_message()` does not yet reject a superseded version, and
+  `/api/feedback` does not check message visibility.
+
 ## 1. Keyless access to keyed sessions
 
 ### Problem
@@ -143,7 +243,8 @@ the fetch keeps, per `message_key`, only the visible row with the highest
    record, `add_message()` calls `insert_one()` on `chat_session_owners`
    (`epoch = 1`, `seq = 0`), relying on a unique index on `session_id`
    created in `ChatHistoryService._create_indexes()`
-   (`create_index(..., unique=True)` is supported by both database backends).
+   (`create_index(..., unique=True)` is supported by all three database
+   backends: MongoDB, SQLite and Postgres).
    If the unique constraint rejects the insert, it reads the existing record
    and applies the access rules. Storage enforces uniqueness, so the guarantee
    holds across workers. Verify whether each backend's `insert_one()` raises
@@ -378,12 +479,16 @@ and log an error naming the session if any are found.
 - Existing `chat_history_service` ownership tests still pass (updated where
   they asserted the old caller-hash visibility).
 
-### Open question
+### Open question (decided)
 
 Should `allow_default` and issued API keys be allowed together at all? An
 alternative is to log a startup warning (or refuse to start) when
 `allow_default: true` and the key store is non-empty. Decide before
 implementing; the ownership changes above are needed either way.
+
+**Decision (2026-12-12): startup warning.** The combination stays allowed;
+the server logs a warning at startup when `allow_default: true` and the key
+store is non-empty. Implemented in stage 4.
 
 ## 2. Realtime adapters should refuse the keyless lane
 

@@ -20,7 +20,12 @@ from collections.abc import Callable, Awaitable
 from datetime import datetime
 from pathlib import Path
 
-from services.database_service import DatabaseDuplicateKeyError, DatabaseOperationError, DatabaseService
+from services.database_service import (
+    JSON_LIST_FIELDS,
+    DatabaseDuplicateKeyError,
+    DatabaseOperationError,
+    DatabaseService,
+)
 from utils.id_utils import generate_id, ensure_id, id_to_string
 
 logger = logging.getLogger(__name__)
@@ -269,7 +274,23 @@ class SQLiteService(DatabaseService):
                     api_key_hash TEXT,
                     metadata_json TEXT,
                     message_hash TEXT,
-                    token_count INTEGER
+                    token_count INTEGER,
+                    owner_epoch INTEGER,
+                    owner_seq INTEGER,
+                    message_key TEXT
+                )
+            ''',
+            'chat_session_owners': '''
+                CREATE TABLE IF NOT EXISTS chat_session_owners (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT UNIQUE NOT NULL,
+                    owner TEXT NOT NULL,
+                    epoch INTEGER NOT NULL,
+                    seq INTEGER NOT NULL,
+                    inherited TEXT,
+                    source TEXT,
+                    changed_at TEXT,
+                    changed_by TEXT
                 )
             ''',
             'conversation_threads': '''
@@ -956,6 +977,10 @@ class SQLiteService(DatabaseService):
                 if isinstance(document.get(field), list):
                     document[field] = json.dumps(document[field])
 
+        for field in JSON_LIST_FIELDS.get(collection_name, ()):
+            if isinstance(document.get(field), list):
+                document[field] = json.dumps(document[field])
+
         # Convert datetime objects to ISO strings
         for key, value in document.items():
             if isinstance(value, datetime):
@@ -1050,7 +1075,7 @@ class SQLiteService(DatabaseService):
         self,
         collection_name: str,
         query: dict[str, Any],
-        limit: int = 100,
+        limit: int | None = 100,
         sort: list[tuple[str, int]] | None = None,
         skip: int = 0,
         projection: list[str] | None = None
@@ -1061,7 +1086,7 @@ class SQLiteService(DatabaseService):
         Args:
             collection_name: Name of the table
             query: Query criteria
-            limit: Maximum number of records to return
+            limit: Maximum number of records to return; None for no limit
             sort: List of (field, direction) tuples for sorting (1=asc, -1=desc)
             skip: Number of records to skip
             projection: Optional list of column names to return; the row id
@@ -1094,7 +1119,8 @@ class SQLiteService(DatabaseService):
                     order_parts.append(f'"{field}" {"ASC" if direction == 1 else "DESC"}')
                 sql += f" ORDER BY {', '.join(order_parts)}"
 
-            sql += f" LIMIT {limit} OFFSET {skip}"
+            # LIMIT -1 is SQLite's "no limit"
+            sql += f" LIMIT {limit if limit is not None else -1} OFFSET {skip}"
 
             loop = asyncio.get_running_loop()
             results = await loop.run_in_executor(
@@ -1208,6 +1234,8 @@ class SQLiteService(DatabaseService):
                     set_data[key] = json.dumps(value)
                 elif isinstance(value, list) and key in ('allowed_user_ids', 'allowed_emails') and collection_name == 'api_keys':
                     set_data[key] = json.dumps(value)
+                elif isinstance(value, list) and key in JSON_LIST_FIELDS.get(collection_name, ()):
+                    set_data[key] = json.dumps(value)
 
             # Build SET clause (quote column names to handle reserved keywords)
             set_parts = [f'"{key}" = ?' for key in set_data.keys()]
@@ -1237,6 +1265,67 @@ class SQLiteService(DatabaseService):
         except Exception as e:  # noqa: BLE001 - sqlite3 driver call with a version-dependent error surface
             logger.error(f"Error updating document in {collection_name}: {e!s}")
             return False
+
+    def _build_atomic_update_sql(
+        self, collection_name: str, query: dict[str, Any], update: dict[str, Any]
+    ) -> tuple[str, tuple]:
+        """
+        Build one `UPDATE ... RETURNING *` statement for find_one_and_update.
+
+        The row is picked by a sub-select (one row, like MongoDB), and the full
+        query is repeated on the outer statement so the match is re-checked on the
+        row being updated rather than only on the snapshot the sub-select saw.
+        """
+        unsupported = set(update) - {'$set', '$inc'}
+        if unsupported or not update:
+            raise ValueError(f"find_one_and_update supports only $set and $inc, got {sorted(update)}")
+
+        set_parts: list[str] = []
+        set_values: list[Any] = []
+        for key, value in (update.get('$set') or {}).items():
+            if isinstance(value, list) and key in JSON_LIST_FIELDS.get(collection_name, ()):
+                value = json.dumps(value)
+            set_parts.append(f'"{key}" = ?')
+            set_values.append(self._convert_value_for_sql(value))
+        for key, value in (update.get('$inc') or {}).items():
+            set_parts.append(f'"{key}" = COALESCE("{key}", 0) + ?')
+            set_values.append(value)
+
+        where_clause, where_params = self._convert_query_to_sql(collection_name, query)
+        if not where_clause:
+            raise ValueError("find_one_and_update requires a query")
+
+        sql = (
+            f"UPDATE {collection_name} SET {', '.join(set_parts)} "
+            f"WHERE \"id\" = (SELECT \"id\" FROM {collection_name} WHERE {where_clause} LIMIT 1) "
+            f"AND {where_clause} RETURNING *"
+        )
+        return sql, tuple(set_values) + tuple(where_params) + tuple(where_params)
+
+    async def find_one_and_update(
+        self,
+        collection_name: str,
+        query: dict[str, Any],
+        update: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Atomically update one record and return its post-update state (see DatabaseService)."""
+        if not self._initialized:
+            await self.initialize()
+
+        sql, params = self._build_atomic_update_sql(collection_name, query, update)
+        try:
+            loop = asyncio.get_running_loop()
+            # Same lock acquisition for the update, the RETURNING fetch and the commit.
+            rows = await loop.run_in_executor(
+                self.executor,
+                self._execute_sql_delete_returning,
+                sql,
+                params
+            )
+        except Exception as e:
+            logger.error(f"Error in find_one_and_update on {collection_name}: {e!s}")
+            raise DatabaseOperationError(str(e)) from e
+        return self._convert_row_to_document(collection_name, rows[0]) if rows else None
 
     async def record_failed_login_attempt(
         self,
@@ -1728,6 +1817,10 @@ class SQLiteService(DatabaseService):
                         doc[field] = json.loads(doc[field])
                     except json.JSONDecodeError:
                         doc[field] = None
+
+        for field in JSON_LIST_FIELDS.get(collection_name, ()):
+            if isinstance(doc.get(field), str):
+                doc[field] = json.loads(doc[field])
 
         # Convert ISO strings back to datetime objects where appropriate
         datetime_fields = ['created_at', 'updated_at', 'last_login', 'expires', 'timestamp', 'expires_at']

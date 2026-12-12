@@ -19,6 +19,7 @@ The database contains the following tables:
 - `system_prompts` - System prompts for chat
 - `tool_skills` - Admin-authored procedural playbooks bound to MCP tools
 - `chat_history` - Chat message history
+- `chat_session_owners` - One owner record per chat session (who may read/write it, and the epoch/sequence counters that decide which rows are visible)
 - `conversation_threads` - Conversation threading for intent adapters
 - `thread_datasets` - Database fallback storage for conversation thread datasets
 - `uploaded_files` - Uploaded file metadata for file adapter workflows
@@ -301,7 +302,10 @@ CREATE TABLE IF NOT EXISTS chat_history (
     api_key_hash TEXT,
     metadata_json TEXT,
     message_hash TEXT,
-    token_count INTEGER
+    token_count INTEGER,
+    owner_epoch INTEGER,
+    owner_seq INTEGER,
+    message_key TEXT
 )
 ```
 
@@ -315,8 +319,35 @@ CREATE TABLE IF NOT EXISTS chat_history (
 - `idx_chat_history_session_id_timestamp_token_count` on `(session_id, timestamp, token_count)` — rolling-window token queries
 - `idx_chat_history_user_id_timestamp_id` on `(user_id, timestamp, id)` — backs `find_user_session_summaries()`
 - `idx_chat_history_session_id_timestamp_id` on `(session_id, timestamp, id)` — backs `delete_messages_beyond_token_budget()`
+- `idx_chat_history_session_id_owner_epoch_owner_seq` on `(session_id, owner_epoch, owner_seq)` — the per-session visibility filter
+
+`owner_epoch`/`owner_seq` stamp each row with the owner record's epoch and the sequence number its write reserved; `message_key` links an edited version to its logical message. See [`docs/sqlite-schema.md#chat_history`](sqlite-schema.md#chat_history) for field descriptions and session-ownership rules.
 
 **Bounded session-list and cleanup queries:** identical design to SQLite — see [`docs/sqlite-schema.md#chat_history`](sqlite-schema.md#chat_history) and `docs/roadmap/chat-history-bounded-aggregation-queries.md`. The Postgres cleanup delete uses `DELETE ... RETURNING`, same as SQLite; the legacy `token_count IS NULL` estimate uses `CHAR_LENGTH()` (codepoints, not bytes) to match `max(1, len(content) // 3)` exactly.
+
+---
+
+### chat_session_owners
+
+```sql
+CREATE TABLE IF NOT EXISTS chat_session_owners (
+    id TEXT PRIMARY KEY,
+    session_id TEXT UNIQUE NOT NULL,
+    owner TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    inherited TEXT,
+    source TEXT,
+    changed_at TEXT,
+    changed_by TEXT
+)
+```
+
+**Indexes:** `session_id` is `UNIQUE` (plus `idx_chat_session_owners_session_id` UNIQUE, created by `ChatHistoryService`)
+
+`inherited` is a JSON-encoded list stored as `TEXT`, decoded back to a list on read. See [`docs/sqlite-schema.md#chat_session_owners`](sqlite-schema.md#chat_session_owners) for field descriptions and claim rules — identical across backends.
+
+**Atomic sequence reservation:** `PostgresService.find_one_and_update()` is a single `UPDATE ... SET "seq" = COALESCE("seq", 0) + 1 WHERE "id" = (SELECT ... LIMIT 1) AND <query> RETURNING *`. The query is repeated on the outer statement deliberately: under `READ COMMITTED`, Postgres re-evaluates the outer predicate against the latest row version after waiting on a concurrent writer, so a record whose `owner` or `epoch` changed in the meantime is not updated. The sub-select alone would not be re-checked.
 
 ---
 
@@ -641,6 +672,11 @@ Password storage (PBKDF2, 600,000 iterations, SHA-256) and API key handling (has
 
 ## Version History
 
+- **v2.3** (unreleased): Session owner records (breaking change; matches SQLite v2.3; `docs/roadmap/session-ownership-keyless-lanes.md` §1)
+  - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq` and `message_key` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq`; see the SQLite v2.3 entry for the write-authorization change
+  - New `DatabaseService.find_one_and_update()` (single `UPDATE ... RETURNING *` statement) for the atomic sequence reservation
+  - Reads are authorized and filtered by the owner record for keyed and keyless callers alike; see the SQLite v2.3 entry
+  - No startup migration — per the v2.0 clean-schema policy, a database created before this version must be recreated or migrated out-of-band
 - **v2.2** (2026-10-20): `uploaded_files` stops writing the raw API key (breaking change; matches SQLite v2.2; GHSA-mqqp-549x-j92q)
   - `FileMetadataStore.record_file_upload()` no longer writes `uploaded_files.api_key`; only `api_key_hash` is persisted for new uploads. `api_key` is now nullable (was `NOT NULL`)
   - All ownership checks (`FileProcessingService.get_file()`/`delete_file()`/`reprocess_file()`, and the `/api/files/*` routes) now compare via the new `FileMetadataStore.verify_ownership()` helper (HMAC hash + constant-time compare) instead of equality against the raw stored key

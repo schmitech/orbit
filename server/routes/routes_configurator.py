@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from utils import is_true_value
 from utils.text_utils import hash_api_key
+from services.chat_history_service import SessionOwnershipError
 from utils.ip_utils import extract_ip, parse_trusted_networks
 from services.stream_registry import stream_registry
 from ai_services.services.inference_service import OpenAIResponseFormatter
@@ -919,33 +920,32 @@ class RouteConfigurator:
             adapter_name, _ = api_key_result
             api_key = self._resolve_api_key(request)
 
-            # Get the parent message from chat history using database service
             chat_history_service = getattr(request.app.state, 'chat_history_service', None)
             if not chat_history_service:
                 raise HTTPException(status_code=503, detail="Chat history service is not available")
-            
-            # Get parent message from database
-            database_service = chat_history_service.database_service
-            collection_name = chat_history_service.collection_name
-            
-            # Query using _id (database service will convert to 'id' for SQLite automatically)
-            parent_message = await database_service.find_one(
-                collection_name,
-                {'_id': request_body.message_id, 'session_id': request_body.session_id}
-            )
-            
-            if not parent_message:
-                raise HTTPException(status_code=404, detail="Parent message not found")
 
-            # The parent session must belong to this key. Without this, a thread could
-            # be opened on another tenant's message and used to seed that tenant's
+            # The parent session must belong to this caller (keyed or keyless), and the
+            # parent message must be visible to it. Without this, a thread could be
+            # opened on another tenant's message and used to seed that tenant's
             # conversation into this caller's context on the thread's first turn.
+            # Authorizing before the lookup also keeps a 404 from revealing whether a
+            # message exists in someone else's session.
             if not await chat_history_service.authorize_session(request_body.session_id, api_key):
                 logger.warning(
                     "Denied thread creation on session %s: caller does not own it",
                     request_body.session_id
                 )
                 raise HTTPException(status_code=403, detail="Access denied")
+            try:
+                parent_message = await chat_history_service.get_visible_message(
+                    request_body.session_id, request_body.message_id, api_key
+                )
+            except SessionOwnershipError:
+                # Ownership changed between the check above and the lookup.
+                raise HTTPException(status_code=403, detail="Access denied")
+
+            if not parent_message:
+                raise HTTPException(status_code=404, detail="Parent message not found")
             
             # Check if message is from assistant
             if parent_message.get('role') != 'assistant':
@@ -1012,10 +1012,9 @@ class RouteConfigurator:
             if not thread_info:
                 raise HTTPException(status_code=404, detail="Thread not found or expired")
 
+            # api_key None is a keyless caller. It matches no owner_api_key_hash, and
+            # falls through to the parent-session check for threads without one.
             api_key = self._resolve_api_key(request)
-            if not api_key:
-                # Key enforcement disabled for this deployment.
-                return thread_info
 
             owner_hash = thread_info.get('owner_api_key_hash')
             if owner_hash:
@@ -1098,14 +1097,15 @@ class RouteConfigurator:
 
         async def authorize_feedback_session(request: Request, session_id: str) -> None:
             api_key = self._resolve_api_key(request)
-            if not api_key:
-                # Key enforcement is disabled; standalone feedback needs no history.
-                return
             # A valid adapter key does not authorize reading or changing another
-            # tenant's feedback, including its private free-text comments.
-            # Keyed requests require history as the source of session ownership.
+            # tenant's feedback, including its private free-text comments, and neither
+            # does the keyless lane. History is the source of session ownership.
             chat_history_service = getattr(request.app.state, 'chat_history_service', None)
             if chat_history_service is None:
+                if not api_key:
+                    # No history service: there are no owned sessions to protect, and
+                    # standalone keyless feedback needs no history.
+                    return
                 raise HTTPException(status_code=503, detail="Chat history service is not available")
             try:
                 authorized = await self._check_session_authorized(

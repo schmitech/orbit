@@ -1,5 +1,18 @@
 # Changelog
 
+## [UNRELEASED]
+
+> Work in progress: session ownership (stages 1–2 of 5). Release only together with the stage 4 migration, since existing sessions have no owner record until it runs. [Plan and status](docs/roadmap/session-ownership-keyless-lanes.md)
+
+### Security
+- **Keyless callers can no longer read or write keyed chat sessions**: with `api_keys.allow_default: true`, or after keys were disabled on a deployment whose history holds keyed sessions, a keyless request naming a keyed `session_id` had the owner's conversation replayed into its prompt and could append to it, locking the owner out. Each session now has an owner record (`key:<hash>`, `legacy:<masked key>`, `keyless` or `denied`) created atomically by its first write, and every read and write, keyed or keyless, is checked against it. This applies to `/v1/chat`, `/v1/chat/completions`, `/ws/voice`, A2A, `/api/threads` and `/api/feedback`. Reads are enforced again when history is fetched, so a session claimed by someone else after the access check still leaks nothing. Two concurrent first writes to a new session can no longer leave it with mixed ownership. **Breaking:** keyless requests get 403 on sessions created with a key, whatever `api_keys.enabled` / `allow_default` say.
+- `GET /admin/chat-history/{session_id}` returns only the messages visible to the session's owner, and none for a session without an owner record.
+
+### Maintenance
+- **Breaking schema change (SQLite, Postgres):** new `chat_session_owners` table and `chat_history.owner_epoch`, `owner_seq`, `message_key` columns. In line with the v2.0 clean-schema policy there is no startup column migration; the upgrade path for existing databases ships with the migration command. The seed database `install/orbit.db.default` (also used by the Docker images) has the new schema. [SQLite schema](docs/sqlite-schema.md#chat_session_owners)
+- `DatabaseService.find_one_and_update()` (atomic update returning the updated record) on all backends, and `find_many(limit=None)` for an unlimited result.
+
+
 ## [2.23.2] - 2026-12-12
 
 ### Security

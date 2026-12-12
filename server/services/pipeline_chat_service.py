@@ -536,10 +536,9 @@ class PipelineChatService:
         generator, so raising inside it would surface mid-stream once the response has
         already begun — too late for a 403.
         """
-        if not api_key:
-            # Key enforcement disabled for this deployment; nothing to authorize.
-            return
-
+        # api_key None is a keyless caller (keys disabled, or the allow_default lane).
+        # It is authorized like any other caller: keyless callers may use only
+        # keyless sessions.
         chat_history_service = getattr(self, 'chat_history_service', None) or (
             self.conversation_handler.chat_history_service
             if self.conversation_handler else None
@@ -1389,7 +1388,7 @@ class PipelineChatService:
         )
 
         warning = await self.conversation_handler.check_limit_warning(
-            session_id, adapter_name, context.runtime_param_overrides, context.runtime_provider
+            session_id, adapter_name, context.runtime_param_overrides, context.runtime_provider, api_key
         )
         if warning:
             yield ResponseEvent(

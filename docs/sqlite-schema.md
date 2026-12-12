@@ -17,6 +17,7 @@ Orbit uses SQLite as an alternative backend to MongoDB for data persistence. The
 - `system_prompts` - System prompts for chat
 - `tool_skills` - Admin-authored procedural playbooks bound to MCP tools
 - `chat_history` - Chat message history
+- `chat_session_owners` - One owner record per chat session (who may read/write it, and the epoch/sequence counters that decide which rows are visible)
 - `conversation_threads` - Conversation threading for intent adapters
 - `thread_datasets` - Database fallback storage for conversation thread datasets
 - `uploaded_files` - Uploaded file metadata for file adapter workflows
@@ -455,7 +456,10 @@ CREATE TABLE IF NOT EXISTS chat_history (
     api_key_hash TEXT,
     metadata_json TEXT,
     message_hash TEXT,
-    token_count INTEGER
+    token_count INTEGER,
+    owner_epoch INTEGER,
+    owner_seq INTEGER,
+    message_key TEXT
 )
 ```
 
@@ -471,6 +475,9 @@ CREATE TABLE IF NOT EXISTS chat_history (
 - `metadata_json` (TEXT): JSON-encoded metadata
 - `message_hash` (TEXT): Hash for deduplication
 - `token_count` (INTEGER): Token count for the message (used for conversation history management)
+- `owner_epoch` (INTEGER): The session owner record's `epoch` at the moment this row's write reserved its sequence number (see [`chat_session_owners`](#chat_session_owners)). `NULL` on rows written by a pre-v2.3 server
+- `owner_seq` (INTEGER): The sequence number this row's write reserved on the owner record. Together with `owner_epoch` it decides which rows a session's current owner can see. `NULL` on rows written by a pre-v2.3 server
+- `message_key` (TEXT): Id of the logical message this row is a version of, for edits stored as new rows. `NULL` on a message's first version, whose logical id is its own `id`
 
 **Indexes:**
 - `idx_chat_history_session` on `(session_id, timestamp)`
@@ -482,6 +489,7 @@ CREATE TABLE IF NOT EXISTS chat_history (
 - `idx_chat_history_session_id_timestamp_token_count` on `(session_id, timestamp, token_count)` — rolling-window token queries
 - `idx_chat_history_user_id_timestamp_id` on `(user_id, timestamp, id)` — backs `find_user_session_summaries()`'s per-user grouped query and its `timestamp DESC, id DESC` latest-message ranking (see below)
 - `idx_chat_history_session_id_timestamp_id` on `(session_id, timestamp, id)` — backs `delete_messages_beyond_token_budget()`'s `timestamp DESC, id DESC` budget walk and its `DELETE ... RETURNING` boundary delete (see below)
+- `idx_chat_history_session_id_owner_epoch_owner_seq` on `(session_id, owner_epoch, owner_seq)` — the per-session visibility filter
 
 **Bounded session-list and cleanup queries:**
 
@@ -496,7 +504,7 @@ CREATE TABLE IF NOT EXISTS chat_history (
 
 **Ownership requires *every* row in the session to match, not any row.** Matching a single row would make the check an allow-list, and `session_id` is client-supplied (`X-Session-ID`) and unvalidated. An attacker who got one message into a victim's session would thereby authorize deletion of the whole session. Two independent defences prevent that:
 
-1. `add_message()` refuses to append to a session owned by a different key, raising `SessionOwnershipError`. This is the primary guard — it also prevents the victim's history being pulled into the attacker's LLM context.
+1. `add_message()` refuses to append to a session it does not own, raising `SessionOwnershipError`. As of v2.3 this is decided by the session's [`chat_session_owners`](#chat_session_owners) record, not by its rows, and it applies to keyless callers too: a keyless caller cannot write into a keyed session, nor a keyed caller into a keyless one. This is the primary guard — it also prevents the victim's history being pulled into the attacker's LLM context.
 2. `_api_key_owns_session()` requires all rows to share the caller's fingerprint. A session whose rows disagree has no single owner and is refused outright, so a poisoned row grants nothing even if one is inserted out-of-band.
 
 Resolution order, given `total` = message count in the session:
@@ -517,18 +525,64 @@ Notes on the last two rows:
 
 The ownership check fails closed — a database error during the lookup denies the deletion rather than falling through to it.
 
-**Reads are gated by the same rule.** `session_id` is client-supplied, so an unauthorized *read* would replay another tenant's conversation into the caller's LLM prompt. Authorization therefore happens **before context retrieval**, not after:
+**Reads are gated by the owner record (v2.3).** `session_id` is client-supplied, so an unauthorized *read* would replay another tenant's conversation into the caller's LLM prompt. Since v2.3 reads use the [`chat_session_owners`](#chat_session_owners) access rules, for keyed and keyless callers alike: a keyless caller (`api_keys.enabled: false`, or the `allow_default` lane) can read only `keyless` sessions, and is refused on a keyed session whatever the key settings say. Authorization happens **before context retrieval**, and again **at fetch time**:
 
-- `PipelineChatService.authorize_session_access()` is called from the route before dispatch and raises **403** for a foreign or markerless session. It must run at the route layer because `process_chat_stream` is an async generator — a rejection raised inside it would surface only after the response had begun.
+- `PipelineChatService.authorize_session_access()` is called from the route before dispatch and raises **403** for a foreign, orphaned (history without an owner record) or `denied` session. It is no longer skipped when the request has no API key. It must run at the route layer because `process_chat_stream` is an async generator — a rejection raised inside it would surface only after the response had begun.
 - `ConversationHistoryHandler.get_context()` re-checks and raises `SessionOwnershipError`, as defence in depth for any read path that skips the gate. It deliberately does **not** downgrade this to an empty result: empty context would hide the authorization failure while still letting the caller drive a turn against another tenant's session id.
-- For thread requests, `owner_api_key_hash` on the thread record authorizes turn 1; legacy threads without it fall back to authorizing both the thread session and its parent before either is read.
-- `POST /api/threads` verifies the caller owns the parent session before creating a thread on it.
+- **Fetch-time enforcement.** `get_context_messages()`, `get_conversation_history()` and `get_visible_message()` take the caller's key, read the owner record at fetch time, apply the access rules, and query rows with the visibility filter built from that same snapshot: rows stamped in the record's current `epoch` up to its `seq`, plus any `inherited` ranges. Visibility never depends on the caller's key hash. Authorizing up front is not enough on its own: a session can be claimed by someone else between the check and the fetch. A reader whose snapshot shows no record queries nothing; one whose snapshot shows another owner is refused. Rows without `owner_epoch` (written by a pre-v2.3 worker) are invisible to everyone
+- **Versions.** After the filter, only the newest visible row (highest `owner_epoch`, `owner_seq`) of each logical message (`message_key`, or the row's own `id`) is returned. Versions are resolved over every visible row of the session *before* any limit, timestamp cutoff or token budget applies: reads first scan lightweight stubs (id, `message_key`, stamps, timestamp) of *every* visible row of the session in one unbounded query, keep the newest version per logical message, then load full rows only for the messages selected. So a superseded version never consumes a limit slot or budget, and never wins at a limit, date or token-budget cutoff, whatever its timestamp. `find_many(limit=None)` means no limit on every backend
+- For thread requests, `owner_api_key_hash` on the thread record authorizes turn 1; legacy threads without it fall back to authorizing both the thread session and its parent before either is read. `GET`/`DELETE /api/threads/{id}` no longer skip this for keyless callers: a keyless caller matches no `owner_api_key_hash`
+- `POST /api/threads` verifies the caller owns the parent session, then loads the parent message through the visibility filter, before creating a thread on it
+- `GET`/`POST /api/feedback` authorize keyless callers against history too. Only when no chat history service exists is keyless feedback allowed without a check
+- The admin route `GET /admin/chat-history/{session_id}` (`conversations.read`) reads with `as_admin=True`: it skips the access rules but still applies the visibility filter. A session without an owner record has no snapshot to filter by, so it returns no messages rather than raw rows
 
-Requests with no API key (key enforcement disabled) skip all of this unchanged.
+**Deletes** (`clear_conversation_history()`) still use the row-based check described above, and skip it for keyless callers. Moving them onto the owner record (an epoch bump conditioned on the owner) is tracked in `docs/roadmap/session-ownership-keyless-lanes.md`.
 
-> **Known race.** Ownership is derived from message rows, not from an immutable session-owner record. Two concurrent first writes to the same new client-supplied `session_id` can both observe an empty session and both stamp their own fingerprint, producing a mixed-owner session. That no longer authorizes deletion or reads — mixed ownership is denied for everyone — but it can strand the session for both parties. Closing this cleanly needs a dedicated session-ownership record with a unique `session_id` constraint and atomic create-or-compare. Not implemented.
+> **Write race (closed in v2.3).** Before v2.3, ownership was derived from message rows, so two concurrent first writes to the same new `session_id` could both observe an empty session and both stamp their own fingerprint. The first write now claims the session by inserting its `chat_session_owners` record, and the unique index on `session_id` lets exactly one claim through, across workers too. The loser is judged against the winner's record and refused.
 
 The raw key is never persisted in this table. `uploaded_files` is a separate, independent ownership check: as of v2.2 it no longer writes the raw key at all, filtering/comparing by `api_key_hash` (see below) for every row written since; a pre-v2.2 row still carries only the plain-text `api_key` column until rewritten.
+
+---
+
+### chat_session_owners
+
+One record per chat session, created by the session's first write. It answers *who may access the session*, and its counters decide *which stored rows are visible* (see `docs/roadmap/session-ownership-keyless-lanes.md`).
+
+```sql
+CREATE TABLE IF NOT EXISTS chat_session_owners (
+    id TEXT PRIMARY KEY,
+    session_id TEXT UNIQUE NOT NULL,
+    owner TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    inherited TEXT,
+    source TEXT,
+    changed_at TEXT,
+    changed_by TEXT
+)
+```
+
+**Fields:**
+- `id` (TEXT, PK): Unique record ID (UUID)
+- `session_id` (TEXT, UNIQUE): The chat session this record owns. The unique constraint is what makes the first-owner claim atomic
+- `owner` (TEXT): Who may read and write the session:
+  - `key:<sha256 hash>` — callers presenting that API key (hash as in `chat_history.api_key_hash`)
+  - `legacy:<masked key>` — keys whose masked form (`...` + last 6 characters) matches; for sessions whose rows predate `api_key_hash`
+  - `keyless` — keyless callers only
+  - `denied` — nobody, until an admin resolves it
+- `epoch` (INTEGER): Starts at 1 when a session is claimed by a write (0 for backfilled sessions). Bumped by admin ownership changes and by session deletes
+- `seq` (INTEGER): Last sequence number reserved under the current `epoch`. Every write reserves the next one with a single atomic `UPDATE ... RETURNING` conditioned on the `owner` and `epoch` it was authorized against, and stamps them on its row as `chat_history.owner_epoch`/`owner_seq`. Once `owner` changes, or `epoch` is bumped (even with the same owner), a write authorized before that cannot reserve, so it stores nothing
+- `inherited` (TEXT): JSON-encoded list of `{"epoch": N, "max_seq": M}` ranges from earlier epochs whose rows the current owner may see. `[]` for a fresh claim
+- `source` (TEXT): How the record was last set: `claim`, `backfill`, `release` or `resolve`
+- `changed_at` (TEXT): ISO timestamp of the last ownership change
+- `changed_by` (TEXT): Admin who made the last ownership change; `NULL` for claims
+
+**Indexes:** `session_id` is `UNIQUE` (`ChatHistoryService` also creates `idx_chat_session_owners_session_id` UNIQUE, which MongoDB needs for the same guarantee)
+
+**Claim rules** (`ChatHistoryService._claim_session()`):
+- No record and no `chat_history` rows: the write inserts the record (`epoch = 1`, `seq = 0`) with the caller as owner. If a concurrent write claimed first, the insert hits the unique constraint and the caller is judged against the winner's record
+- No record but `chat_history` rows exist: the record is read again first, since a concurrent first write may have claimed the session and written its row in between; if one now exists, the caller is judged against it. Otherwise the session is **refused for every caller** (fail closed) and logged — such a session is never claimable
+- A claim stands even if the message insert after it fails: the session is owned and empty, and only its owner can write the first turn
 
 ---
 
@@ -970,6 +1024,8 @@ Fields ending in `_json` store JSON-encoded data as TEXT:
 {"key": "value", "nested": {"data": 123}}
 ```
 
+A few list-valued fields without the suffix are also stored as JSON text and decoded back to lists on read: `users.roles`, `api_keys.allowed_user_ids`/`allowed_emails`, and `chat_session_owners.inherited`.
+
 ---
 
 ## Compatibility Notes
@@ -1120,6 +1176,13 @@ chmod 600 orbit.db  # Owner read/write only
 
 ## Version History
 
+- **v2.3** (unreleased): Session owner records (breaking change; matches Postgres v2.3; `docs/roadmap/session-ownership-keyless-lanes.md` §1)
+  - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq` and `message_key` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq` on `(session_id, owner_epoch, owner_seq)`
+  - `add_message()` now authorizes every write, keyed or keyless, against the session's owner record: the first write claims the session atomically, and later writes must come from the owner and reserve a sequence number on the record. Closes the concurrent-first-write race that could leave a session with mixed ownership
+  - New `DatabaseService.find_one_and_update()` (a single `UPDATE ... RETURNING *` statement on SQLite) for the atomic sequence reservation
+  - Reads are authorized against the owner record for keyless callers too, and enforced again at fetch time with the epoch/sequence visibility filter; the keyless short-circuit in `ChatHistoryService.authorize_session()` is removed. **Behavior change:** under `api_keys.enabled: false` or `allow_default: true`, keyless requests are refused (403) on sessions created with a key
+  - No startup migration — per the v2.0 clean-schema policy, a database created before this version must be recreated or migrated out-of-band. Until then, sessions with history but no owner record are refused for every caller
+  - `install/orbit.db.default` updated in place: `chat_history` gained the three columns (it holds no history rows), plus the `chat_session_owners` table and both new indexes
 - **v2.2** (2026-10-20): `uploaded_files` stops writing the raw API key (breaking change; matches Postgres v2.2; GHSA-mqqp-549x-j92q)
   - `FileMetadataStore.record_file_upload()` no longer writes `uploaded_files.api_key`; only `api_key_hash` is persisted for new uploads. `api_key` is now nullable (was `NOT NULL`)
   - All ownership checks (`FileProcessingService.get_file()`/`delete_file()`/`reprocess_file()`, and the `/api/files/*` routes) now compare via the new `FileMetadataStore.verify_ownership()` helper (HMAC hash + constant-time compare) instead of equality against the raw stored key

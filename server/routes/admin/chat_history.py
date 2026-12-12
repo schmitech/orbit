@@ -26,10 +26,12 @@ async def get_chat_history(
     if not chat_history_service:
         raise HTTPException(status_code=503, detail="Chat history service is not available")
 
+    # Admin read (conversations.read): not subject to session ownership.
     history = await chat_history_service.get_conversation_history(
         session_id=session_id,
         limit=limit,
-        include_metadata=True
+        include_metadata=True,
+        as_admin=True,
     )
 
     return {"session_id": session_id, "messages": history, "count": len(history)}

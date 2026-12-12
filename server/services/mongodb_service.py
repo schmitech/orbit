@@ -361,7 +361,7 @@ class MongoDBService(DatabaseService):
         self,
         collection_name: str,
         query: dict[str, Any],
-        limit: int = 100,
+        limit: Optional[int] = 100,
         sort: Optional[list[tuple[str, int]]] = None,
         skip: int = 0,
         projection: Optional[list[str]] = None
@@ -372,7 +372,7 @@ class MongoDBService(DatabaseService):
         Args:
             collection_name: Name of the collection
             query: MongoDB query
-            limit: Maximum number of documents to return
+            limit: Maximum number of documents to return; None for no limit
             sort: List of (field, direction) tuples for sorting
             skip: Number of documents to skip
             projection: Optional list of field names to return (`_id` is
@@ -403,7 +403,9 @@ class MongoDBService(DatabaseService):
                 cursor = cursor.sort(sort)
 
             # Apply skip and limit
-            cursor = cursor.skip(skip).limit(limit)
+            cursor = cursor.skip(skip)
+            if limit is not None:
+                cursor = cursor.limit(limit)
 
             results = await cursor.to_list(length=limit)
             # Convert ObjectIds to strings for JSON serialization
@@ -468,6 +470,24 @@ class MongoDBService(DatabaseService):
         except Exception as e:  # noqa: BLE001 - motor/pymongo driver call; exception surface not fully known or stable across versions
             logger.error(f"Error updating document in {collection_name}: {e!s}")
             return False
+
+    async def find_one_and_update(
+        self, collection_name: str, query: dict[str, Any], update: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Atomically update one document and return its post-update state (see DatabaseService)."""
+        if not self._initialized:
+            await self.initialize()
+
+        try:
+            collection = self.get_collection(collection_name)
+            converted_query = self._convert_string_ids_to_objectid(query)
+            result = await collection.find_one_and_update(
+                converted_query, update, return_document=pymongo.ReturnDocument.AFTER
+            )
+            return self._convert_objectids_to_string(result) if result else None
+        except Exception as e:
+            logger.error(f"Error in find_one_and_update on {collection_name}: {e!s}")
+            raise DatabaseOperationError(str(e)) from e
 
     async def record_failed_login_attempt(
         self,

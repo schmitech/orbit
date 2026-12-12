@@ -367,7 +367,7 @@ class ResponseProcessor:
 
         # Check for conversation limit warning and inject AFTER storage (display only)
         warning = await self.conversation_handler.check_limit_warning(
-            session_id, adapter_name, runtime_param_overrides, runtime_provider
+            session_id, adapter_name, runtime_param_overrides, runtime_provider, api_key
         )
         displayed_response = self.inject_warning(processed_response, warning)
 

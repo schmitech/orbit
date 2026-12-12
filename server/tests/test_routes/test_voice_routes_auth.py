@@ -207,6 +207,55 @@ def test_foreign_session_is_denied_before_handler_runs():
     assert FakeHandler.instances == []
 
 
+class _OwnedSessionHistory:
+    """Session ownership as ChatHistoryService decides it: only VALID_KEY owns
+    victim-session-123, and keyless callers (api_key None) own nothing here."""
+
+    def __init__(self):
+        self.calls = []
+        self.writes = []
+
+    async def authorize_session(self, session_id, api_key):
+        self.calls.append((session_id, api_key))
+        return api_key == VALID_KEY
+
+    async def add_conversation_turn(self, **kwargs):
+        self.writes.append(kwargs)
+
+
+def _real_session_gate(history):
+    from services.pipeline_chat_service import PipelineChatService
+
+    service = object.__new__(PipelineChatService)
+    service.chat_history_service = history
+    service.conversation_handler = None
+    service.pipeline = None
+    return service.authorize_session_access
+
+
+def test_keyless_lane_cannot_open_a_keyed_session():
+    """allow_default lets a keyless caller in, but not into a keyed session: the
+    real route-level gate denies it before any handler runs or row is written."""
+    history = _OwnedSessionHistory()
+    client, _ = _client(api_keys={"allow_default": True}, authorize=_real_session_gate(history))
+
+    denial = _connect_denied(client, URL)
+
+    assert denial.status_code == 403
+    assert history.calls == [("victim-session-123", None)]
+    assert FakeHandler.instances == []
+    assert history.writes == []
+
+
+def test_keyless_lane_can_open_a_keyless_session():
+    history = _OwnedSessionHistory()
+    history.authorize_session = AsyncMock(return_value=True)
+    client, _ = _client(api_keys={"allow_default": True}, authorize=_real_session_gate(history))
+
+    assert _connect_ok(client, URL) == {"type": "ready", "adapter": VOICE_ADAPTER}
+    history.authorize_session.assert_awaited_once_with("victim-session-123", None)
+
+
 # --- handshake denial without the denial-response extension -----------------
 
 @pytest.mark.asyncio

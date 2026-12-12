@@ -21,7 +21,12 @@ from typing import Any, Optional, Union
 from collections.abc import Callable, Awaitable
 from datetime import datetime
 
-from services.database_service import DatabaseDuplicateKeyError, DatabaseOperationError, DatabaseService
+from services.database_service import (
+    JSON_LIST_FIELDS,
+    DatabaseDuplicateKeyError,
+    DatabaseOperationError,
+    DatabaseService,
+)
 from services.sqlite_service import _make_json_serializable
 from utils.id_utils import generate_id, ensure_id, id_to_string
 
@@ -284,7 +289,23 @@ class PostgresService(DatabaseService):
                     api_key_hash TEXT,
                     metadata_json TEXT,
                     message_hash TEXT,
-                    token_count INTEGER
+                    token_count INTEGER,
+                    owner_epoch INTEGER,
+                    owner_seq INTEGER,
+                    message_key TEXT
+                )
+            ''',
+            'chat_session_owners': '''
+                CREATE TABLE IF NOT EXISTS chat_session_owners (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT UNIQUE NOT NULL,
+                    owner TEXT NOT NULL,
+                    epoch INTEGER NOT NULL,
+                    seq INTEGER NOT NULL,
+                    inherited TEXT,
+                    source TEXT,
+                    changed_at TEXT,
+                    changed_by TEXT
                 )
             ''',
             'conversation_threads': '''
@@ -996,6 +1017,10 @@ class PostgresService(DatabaseService):
                 if isinstance(document.get(field), list):
                     document[field] = json.dumps(document[field])
 
+        for field in JSON_LIST_FIELDS.get(collection_name, ()):
+            if isinstance(document.get(field), list):
+                document[field] = json.dumps(document[field])
+
         for key, value in document.items():
             if isinstance(value, datetime):
                 document[key] = value.isoformat()
@@ -1079,7 +1104,7 @@ class PostgresService(DatabaseService):
         self,
         collection_name: str,
         query: dict[str, Any],
-        limit: int = 100,
+        limit: int | None = 100,
         sort: list[tuple[str, int]] | None = None,
         skip: int = 0,
         projection: list[str] | None = None
@@ -1114,7 +1139,9 @@ class PostgresService(DatabaseService):
                     order_parts.append(f'"{field}" {"ASC" if direction == 1 else "DESC"}')
                 sql += f" ORDER BY {', '.join(order_parts)}"
 
-            sql += f" LIMIT {limit} OFFSET {skip}"
+            if limit is not None:
+                sql += f" LIMIT {limit}"
+            sql += f" OFFSET {skip}"
 
             loop = asyncio.get_running_loop()
             results = await loop.run_in_executor(
@@ -1207,6 +1234,8 @@ class PostgresService(DatabaseService):
                         set_data[key] = json.dumps(value)
                     elif isinstance(value, list) and key in ('allowed_user_ids', 'allowed_emails') and collection_name == 'api_keys':
                         set_data[key] = json.dumps(value)
+                    elif isinstance(value, list) and key in JSON_LIST_FIELDS.get(collection_name, ()):
+                        set_data[key] = json.dumps(value)
 
                 set_parts = [f'"{key}" = %s' for key in set_data.keys()]
                 set_clause = ', '.join(set_parts)
@@ -1234,6 +1263,68 @@ class PostgresService(DatabaseService):
             except Exception as e:  # noqa: BLE001 - psycopg database operation; preserve the service's false-result fallback
                 logger.error(f"Error updating document in {collection_name}: {e!s}")
                 return False
+
+    async def find_one_and_update(
+        self,
+        collection_name: str,
+        query: dict[str, Any],
+        update: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """
+        Atomically update one record and return its post-update state (see DatabaseService).
+
+        One `UPDATE ... RETURNING *` statement. The row is picked by a sub-select
+        (one row, like MongoDB) and the full query is repeated on the outer
+        statement: under READ COMMITTED, Postgres re-checks the outer predicate on
+        the latest row version after waiting for a concurrent writer, so a row that
+        stopped matching in the meantime is not updated.
+        """
+        if not self._initialized:
+            await self.initialize()
+
+        unsupported = set(update) - {'$set', '$inc'}
+        if unsupported or not update:
+            raise ValueError(f"find_one_and_update supports only $set and $inc, got {sorted(update)}")
+
+        set_parts: list[str] = []
+        set_values: list[Any] = []
+        for key, value in (update.get('$set') or {}).items():
+            if isinstance(value, list) and key in JSON_LIST_FIELDS.get(collection_name, ()):
+                value = json.dumps(value)
+            set_parts.append(f'"{key}" = %s')
+            set_values.append(self._convert_value_for_sql(value))
+        for key, value in (update.get('$inc') or {}).items():
+            set_parts.append(f'"{key}" = COALESCE("{key}", 0) + %s')
+            set_values.append(value)
+
+        where_clause, where_params = self._convert_query_to_sql(collection_name, query)
+        if not where_clause:
+            raise ValueError("find_one_and_update requires a query")
+
+        sql = (
+            f"UPDATE {collection_name} SET {', '.join(set_parts)} "
+            f'WHERE "id" = (SELECT "id" FROM {collection_name} WHERE {where_clause} LIMIT 1) '
+            f"AND {where_clause} RETURNING *"
+        )
+        params = tuple(set_values) + tuple(where_params) + tuple(where_params)
+
+        async with self._operation_scope():
+            try:
+                loop = asyncio.get_running_loop()
+                rows = await loop.run_in_executor(
+                    self.executor,
+                    self._execute_sql_delete_returning,
+                    sql,
+                    params
+                )
+            except Exception as e:
+                logger.error(f"Error in find_one_and_update on {collection_name}: {e!s}")
+                try:
+                    self.connection.rollback()
+                except Exception:  # noqa: BLE001 - best-effort rollback must not mask the original failure
+                    pass
+                raise DatabaseOperationError(str(e)) from e
+        return self._convert_row_to_document(collection_name, rows[0]) if rows else None
 
     async def record_failed_login_attempt(
         self,
@@ -1719,6 +1810,10 @@ class PostgresService(DatabaseService):
                         doc[field] = json.loads(doc[field])
                     except json.JSONDecodeError:
                         doc[field] = None
+
+        for field in JSON_LIST_FIELDS.get(collection_name, ()):
+            if isinstance(doc.get(field), str):
+                doc[field] = json.loads(doc[field])
 
         datetime_fields = ['created_at', 'updated_at', 'last_login', 'expires', 'timestamp', 'expires_at']
         for field in datetime_fields:

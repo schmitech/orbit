@@ -37,8 +37,8 @@ class FakeChatHistoryService:
         self._owner_key = owner_key
 
     async def authorize_session(self, session_id, api_key):
-        if not api_key:
-            return True
+        # Keyless callers (api_key None) are judged like keyed ones: they own only
+        # sessions whose owner is keyless (owner_key None here).
         return api_key == self._owner_key
 
 
@@ -198,10 +198,25 @@ class TestLegacyThreadFailsClosed:
         assert svc.deleted == []
 
 
-class TestKeyEnforcementDisabled:
-    """With no API key supplied, behaviour is unchanged."""
-    def test_read_and_delete_allowed(self):
+class TestKeylessCaller:
+    """A keyless caller (keys disabled, or the allow_default lane) gets no bypass."""
+    def test_keyed_thread_denied_and_nothing_deleted(self):
         app, svc = _build_app(_bound_thread())
+        client = TestClient(app)
+        assert client.get("/api/threads/t1").status_code == 403
+        assert client.delete("/api/threads/t1").status_code == 403
+        assert svc.deleted == []
+
+    def test_legacy_thread_on_keyed_parent_denied(self):
+        legacy = _bound_thread()
+        legacy.pop('owner_api_key_hash')
+        app, _ = _build_app(legacy, chat_history_service=FakeChatHistoryService(owner_key=KEY_A))
+        assert TestClient(app).get("/api/threads/t1").status_code == 403
+
+    def test_unbound_thread_on_keyless_parent_allowed(self):
+        legacy = _bound_thread()
+        legacy.pop('owner_api_key_hash')
+        app, svc = _build_app(legacy, chat_history_service=FakeChatHistoryService(owner_key=None))
         client = TestClient(app)
         assert client.get("/api/threads/t1").status_code == 200
         assert client.delete("/api/threads/t1").status_code == 200

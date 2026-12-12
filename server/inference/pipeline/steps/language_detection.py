@@ -931,7 +931,8 @@ class LanguageDetectionStep(PipelineStep):
             messages = await chat_service.get_conversation_history(
                 session_id=context.session_id,
                 limit=self.chat_history_messages_count,
-                include_metadata=True
+                include_metadata=True,
+                api_key=context.api_key,
             )
             # The user's detected language is stored on user messages only;
             # assistant and system messages are not evidence of it.

@@ -826,8 +826,9 @@ async def test_get_context_refuses_foreign_session(chat_history_services):
   with pytest.raises(SessionOwnershipError):
     await handler.get_context(session_a, "demo", api_key=key_b)
 
-  # Deployments without key enforcement are unaffected.
-  assert len(await handler.get_context(session_a, "demo", api_key=None)) == 2
+  # So is a keyless caller: the keyless lane gets no bypass on a keyed session.
+  with pytest.raises(SessionOwnershipError):
+    await handler.get_context(session_a, "demo", api_key=None)
 
 
 @pytest.mark.asyncio
@@ -878,8 +879,10 @@ async def test_authorize_session_access_raises_403(chat_history_services):
     await svc.authorize_session_access(session_id=session_a, api_key=key_b)
   assert exc.value.status_code == 403
 
-  # No key configured (enforcement disabled) is a no-op.
-  await svc.authorize_session_access(session_id=session_a, api_key=None)
+  # A keyless caller is rejected too; it is no longer a no-op.
+  with pytest.raises(HTTPException) as exc:
+    await svc.authorize_session_access(session_id=session_a, api_key=None)
+  assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -1460,6 +1463,10 @@ def _service_with_mocked_db():
     database_service=database_service,
     thread_dataset_service=thread_dataset_service,
   )
+  # Ownership (claim + seq reservation) is exercised against real storage
+  # elsewhere; here insert_one must see only the message write.
+  service._claim_session = AsyncMock(return_value={'owner': 'keyless', 'epoch': 1, 'seq': 0})
+  service._reserve_seq = AsyncMock(return_value=(1, 1))
   return service, database_service
 
 
@@ -1498,7 +1505,7 @@ async def test_add_message_non_retryable_exception_is_not_retried():
   first attempt without triggering any retry — the retry filter must not
   treat every exception as retryable."""
   service, database_service = _service_with_mocked_db()
-  service._api_key_owns_session = AsyncMock(return_value=False)
+  service._reserve_seq = AsyncMock(side_effect=SessionOwnershipError("denied"))
 
   with pytest.raises(SessionOwnershipError):
     await service.add_message(
@@ -1506,7 +1513,7 @@ async def test_add_message_non_retryable_exception_is_not_retried():
     )
 
   # The whole decorated function body ran exactly once — not retried 3 times.
-  assert service._api_key_owns_session.call_count == 1
+  assert service._reserve_seq.call_count == 1
   database_service.insert_one.assert_not_called()
 
 

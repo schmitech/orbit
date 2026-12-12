@@ -54,6 +54,46 @@ class SessionOwnershipError(Exception):
     """Raised when an API key operates on a session owned by a different key."""
 
 
+# Session owner records (one per session, see docs/roadmap/session-ownership-keyless-lanes.md).
+# `owner` is one of: "key:<sha256 hash>", "legacy:<masked key>", "keyless", "denied".
+SESSION_OWNERS_COLLECTION = "chat_session_owners"
+OWNER_KEYLESS = "keyless"
+OWNER_DENIED = "denied"
+
+
+def caller_owner_values(api_key: Optional[str]) -> tuple[str, ...]:
+    """
+    The owner values a caller may act as.
+
+    A keyed caller matches its own hash, or the masked form of its key for sessions
+    backfilled from rows that predate api_key_hash. A keyless caller matches only
+    "keyless". No caller matches "denied".
+    """
+    if not api_key:
+        return (OWNER_KEYLESS,)
+    return (
+        f"key:{hash_api_key(api_key)}",
+        f"legacy:{mask_api_key(api_key, show_last=True, num_chars=6)}",
+    )
+
+
+# Reads select the newest visible version of each logical message before applying
+# any limit, from lightweight stubs of every visible row of the session.
+_VERSION_STUB_FIELDS = ["message_key", "owner_epoch", "owner_seq", "timestamp"]
+
+
+def _as_utc(value: Any) -> Any:
+    """Make a naive datetime (as some backends return) comparable with aware ones."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def claim_owner_value(api_key: Optional[str]) -> str:
+    """The owner value written when a caller claims a new session."""
+    return caller_owner_values(api_key)[0]
+
+
 class ChatHistoryService:
     """Service for managing chat history and conversations"""
 
@@ -109,6 +149,7 @@ class ChatHistoryService:
         
         # MongoDB collection name
         self.collection_name = self.chat_history_config.get('collection_name', 'chat_history')
+        self.owners_collection_name = SESSION_OWNERS_COLLECTION
         
         # In-memory cache for active sessions (lightweight, temporary)
         self._active_sessions = {}  # session_id -> last_activity timestamp
@@ -486,6 +527,20 @@ class ChatHistoryService:
                 [("session_id", 1), ("timestamp", -1), ("_id", -1)]
             )
 
+            # Visibility filter: session_id plus the owner epoch/sequence stamps.
+            await self.database_service.create_index(
+                self.collection_name,
+                [("session_id", 1), ("owner_epoch", 1), ("owner_seq", 1)]
+            )
+
+            # One owner record per session. Storage-enforced uniqueness is what makes
+            # the first-owner claim in _claim_session() atomic across workers.
+            await self.database_service.create_index(
+                self.owners_collection_name,
+                "session_id",
+                unique=True
+            )
+
             logger.debug("Created indexes for chat history collection")
                 
         except Exception as e:
@@ -669,16 +724,12 @@ class ChatHistoryService:
             return None
             
         try:
-            # session_id is client-supplied (X-Session-ID) and unvalidated, so a key
-            # may name a session it does not own. Appending would both leak the
-            # victim's history into this caller's context and stamp the caller's
-            # fingerprint onto the session, manufacturing the ownership that
-            # clear_conversation_history() checks. Refuse instead.
-            if api_key and not await self._api_key_owns_session(session_id, api_key):
-                raise SessionOwnershipError(
-                    f"API key {mask_api_key(api_key, show_last=True, num_chars=6)} "
-                    f"is not authorized for session {session_id}"
-                )
+            # session_id is client-supplied (X-Session-ID) and unvalidated, so a caller
+            # may name a session it does not own. The owner record decides: the first
+            # write claims the session, every later write must come from its owner
+            # (keyed or keyless alike) and reserves a sequence number under it.
+            record = await self._claim_session(session_id, api_key)
+            owner_epoch, owner_seq = await self._reserve_seq(session_id, record, api_key)
 
             # Prepare message document
             timestamp = datetime.now(UTC)
@@ -691,7 +742,11 @@ class ChatHistoryService:
                 "role": role,
                 "content": content,
                 "timestamp": timestamp,
-                "token_count": estimated_token_count  # Store estimate immediately
+                "token_count": estimated_token_count,  # Store estimate immediately
+                # Visibility stamps (see _reserve_seq). A first version carries no
+                # message_key: its logical message id is its own row id.
+                "owner_epoch": owner_epoch,
+                "owner_seq": owner_seq,
             }
             
             # Add optional fields
@@ -761,6 +816,242 @@ class ChatHistoryService:
             logger.error(f"Error adding message to history: {e!s}")
             raise
     
+    def _ownership_denied(self, session_id: str, api_key: Optional[str]) -> SessionOwnershipError:
+        caller = mask_api_key(api_key, show_last=True, num_chars=6) if api_key else "keyless caller"
+        return SessionOwnershipError(f"{caller} is not authorized for session {session_id}")
+
+    async def _get_owner_record(self, session_id: str) -> Optional[dict[str, Any]]:
+        """Read a session's owner record. Raises on storage failure, so callers fail closed."""
+        return await self.database_service.find_one_strict(
+            self.owners_collection_name, {"session_id": session_id}
+        )
+
+    async def _existing_owner_record(
+        self, session_id: str, api_key: Optional[str]
+    ) -> Optional[dict[str, Any]]:
+        """
+        Return session_id's owner record, or None for a new session (no record, no rows).
+
+        A session that has history rows but no owner record is never claimable or
+        readable (it predates the owner-record migration or was written by a
+        pre-upgrade worker): it is refused for every caller. The caller is not judged
+        here; see _session_access() and _reserve_seq().
+        """
+        record = await self._get_owner_record(session_id)
+        if record:
+            return record
+
+        existing_rows = await self.database_service.count_strict(
+            self.collection_name, {"session_id": session_id}
+        )
+        if not existing_rows:
+            return None
+
+        # A concurrent first write may have claimed the session and written its first
+        # row between the lookup above and this count. Re-read before treating the
+        # history as orphaned.
+        record = await self._get_owner_record(session_id)
+        if record:
+            return record
+        logger.error(
+            "Session %s has %s history rows but no owner record; refusing access",
+            session_id,
+            existing_rows,
+        )
+        raise self._ownership_denied(session_id, api_key)
+
+    async def _session_access(
+        self, session_id: str, api_key: Optional[str]
+    ) -> Optional[dict[str, Any]]:
+        """
+        Apply the access rules: return the owner record the caller may act under, or
+        None for a new session. Raises SessionOwnershipError otherwise.
+
+        Keyed and keyless callers are judged alike: a keyless caller may access only
+        "keyless" sessions, and nobody may access a "denied" one.
+        """
+        record = await self._existing_owner_record(session_id, api_key)
+        if record and record.get("owner") not in caller_owner_values(api_key):
+            raise self._ownership_denied(session_id, api_key)
+        return record
+
+    @staticmethod
+    def _visibility_filter(record: dict[str, Any]) -> dict[str, Any]:
+        """
+        Rows of record's session visible under that owner-record snapshot.
+
+        A row is visible iff it was stamped in the current epoch at or below the
+        record's seq, or falls within one of the inherited {epoch, max_seq} ranges.
+        Visibility never depends on the caller's key, and rows without stamps
+        (written by a pre-upgrade worker) match nothing.
+        """
+        ranges = [{"epoch": record["epoch"], "max_seq": record["seq"]}, *(record.get("inherited") or [])]
+        return {
+            "session_id": record["session_id"],
+            "$or": [
+                {"owner_epoch": int(r["epoch"]), "owner_seq": {"$lte": int(r["max_seq"])}}
+                for r in ranges
+            ],
+        }
+
+    async def _visible_rows_query(
+        self, session_id: str, api_key: Optional[str], *, as_admin: bool = False
+    ) -> Optional[dict[str, Any]]:
+        """
+        The query for the rows of session_id this caller may read, built from one
+        owner-record snapshot read now. None means there is nothing to read.
+
+        Authorizing earlier is not enough: a session can be claimed by someone else
+        between that check and this fetch. Reading the record here and filtering by
+        it means a reader whose snapshot shows no record queries nothing, and one
+        whose snapshot shows another owner is refused.
+
+        as_admin skips the access rules (not the visibility filter) for privileged
+        administrative reads. Without an owner record there is no snapshot to filter
+        by, so an admin read returns nothing rather than the session's raw rows.
+        """
+        if as_admin:
+            record = await self._get_owner_record(session_id)
+            return self._visibility_filter(record) if record else None
+        record = await self._session_access(session_id, api_key)
+        return self._visibility_filter(record) if record else None
+
+    @staticmethod
+    def _latest_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        Keep, per logical message, only its newest visible version, in input order.
+
+        A row's logical message is its message_key, or its own id for a first
+        version. Newest means highest (owner_epoch, owner_seq).
+        """
+        def stamp(row: dict[str, Any]) -> tuple[int, int]:
+            return (
+                row["owner_epoch"] if row.get("owner_epoch") is not None else -1,
+                row["owner_seq"] if row.get("owner_seq") is not None else -1,
+            )
+
+        newest: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            key = str(row.get("message_key") or row.get("_id"))
+            if key not in newest or stamp(row) > stamp(newest[key]):
+                newest[key] = row
+        kept = {id(row) for row in newest.values()}
+        return [row for row in rows if id(row) in kept]
+
+    async def _latest_visible_stubs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        Stubs (id, message_key, stamps, timestamp) of the newest visible version of
+        each logical message matching query, newest first.
+
+        Versions are resolved over every visible row of the snapshot, in one
+        unbounded query, before any read limit applies: older versions never consume
+        a limit slot, and a superseded version cannot survive at a limit, date or
+        token-budget cutoff whatever its timestamp. One query (rather than pages)
+        keeps the scan a single consistent read even while cleanup deletes rows.
+        """
+        stubs = await self.database_service.find_many(
+            self.collection_name,
+            query,
+            sort=[("timestamp", -1)],
+            limit=None,
+            projection=_VERSION_STUB_FIELDS,
+        )
+        return self._latest_versions(stubs)
+
+    async def _fetch_rows(self, stubs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Full rows for stubs, in the stubs' order."""
+        if not stubs:
+            return []
+        rows = await self.database_service.find_many(
+            self.collection_name,
+            {"_id": {"$in": [stub["_id"] for stub in stubs]}},
+            limit=len(stubs),
+        )
+        by_id = {str(row["_id"]): row for row in rows}
+        return [by_id[str(stub["_id"])] for stub in stubs if str(stub["_id"]) in by_id]
+
+    async def get_visible_message(
+        self, session_id: str, message_id: str, api_key: Optional[str]
+    ) -> Optional[dict[str, Any]]:
+        """
+        Return one stored message of session_id if this caller may see it, else None.
+
+        Raises SessionOwnershipError when the caller may not access the session at all.
+        """
+        query = await self._visible_rows_query(session_id, api_key)
+        if query is None:
+            return None
+        rows = await self.database_service.find_many(
+            self.collection_name, {**query, "_id": message_id}, limit=1
+        )
+        return rows[0] if rows else None
+
+    async def _claim_session(self, session_id: str, api_key: Optional[str]) -> dict[str, Any]:
+        """
+        Return session_id's owner record, claiming the session for the caller if it has none.
+
+        The claim is an insert against the unique index on session_id, so when two
+        first writes race (in one process or across workers) storage lets exactly one
+        through; the loser reads the winner's record and is judged against it by
+        _reserve_seq(). A claim stands even if the message write after it fails: the
+        session is then owned and empty, and only its owner can write the first turn.
+        History without an owner record is never claimable (see _existing_owner_record).
+        """
+        record = await self._existing_owner_record(session_id, api_key)
+        if record:
+            return record
+
+        try:
+            await self.database_service.insert_one(
+                self.owners_collection_name,
+                {
+                    "session_id": session_id,
+                    "owner": claim_owner_value(api_key),
+                    "epoch": 1,
+                    "seq": 0,
+                    "inherited": [],
+                    "source": "claim",
+                    "changed_at": datetime.now(UTC),
+                },
+            )
+        except DatabaseDuplicateKeyError:
+            # Another writer claimed the session first; its record decides below.
+            pass
+
+        # Read back whichever record won. insert_one() can also return None on a
+        # non-duplicate failure, in which case no record exists and the write fails.
+        record = await self._get_owner_record(session_id)
+        if not record:
+            raise DatabaseOperationError(f"Could not claim session {session_id}")
+        return record
+
+    async def _reserve_seq(
+        self, session_id: str, record: dict[str, Any], api_key: Optional[str]
+    ) -> tuple[int, int]:
+        """
+        Reserve the next sequence number for a write by the session's owner.
+
+        One atomic conditional increment on the owner record, conditioned on the
+        owner the caller was authorized as and the epoch it observed. It returns the
+        record as it is after the increment, so the seq stamped on the row is the one
+        reserved at this instant — the reservation is the write's commit point. Once
+        an admin command changes the owner, or a delete bumps the epoch (even with
+        the same owner), this matches nothing and the write is refused; a write that
+        reserved before the change keeps its old epoch.
+        """
+        owner = record.get("owner")
+        if owner not in caller_owner_values(api_key):
+            raise self._ownership_denied(session_id, api_key)
+
+        reserved = await self.database_service.find_one_and_update(
+            self.owners_collection_name,
+            {"session_id": session_id, "owner": owner, "epoch": record.get("epoch")},
+            {"$inc": {"seq": 1}},
+        )
+        if not reserved:
+            raise self._ownership_denied(session_id, api_key)
+        return int(reserved["epoch"]), int(reserved["seq"])
+
     async def _replace_message_content(
         self, session_id: str, message_id: str, role: str, content: str
     ) -> bool:
@@ -1070,7 +1361,9 @@ class ChatHistoryService:
         session_id: str,
         limit: Optional[int] = None,
         include_metadata: bool = False,
-        before_timestamp: Optional[datetime] = None
+        before_timestamp: Optional[datetime] = None,
+        api_key: Optional[str] = None,
+        as_admin: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Get conversation history for a session with retry logic
@@ -1080,18 +1373,24 @@ class ChatHistoryService:
             limit: Maximum number of messages to return
             include_metadata: Whether to include metadata
             before_timestamp: Only get messages before this timestamp
+            api_key: The caller's API key; None means a keyless caller
+            as_admin: Privileged administrative read that skips the access rules
+                (the visibility filter still applies)
             
         Returns:
             List of messages in chronological order
+
+        Raises:
+            SessionOwnershipError: The caller may not read this session
         """
         if not self.enabled:
             return []
             
         try:
             # Build query
-            query = {"session_id": session_id}
-            if before_timestamp:
-                query["timestamp"] = {"$lt": before_timestamp}
+            query = await self._visible_rows_query(session_id, api_key, as_admin=as_admin)
+            if query is None:
+                return []
             
             # Determine limit
             effective_limit = limit or self.default_limit
@@ -1103,14 +1402,15 @@ class ChatHistoryService:
                 effective_limit,
             )
             
-            # Fetch messages sorted by timestamp descending to get most recent first
-            messages = await self.database_service.find_many(
-                self.collection_name,
-                query,
-                sort=[("timestamp", -1)],  # Descending to get latest messages first
-                limit=effective_limit
-            )
-            
+            # Newest version of each logical message, newest first. The timestamp
+            # cutoff and the limit apply to logical messages, after versions are
+            # resolved.
+            stubs = await self._latest_visible_stubs(query)
+            if before_timestamp:
+                cutoff = _as_utc(before_timestamp)
+                stubs = [stub for stub in stubs if _as_utc(stub.get("timestamp")) < cutoff]
+            messages = await self._fetch_rows(stubs[:effective_limit])
+
             # Reverse to get chronological order
             messages.reverse()
             
@@ -1141,7 +1441,10 @@ class ChatHistoryService:
                 processed_messages.append(processed_msg)
             
             return processed_messages
-            
+
+        except SessionOwnershipError:
+            # An expected authorization outcome, not a storage error.
+            raise
         except Exception as e:
             logger.error(f"Error getting conversation history: {e!s}")
             raise
@@ -1423,17 +1726,27 @@ class ChatHistoryService:
 
     async def authorize_session(self, session_id: Optional[str], api_key: Optional[str]) -> bool:
         """
-        Public ownership check for read and authorization paths.
+        Public ownership check for read and authorization paths: the fast up-front
+        403 before work starts. Reads enforce ownership again at fetch time.
 
-        Returns True when there is nothing to authorize against — no session, or no
-        API key because key enforcement is disabled for this deployment. Callers that
-        have a key must treat False as a hard authorization failure, not as "no
-        history": returning empty context instead would hide the failure and still let
-        a caller operate against another tenant's session id.
+        Decided by the session's owner record, for keyed and keyless callers alike
+        (api_key None means a keyless caller): a keyless caller is refused on a keyed
+        session whatever api_keys.enabled / allow_default say. Returns True with no
+        session, or for a new session nobody has claimed yet. Callers must treat False
+        as a hard authorization failure, not as "no history": returning empty context
+        instead would hide the failure and still let a caller operate against another
+        tenant's session id. Fails closed on a storage error.
         """
-        if not session_id or not api_key:
+        if not session_id:
             return True
-        return await self._api_key_owns_session(session_id, api_key)
+        try:
+            await self._session_access(session_id, api_key)
+            return True
+        except SessionOwnershipError:
+            return False
+        except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend); fail closed
+            logger.error("Ownership check failed for session %s: %s", session_id, str(e))
+            return False
 
     async def _api_key_owns_session(self, session_id: str, api_key: str) -> bool:
         """
@@ -1653,6 +1966,7 @@ class ChatHistoryService:
         adapter_name: Optional[str] = None,
         runtime_param_overrides: Optional[dict[str, Any]] = None,
         runtime_provider: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> int:
         """
         Get token count for messages that would be included in rolling window query.
@@ -1676,6 +1990,7 @@ class ChatHistoryService:
             adapter_name=adapter_name,
             runtime_param_overrides=runtime_param_overrides,
             runtime_provider=runtime_provider,
+            api_key=api_key,
         )
         return accumulated_tokens
 
@@ -1685,6 +2000,7 @@ class ChatHistoryService:
         adapter_name: Optional[str] = None,
         runtime_param_overrides: Optional[dict[str, Any]] = None,
         runtime_provider: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> tuple[int, int]:
         """
         Get current token usage and max budget for a session.
@@ -1702,7 +2018,7 @@ class ChatHistoryService:
             Tuple of (current_tokens, max_tokens)
         """
         current = await self._get_rolling_window_token_count(
-            session_id, adapter_name, runtime_param_overrides, runtime_provider
+            session_id, adapter_name, runtime_param_overrides, runtime_provider, api_key
         )
         return current, self._get_token_budget_for_adapter(
             adapter_name, runtime_param_overrides, runtime_provider
@@ -1770,6 +2086,7 @@ class ChatHistoryService:
         adapter_name: Optional[str] = None,
         runtime_param_overrides: Optional[dict[str, Any]] = None,
         runtime_provider: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> tuple[list[dict[str, str]], int]:
         """
         Get conversation messages formatted for LLM context using rolling window query.
@@ -1788,9 +2105,14 @@ class ChatHistoryService:
                 selected allowed_models entry, layered on top of the adapter's own
             runtime_provider: Optional provider from the same runtime-selected
                 allowed_models entry (see _get_token_budget_for_adapter)
+            api_key: The caller's API key; None means a keyless caller. Ownership is
+                enforced here, at fetch time, not only by an earlier authorization
 
         Returns:
             Tuple of (messages formatted for LLM context, accumulated token count)
+
+        Raises:
+            SessionOwnershipError: The caller may not read this session
         """
         if not self.enabled:
             return [], 0
@@ -1814,13 +2136,14 @@ class ChatHistoryService:
                 token_budget,
             )
 
-            # Fetch messages for session, ordered by timestamp DESC (newest first)
-            all_messages = await self.database_service.find_many(
-                self.collection_name,
-                {"session_id": session_id},
-                sort=[("timestamp", -1)],  # Newest first
-                limit=fetch_limit
-            )
+            query = await self._visible_rows_query(session_id, api_key)
+            if query is None:
+                return [], 0
+
+            # Newest version of each logical message, newest first; the fetch limit
+            # applies to logical messages, after versions are resolved.
+            stubs = await self._latest_visible_stubs(query)
+            all_messages = await self._fetch_rows(stubs[:fetch_limit])
 
             # Rolling window: accumulate messages from newest to oldest until token budget reached
             selected_messages = []
@@ -1870,6 +2193,9 @@ class ChatHistoryService:
 
             return context_messages, accumulated_tokens
 
+        except SessionOwnershipError:
+            # Never downgrade an authorization failure to "no history".
+            raise
         except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
             logger.error(f"Error getting context messages: {e!s}")
             return [], 0

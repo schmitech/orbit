@@ -19,6 +19,12 @@ from collections.abc import Callable, Awaitable
 logger = logging.getLogger(__name__)
 
 
+# Collections whose list-valued fields the SQL backends store as JSON text.
+JSON_LIST_FIELDS: dict[str, tuple[str, ...]] = {
+    'chat_session_owners': ('inherited',),
+}
+
+
 # Custom database exceptions for backend-agnostic error handling
 class DatabaseError(Exception):
     """Base exception for all database errors"""
@@ -158,7 +164,7 @@ class DatabaseService(ABC):
         self,
         collection_name: str,
         query: dict[str, Any],
-        limit: int = 100,
+        limit: Optional[int] = 100,
         sort: Optional[list[tuple[str, int]]] = None,
         skip: int = 0,
         projection: Optional[list[str]] = None
@@ -169,7 +175,7 @@ class DatabaseService(ABC):
         Args:
             collection_name: Name of the collection/table
             query: Query criteria
-            limit: Maximum number of documents/records to return
+            limit: Maximum number of documents/records to return; None for no limit
             sort: List of (field, direction) tuples for sorting (1=asc, -1=desc)
             skip: Number of documents/records to skip
             projection: Optional list of field names to return. When None
@@ -219,6 +225,35 @@ class DatabaseService(ABC):
 
         Returns:
             True if a document/record was updated, False otherwise
+        """
+        pass
+
+    @abstractmethod
+    async def find_one_and_update(
+        self,
+        collection_name: str,
+        query: dict[str, Any],
+        update: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """
+        Atomically update one document/record and return it as it is after the update.
+
+        The match, the update and the read-back happen as one storage operation, so
+        the returned document reflects exactly this update: no concurrent writer can
+        change the record between them. Supports the `$set` and `$inc` operators.
+
+        Args:
+            collection_name: Name of the collection/table
+            query: Query criteria to find the document/record
+            update: Update operation (`$set` and/or `$inc`)
+
+        Returns:
+            The updated document, or None if nothing matched
+
+        Raises:
+            DatabaseOperationError: If the storage operation itself fails, so a
+                caller relying on the atomic result never mistakes a failure for
+                "no match"
         """
         pass
 

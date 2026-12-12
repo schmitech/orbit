@@ -40,6 +40,11 @@ class FakeChatHistoryService:
     async def authorize_session(self, session_id, api_key):
         return self._authorized
 
+    async def get_visible_message(self, session_id, message_id, api_key):
+        return await self.database_service.find_one(
+            self.collection_name, {'_id': message_id, 'session_id': session_id}
+        )
+
 
 class FakeThreadService:
     def __init__(self):

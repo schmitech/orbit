@@ -125,6 +125,7 @@ class ConversationHistoryHandler:
                 adapter_name=adapter_name,
                 runtime_param_overrides=runtime_param_overrides,
                 runtime_provider=runtime_provider,
+                api_key=api_key,
             )
 
             if context_messages:
@@ -218,7 +219,8 @@ class ConversationHistoryHandler:
         session_id: Optional[str],
         adapter_name: str,
         runtime_param_overrides: Optional[dict[str, Any]] = None,
-        runtime_provider: Optional[str] = None
+        runtime_provider: Optional[str] = None,
+        api_key: Optional[str] = None
     ) -> Optional[str]:
         """
         Check if the conversation is approaching the limit and return a warning if needed.
@@ -245,6 +247,7 @@ class ConversationHistoryHandler:
                 adapter_name=adapter_name,
                 runtime_param_overrides=runtime_param_overrides,
                 runtime_provider=runtime_provider,
+                api_key=api_key,
             )
 
             if max_tokens <= 0:

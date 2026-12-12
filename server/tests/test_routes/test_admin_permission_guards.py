@@ -19,7 +19,8 @@ from auth.rbac import permissions_for_roles
 
 
 class FakeChatHistoryService:
-    async def get_conversation_history(self, session_id, limit=50, include_metadata=True):
+    async def get_conversation_history(self, session_id, limit=50, include_metadata=True, as_admin=False):
+        assert as_admin, "the admin route must read as admin, not as a session owner"
         return []
 
 

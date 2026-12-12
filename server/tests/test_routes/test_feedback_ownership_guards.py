@@ -107,16 +107,32 @@ def test_authorization_unavailable_fails_closed(feedback_app, method, failure):
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
-@pytest.mark.parametrize("history_state", ["available", "missing", "none"])
+def test_no_key_denied_on_keyed_session(feedback_app, method):
+    """The keyless lane gets no bypass: a keyed session's feedback stays private."""
+    client, feedback, history = feedback_app
+    response = send(client, method, None)
+    assert response.status_code == 403
+    history.authorize_session.assert_awaited_once_with(SESSION, None)
+    feedback.get_session_feedback.assert_not_awaited()
+    feedback.submit_feedback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("history_state", ["keyless_session", "missing", "none"])
 def test_no_key_allows_standalone_feedback(feedback_app, method, history_state):
     client, feedback, history = feedback_app
     if history_state == "missing":
         del client.app.state.chat_history_service
     elif history_state == "none":
         client.app.state.chat_history_service = None
+    else:
+        history.authorize_session.side_effect = lambda session, key: key is None
     response = send(client, method, None)
     assert response.status_code == 200
-    history.authorize_session.assert_not_awaited()
+    if history_state == "keyless_session":
+        history.authorize_session.assert_awaited_once_with(SESSION, None)
+    else:
+        history.authorize_session.assert_not_awaited()
     if method == "GET":
         assert response.json() == {"feedbacks": [FEEDBACK]}
         feedback.get_session_feedback.assert_awaited_once_with(SESSION)
