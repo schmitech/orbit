@@ -55,7 +55,7 @@ export function mcpToolSkillGlobMatch(name, pattern) {
 export function createMcpTab({
   api, endpoints, el, clear, wrapTable, skeleton, refreshButton, withButton, helpTooltip,
   confirmAction, showError, showStatus, createSelect, getActiveTab,
-  createPaginator, createColumnSorter, itemsPerPage
+  createPaginator, createColumnSorter, itemsPerPage, isAdmin
 }) {
   var mcpHintIdSeq = 0;
   function mcpSettingCopy(label, hint) {
@@ -844,10 +844,11 @@ export function createMcpTab({
       var transport = createSelect({
         className: "mcp-text",
         ariaLabel: "Transport",
-        options: [
-          { value: "http", label: "Streamable HTTP" },
-          { value: "stdio", label: "Subprocess (stdio)" },
-        ],
+        // stdio servers run a command on the host, so only admins may create
+        // them (GHSA-w4cx-pc8q-3cf3).
+        options: [{ value: "http", label: "Streamable HTTP" }].concat(
+          isAdmin() ? [{ value: "stdio", label: "Subprocess (stdio)" }] : []
+        ),
         value: draft.transport
       });
       transport.addEventListener("change", function () { draft.transport = transport.value; render(); });
@@ -1138,7 +1139,24 @@ export function createMcpTab({
       detail.appendChild(el("h3", null, "Connection"));
       var connLedger = el("div", { className: "mcp-ledger" });
 
-      if (server.transport === "stdio") {
+      if (server.transport === "stdio" && !isAdmin()) {
+        // Changing what a stdio server runs is admin-only on the server
+        // (GHSA-w4cx-pc8q-3cf3): show it read-only so the operator's other
+        // edits (enabled, settings) still save.
+        var stdioConn = server.connection;
+        [
+          ["Command", "Executable launched for this server", stdioConn.command || ""],
+          ["Args", "One argument per line", (stdioConn.args || []).join("\n")],
+          ["Env", "Environment variables passed to the server process", Object.keys(stdioConn.env || {}).join("\n")],
+        ].forEach(function (row) {
+          connLedger.appendChild(el("div", { className: "mcp-setting-row mcp-connection-row" },
+            mcpSettingCopy(row[0], row[1]),
+            el("span", { className: "mcp-setting-control" }, el("code", { style: "white-space:pre-wrap" }, row[2] || "—"))
+          ));
+        });
+        connLedger.appendChild(el("p", { className: "muted" },
+          "Read-only. Changing a subprocess server's command, args, or environment requires the admin role."));
+      } else if (server.transport === "stdio") {
         var commandRow = mcpConnectionRow(
           "Command",
           "Executable launched for this server",

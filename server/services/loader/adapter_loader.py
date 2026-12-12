@@ -442,10 +442,9 @@ class AdapterLoader:
         domain_adapter_name = adapter_config.get('adapter')
         adapter_category = adapter_config.get('type', 'retriever')
 
-        # Import the retriever class
-        module_path, class_name = implementation.rsplit('.', 1)
-        module = __import__(module_path, fromlist=[class_name])
-        retriever_class = getattr(module, class_name)
+        # Import the retriever class (allowlisted packages only)
+        from adapters.capabilities import load_implementation_class
+        retriever_class = load_implementation_class(implementation)
 
         # Create domain adapter
         from adapters.registry import ADAPTER_REGISTRY

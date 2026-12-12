@@ -607,7 +607,7 @@ def test_import_rejects_duplicate_skill_name(tmp_path):
     existing["skill_name"] = "Import Collision"
     payload = (
         "adapters:\n  - name: fetch-new\n    type: fetch\n    datasource: none\n"
-        "    adapter: conversational\n    implementation: x\n"
+        "    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
         "    fetch_timeout: 30\n    fetch_user_agent: bot\n"
         "    capabilities:\n      skill_name: Import Collision\n"
     )
@@ -677,7 +677,7 @@ def test_import_roundtrips_an_export(tmp_path):
     app = _build_app(tmp_path)
     (tmp_path / "config" / "adapters" / "fetch.yaml").write_text(
         "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n"
-        "    adapter: conversational\n    implementation: x\n",
+        "    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n",
         encoding="utf-8",
     )
     with TestClient(app) as client:
@@ -718,7 +718,7 @@ def test_import_accepts_bare_list_entry(tmp_path):
                "  type: fetch\n"
                "  datasource: none\n"
                "  adapter: conversational\n"
-               "  implementation: x\n")
+               "  implementation: implementations.passthrough.conversational.ConversationalImplementation\n")
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 200, resp.text
@@ -735,7 +735,7 @@ def test_import_accepts_snippet_copied_at_nested_indentation(tmp_path):
                "    type: fetch\r\n"
                "    datasource: none\r\n"
                "    adapter: conversational\r\n"
-               "    implementation: x\r\n")
+               "    implementation: implementations.passthrough.conversational.ConversationalImplementation\r\n")
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 200, resp.text
@@ -748,7 +748,7 @@ def test_import_accepts_bare_mapping(tmp_path):
                "type: fetch\n"
                "datasource: none\n"
                "adapter: conversational\n"
-               "implementation: x\n")
+               "implementation: implementations.passthrough.conversational.ConversationalImplementation\n")
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 200, resp.text
@@ -764,7 +764,7 @@ def test_import_rejects_unrecognized_shape(tmp_path):
 
 
 def test_format_wraps_bare_mapping_under_adapters(tmp_path):
-    payload = "name: bare-mapping\ntype: fetch\ndatasource: none\nadapter: conversational\nimplementation: x\n"
+    payload = "name: bare-mapping\ntype: fetch\ndatasource: none\nadapter: conversational\nimplementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import/format", json={"content": payload})
     assert resp.status_code == 200, resp.text
@@ -794,7 +794,7 @@ def test_format_requires_content(tmp_path):
 
 
 def test_import_rejects_non_string_name_without_crashing(tmp_path):
-    payload = "adapters:\n  - name: 123\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    payload = "adapters:\n  - name: 123\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 400
@@ -805,7 +805,7 @@ def test_import_rolls_back_new_file_on_registration_failure(tmp_path):
     is already written — the write must be rolled back rather than left dangling."""
     app = _build_app(tmp_path)
     (tmp_path / "config" / "adapters.yaml").write_text("adapters: {}\n", encoding="utf-8")
-    payload = "adapters:\n  - name: brand-new\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    payload = "adapters:\n  - name: brand-new\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(app) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 500
@@ -819,7 +819,7 @@ def test_import_rolls_back_overwrite_on_registration_failure(tmp_path):
     fetch_yaml = tmp_path / "config" / "adapters" / "fetch.yaml"
     original = fetch_yaml.read_text(encoding="utf-8")
     (tmp_path / "config" / "adapters.yaml").write_text("adapters: {}\n", encoding="utf-8")
-    payload = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    payload = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(app) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload, "overwrite": True})
     assert resp.status_code == 500
@@ -827,7 +827,7 @@ def test_import_rolls_back_overwrite_on_registration_failure(tmp_path):
 
 
 def test_import_rejects_multi_adapter_bundle(tmp_path):
-    bundle = "adapters:\n  - name: a\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n  - name: b\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    bundle = "adapters:\n  - name: a\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n  - name: b\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": bundle})
     assert resp.status_code == 422
@@ -835,7 +835,7 @@ def test_import_rejects_multi_adapter_bundle(tmp_path):
 
 
 def test_import_is_conflict_on_existing_file(tmp_path):
-    exported = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    exported = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": exported})
         assert resp.status_code == 409
@@ -856,7 +856,7 @@ def test_import_overwrite_does_not_waive_cross_file_name_collision(tmp_path):
     (adapters / "legacy.yaml").write_text(
         "adapters:\n  - name: fetch\n    type: fetch\n", encoding="utf-8"
     )
-    payload = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n"
+    payload = "adapters:\n  - name: fetch\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n"
     with TestClient(app) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload, "overwrite": True})
     assert resp.status_code == 409
@@ -865,7 +865,7 @@ def test_import_overwrite_does_not_waive_cross_file_name_collision(tmp_path):
 
 
 def test_import_rejects_unsafe_name(tmp_path):
-    payload = 'adapters:\n  - name: "../escape"\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: x\n'
+    payload = 'adapters:\n  - name: "../escape"\n    type: fetch\n    datasource: none\n    adapter: conversational\n    implementation: implementations.passthrough.conversational.ConversationalImplementation\n'
     with TestClient(_build_app(tmp_path)) as client:
         resp = client.post("/admin/adapters/import", json={"content": payload})
     assert resp.status_code == 400
@@ -1162,3 +1162,22 @@ def test_create_routes_require_adapters_manage(tmp_path, roles, allowed):
             assert resp.status_code not in (401, 403)
         else:
             assert resp.status_code == 403
+
+
+@pytest.mark.parametrize("implementation", [
+    "subprocess.Popen",
+    "implementations.passthrough.conversational.NoSuchClass",
+    "implementations.passthrough.conversational.conversational_implementation.logging",
+])
+def test_import_rejects_unloadable_implementation_without_writing(tmp_path, implementation):
+    """GHSA-w4cx-pc8q-3cf3: an implementation the loader would refuse is a 422 and leaves nothing on disk."""
+    adapters = tmp_path / "config" / "adapters"
+    payload = (
+        "adapters:\n  - name: brand-new\n    type: fetch\n    datasource: none\n"
+        f"    adapter: conversational\n    implementation: {implementation}\n"
+    )
+    with TestClient(_build_app(tmp_path)) as client:
+        resp = client.post("/admin/adapters/import", json={"content": payload})
+    assert resp.status_code == 422
+    assert "implementation" in resp.json()["detail"]
+    assert not (adapters / "brand-new.yaml").exists()

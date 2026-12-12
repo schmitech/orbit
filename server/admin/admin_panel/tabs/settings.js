@@ -4,7 +4,7 @@ import { aceThemeName } from "../core/dom.js";
 
 export function createSettingsTab({
   api, endpoints, el, clear, skeleton, svgIcon, iconSave, iconRefresh, iconChevronDown, iconX,
-  confirmAction, showError, showStatus, getActiveTab
+  confirmAction, showError, showStatus, getActiveTab, isAdmin
 }) {
   var settingsEditors = {}; // key -> { editor, original } for the selected section
   var selectedSettingsSection = null; // currently selected config.yaml top-level key
@@ -346,6 +346,13 @@ export function createSettingsTab({
       var banner = el("div", { className: "settings-banner", style: "display:none", role: "status" });
       block.appendChild(banner);
 
+      // config.yaml writes are admin-only on the server (GHSA-w4cx-pc8q-3cf3),
+      // so other config.manage holders get a read-only view, not a Save that 403s.
+      var canEdit = isAdmin();
+      if (!canEdit) {
+        block.appendChild(el("p", { className: "muted" }, "Read-only. Saving server configuration requires the admin role."));
+      }
+
       var editorWrap = el("div", { className: "settings-ace-wrap" });
       block.appendChild(editorWrap);
 
@@ -362,7 +369,7 @@ export function createSettingsTab({
         "aria-label": "Reload from disk",
         title: "Reload from disk",
       }, svgIcon(iconRefresh));
-      btnRow.appendChild(saveBtn);
+      if (canEdit) btnRow.appendChild(saveBtn);
       btnRow.appendChild(reloadBtn);
       block.appendChild(btnRow);
 
@@ -389,6 +396,7 @@ export function createSettingsTab({
         maxLines: 40,
         scrollPastEnd: 0.2,
       });
+      editor.setReadOnly(!canEdit);
       ace.config.loadModule("ace/ext/searchbox", function () {});
       var editorState = { editor: editor, original: "" };
       settingsEditors[key] = editorState;

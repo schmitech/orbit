@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import Depends, Request
 
-from routes.auth_dependencies import require_permission
+from routes.auth_dependencies import require_admin, require_permission
 
 
 def get_api_key_service(request: Request):
@@ -63,3 +63,6 @@ system_auth = Depends(require_permission("system.manage"))
 logs_auth = Depends(require_permission("logs.read"))
 audit_auth = Depends(require_permission("audit.read"))
 conversations_auth = Depends(require_permission("conversations.read"))
+# config.yaml holds auth/security policy and can inline mcp_clients (stdio
+# commands) and adapters, so writing it is admin-only (GHSA-w4cx-pc8q-3cf3).
+admin_auth = Depends(require_admin)

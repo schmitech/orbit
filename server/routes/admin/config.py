@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request, HTTPException, Body
 
 from routes.admin._shared import (
-    config_auth, system_auth,
+    admin_auth, config_auth, system_auth,
 )
 from routes.admin._yaml_config import _get_config_path
 
@@ -64,7 +64,7 @@ async def get_config(
     return {"content": content, "path": str(config_path.resolve())}
 
 
-@router.put("/config", dependencies=[config_auth])
+@router.put("/config", dependencies=[admin_auth])
 async def update_config(
     request: Request,
     body: dict = Body(...)
@@ -168,7 +168,7 @@ async def get_config_section(request: Request, key: str):
     return {"content": "".join(lines[match["start"]:match["end"] + 1])}
 
 
-@router.put("/config/sections/{key}", dependencies=[config_auth])
+@router.put("/config/sections/{key}", dependencies=[admin_auth])
 async def update_config_section(request: Request, key: str, body: dict = Body(...)):
     """Validate and splice one section's edited text back into config.yaml."""
     new_section_content = body.get("content")

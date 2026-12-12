@@ -60,6 +60,10 @@ MCP_YAML = """mcp_clients:
 """
 
 
+ADMIN_USER = {"id": "admin", "roles": ["admin"], "permissions": ["*"]}
+OPERATOR_USER = {"id": "operator", "roles": ["operator"]}
+
+
 def _write_temp_config(tmp_path: Path) -> Path:
     config_path = tmp_path / "config.yaml"
     config_path.write_text("import:\n  - mcp_clients.yaml\n", encoding="utf-8")
@@ -793,6 +797,7 @@ class TestUpdateMcpServerConnection:
                             "env": {"JIRA_URL": "https://x", "JIRA_TOKEN": "${JIRA_TOKEN}"},
                         }
                     },
+                    current_user=ADMIN_USER,
                 )
 
         assert result["reload_error"] is None
@@ -817,10 +822,12 @@ class TestUpdateMcpServerConnection:
                 mcp_client_service.MCPClientManager, "_list_tools_on_server", new=AsyncMock(return_value=[])
             ):
                 await admin_routes.update_mcp_server(
-                    "stdio-server", request, {"connection": {"env": {"FOO": "bar"}}}
+                    "stdio-server", request, {"connection": {"env": {"FOO": "bar"}}},
+                    current_user=ADMIN_USER,
                 )
                 result = await admin_routes.update_mcp_server(
-                    "stdio-server", request, {"connection": {"env": {}}}
+                    "stdio-server", request, {"connection": {"env": {}}},
+                    current_user=ADMIN_USER,
                 )
 
         assert result["reload_error"] is None
@@ -1008,6 +1015,7 @@ class TestCreateMcpServer:
                     request, {"name": "new-stdio", "transport": "stdio", "connection": {
                         "command": "uvx", "args": ["my-server"], "env": {"TOKEN": "${TOKEN}"},
                     }},
+                    current_user=ADMIN_USER,
                 )
         entry = next(s for s in yaml.safe_load((tmp_path / "mcp_clients.yaml").read_text())["mcp_clients"]["servers"] if s["name"] == "new-stdio")
         assert entry["command"] == "uvx"

@@ -15,7 +15,7 @@ from typing import Any, Optional
 import yaml
 
 # server/ is the import root (adapters == server/adapters).
-from adapters.capabilities import AdapterCapabilities
+from adapters.capabilities import AdapterCapabilities, load_implementation_class
 
 REQUIRED_FIELDS = ["type", "datasource", "adapter", "implementation"]
 
@@ -49,6 +49,17 @@ def validate_structure(entry: dict[str, Any]) -> list[str]:
     for f in REQUIRED_FIELDS:
         if not entry.get(f):
             errors.append(f"missing required field: {f}")
+
+    # Resolve the class exactly as the loader will, so an import that names a
+    # missing or non-class attribute is rejected before anything is written.
+    impl = entry.get("implementation")
+    if impl:
+        try:
+            load_implementation_class(impl)
+        except ValueError as exc:
+            errors.append(str(exc))
+        except (ImportError, AttributeError):
+            errors.append(f"implementation '{impl}' could not be imported")
 
     a_type = entry.get("type")
     if a_type and a_type not in KNOWN_TYPES:

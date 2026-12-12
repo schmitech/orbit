@@ -24,6 +24,7 @@ from fastapi import APIRouter, Request, HTTPException, Body
 
 from config.config_manager import reload_adapters_config
 
+from auth.rbac import has_permission
 from routes.admin._shared import (
     config_auth,
 )
@@ -289,6 +290,19 @@ async def _reject_denylisted_host(url: str, denylist: list[ipaddress.IPv4Network
             candidates.append(addr.ipv4_mapped)
         if any(candidate in network for candidate in candidates for network in denylist):
             raise HTTPException(status_code=422, detail="'url' may not target a denylisted network address")
+
+
+def _require_admin_for_stdio(current_user: dict[str, Any], transport: Any, connection: Any) -> None:
+    """stdio servers run `command` as a host subprocess, so defining or
+    changing what they run (command/args/env) is code execution and needs
+    the admin role, not just config.manage (GHSA-w4cx-pc8q-3cf3)."""
+    if transport != "stdio" or not isinstance(connection, dict) or not set(connection) & _STDIO_CONNECTION_KEYS:
+        return
+    if not has_permission(current_user, "*"):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required to create or change the command of a stdio MCP server",
+        )
 
 
 def _validate_mcp_command(command: Any) -> None:
@@ -1289,8 +1303,10 @@ def _remove_mcp_server(lines: list, server_name: str) -> list:
 
 
 @router.post("/mcp/servers", dependencies=[config_auth])
-async def create_mcp_server(request: Request, body: dict = Body(...)):
+async def create_mcp_server(request: Request, body: dict = Body(...), current_user: dict = config_auth):
     """Create an enabled HTTP or stdio MCP server and apply it immediately."""
+    if isinstance(body, dict) and body.get("transport") == "stdio" and not has_permission(current_user, "*"):
+        raise HTTPException(status_code=403, detail="Admin access required to create a stdio MCP server")
     denylist = _parse_ssrf_denylist(getattr(request.app.state, "config", None))
     async with _mcp_config_lock:
         path, content, block = _read_mcp_config(request)
@@ -1367,7 +1383,9 @@ async def delete_mcp_server(server_name: str, request: Request):
 
 
 @router.patch("/mcp/servers/{server_name}", dependencies=[config_auth])
-async def update_mcp_server(server_name: str, request: Request, body: dict = Body(...)):
+async def update_mcp_server(
+    server_name: str, request: Request, body: dict = Body(...), current_user: dict = config_auth
+):
     """Update one server's enabled flag, setting overrides, and transport-
     specific connection fields.
 
@@ -1416,6 +1434,7 @@ async def update_mcp_server(server_name: str, request: Request, body: dict = Bod
         will_be_oauth2 = has_auth_key and isinstance(incoming_auth, dict) and incoming_auth.get("type") == "oauth2"
         delete_oauth_token_file = was_oauth2 and has_auth_key and not will_be_oauth2
 
+        _require_admin_for_stdio(current_user, entry.get("transport", "stdio"), connection)
         await _validate_mcp_connection(entry, connection, denylist)
 
         lines = content.split("\n")

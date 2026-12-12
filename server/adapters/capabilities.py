@@ -437,6 +437,42 @@ def get_capability_registry() -> AdapterCapabilityRegistry:
     return _global_registry
 
 
+# Packages an adapter's `implementation` class may come from. Adapter configs
+# are editable by non-admin roles (adapters.manage), so the import path must
+# not reach arbitrary modules — e.g. `subprocess.Popen` would turn an adapter
+# edit into code execution (GHSA-w4cx-pc8q-3cf3).
+ALLOWED_IMPLEMENTATION_PREFIXES = ("retrievers.implementations.", "implementations.")
+
+
+def is_allowed_implementation_path(implementation_path: Any) -> bool:
+    """Whether an `implementation` string names a module inside an allowed package."""
+    return (
+        isinstance(implementation_path, str)
+        and implementation_path.startswith(ALLOWED_IMPLEMENTATION_PREFIXES)
+        and '.' in implementation_path
+    )
+
+
+def load_implementation_class(implementation_path: Any) -> type:
+    """Import an adapter's `implementation` class, restricted to allowed packages.
+
+    Raises ValueError when the path is outside the allowlist or doesn't name
+    a class defined inside it (a re-exported stdlib callable such as an
+    `os` import in an allowed module is rejected too).
+    """
+    if not is_allowed_implementation_path(implementation_path):
+        raise ValueError(
+            f"Adapter implementation '{implementation_path}' is not allowed; it must be a class under "
+            f"{' or '.join(ALLOWED_IMPLEMENTATION_PREFIXES)}"
+        )
+    module_path, class_name = implementation_path.rsplit('.', 1)
+    module = importlib.import_module(module_path)
+    cls = getattr(module, class_name)
+    if not isinstance(cls, type) or not cls.__module__.startswith(ALLOWED_IMPLEMENTATION_PREFIXES):
+        raise ValueError(f"Adapter implementation '{implementation_path}' is not an allowed adapter class")
+    return cls
+
+
 def _resolve_implementation_class(adapter_config: Optional[dict[str, Any]]):
     """Import and return an adapter's `implementation` class from config,
     without instantiating it. None if unresolvable."""
@@ -444,9 +480,7 @@ def _resolve_implementation_class(adapter_config: Optional[dict[str, Any]]):
     if not implementation_path or '.' not in implementation_path:
         return None
     try:
-        module_path, class_name = implementation_path.rsplit('.', 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+        return load_implementation_class(implementation_path)
     except (ImportError, AttributeError, ValueError):
         return None
 

@@ -1532,7 +1532,8 @@ import { createSettingsTab } from "./admin_panel/tabs/settings.js";
     createPaginator: createPaginator,
     createColumnSorter: createColumnSorter,
     itemsPerPage: ITEMS_PER_PAGE,
-    getActiveTab: function () { return activeTab; }
+    getActiveTab: function () { return activeTab; },
+    isAdmin: function () { return userHasPermission("*"); }
   });
 
   var skillsTab = createSkillsTab({
@@ -1577,7 +1578,8 @@ import { createSettingsTab } from "./admin_panel/tabs/settings.js";
     confirmAction: confirmAction,
     showError: showError,
     showStatus: showStatus,
-    getActiveTab: function () { return activeTab; }
+    getActiveTab: function () { return activeTab; },
+    isAdmin: function () { return userHasPermission("*"); }
   });
 
   function switchTab(id) {
