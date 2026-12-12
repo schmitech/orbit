@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.23.1] - 2026-12-12
 
 ### Security
 - **Fixed remote access to the unauthenticated `/mcp` endpoint via a spoofed `Host` header**: `/mcp` was guarded only by client-controlled `Host`/`Origin` checks, so a remote caller sending `Host: localhost` could invoke every route exposed as an MCP tool. `/mcp` now also requires the client IP to be loopback or inside the new `security.mcp.allowed_client_networks` (CIDRs); others get 403. A request carrying `X-Forwarded-For`, `X-Real-IP` or `Forwarded` is rejected unless a trusted proxy supplied a valid client address, so a same-host reverse proxy can't make remote callers look like loopback. The nginx example in `docs/server.md` now blocks `/mcp`. **Breaking:** remote MCP clients, and host-to-container access under Docker, must be listed in `allowed_client_networks`. ([GHSA-4jqg-h6hg-7wgv](https://github.com/schmitech/orbit/security/advisories/GHSA-4jqg-h6hg-7wgv))
