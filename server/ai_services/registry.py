@@ -127,6 +127,7 @@ def register_inference_services(config: dict[str, Any] = None) -> None:
         ("cheaperinference", "CheaperInferenceInferenceService", "Cheaper Inference"),
         ("atlascloud", "AtlasCloudInferenceService", "Atlas Cloud"),
         ("martllm", "MartLLMInferenceService", "MartLLM"),
+        ("atlara", "AtlaraInferenceService", "Atlara"),
     ], config=config, config_section='inference', default_enabled=False)
 
 

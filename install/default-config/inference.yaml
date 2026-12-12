@@ -755,3 +755,12 @@ inference:
     top_p: 0.8
     max_tokens: 4096
     stream: true
+  atlara:
+    enabled: false
+    api_key: ${ATLARA_API_KEY}
+    model: "DeepSeek-V4.1-Flash"
+    context_window: 1000000  # DeepSeek-V4.1-Flash; model ids are case-sensitive, full list via GET https://api.atlara.ai/v1/models
+    temperature: 0.1
+    top_p: 0.8
+    max_tokens: 4096
+    stream: true

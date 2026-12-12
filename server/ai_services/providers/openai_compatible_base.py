@@ -72,6 +72,7 @@ class OpenAICompatibleBaseService(ProviderAIService):
         "cheaperinference": "https://api.cheaperinference.com/v1",
         "atlascloud": "https://api.atlascloud.ai/v1",
         "martllm": "https://api.martllm.com/v1",
+        "atlara": "https://api.atlara.ai/v1",
     }
 
     # Default API key environment variable names
@@ -99,6 +100,7 @@ class OpenAICompatibleBaseService(ProviderAIService):
         "cheaperinference": "CHEAPERINFERENCE_API_KEY",
         "atlascloud": "ATLASCLOUD_API_KEY",
         "martllm": "MARTLLM_API_KEY",
+        "atlara": "ATLARA_API_KEY",
     }
 
     def __init__(

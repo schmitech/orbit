@@ -46,6 +46,7 @@ Available providers:
     - CheaperInferenceInferenceService: Cheaper Inference OpenAI-compatible gateway
     - AtlasCloudInferenceService: Atlas Cloud OpenAI-compatible gateway
     - MartLLMInferenceService: MartLLM OpenAI-compatible gateway
+    - AtlaraInferenceService: Atlara OpenAI-compatible API
 """
 
 import logging
@@ -99,6 +100,7 @@ _implementations = [
     ('cheaperinference_inference_service', 'CheaperInferenceInferenceService'),
     ('atlascloud_inference_service', 'AtlasCloudInferenceService'),
     ('martllm_inference_service', 'MartLLMInferenceService'),
+    ('atlara_inference_service', 'AtlaraInferenceService'),
 ]
 
 for module_name, class_name in _implementations:
