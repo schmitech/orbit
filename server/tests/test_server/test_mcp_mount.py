@@ -76,10 +76,16 @@ def _build_server(config: dict | None = None) -> InferenceServer:
     return server
 
 
+# /mcp only accepts loopback callers by default, so the in-process client
+# must present a loopback peer address (TestClient defaults to "testclient").
+_LOOPBACK_PEER = ("127.0.0.1", 50000)
+_REMOTE_PEER = ("203.0.113.7", 50000)
+
+
 @pytest.fixture
 def mcp_client():
     server = _build_server()
-    with TestClient(server.app) as client:
+    with TestClient(server.app, client=_LOOPBACK_PEER) as client:
         yield client
 
 
@@ -271,12 +277,177 @@ class TestMCPHostValidation:
         assert response.status_code == 200
 
 
+class TestMCPClientIpRestriction:
+    """GHSA-4jqg-h6hg-7wgv: Host is client-controlled, so the source IP must be checked too."""
+
+    def _post(self, client, headers=None):
+        return client.post(
+            "/mcp",
+            json=_initialize_body(),
+            headers={"Accept": "application/json, text/event-stream", "Host": "localhost", **(headers or {})},
+        )
+
+    def test_rejects_remote_client_spoofing_localhost_host(self):
+        server = _build_server()
+        with TestClient(server.app, client=_REMOTE_PEER) as client:
+            response = self._post(client)
+
+        assert response.status_code == 403
+
+    def test_rejects_remote_client_spoofing_forwarded_for_without_trusted_proxy(self):
+        server = _build_server()
+        with TestClient(server.app, client=_REMOTE_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "127.0.0.1"})
+
+        assert response.status_code == 403
+
+    def test_rejects_remote_client_spoofing_localhost_host_modern(self):
+        server = _build_server()
+        with TestClient(server.app, client=_REMOTE_PEER) as client:
+            response = client.post(
+                "/mcp",
+                json=_modern_discover_body(),
+                headers={**_MODERN_HEADERS, "Host": "localhost"},
+            )
+
+        assert response.status_code == 403
+
+    def test_allows_remote_client_in_configured_network(self):
+        server = _build_server({"security": {"mcp": {"allowed_client_networks": ["203.0.113.0/24"]}}})
+        with TestClient(server.app, client=_REMOTE_PEER) as client:
+            response = self._post(client)
+
+        assert response.status_code == 200
+
+    def test_trusted_proxy_forwarded_remote_client_is_rejected(self):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "198.51.100.9"})
+
+        assert response.status_code == 403
+
+    def test_trusted_proxy_appended_chain_does_not_trust_caller_entry(self):
+        """An append-style proxy (nginx $proxy_add_x_forwarded_for) keeps the caller's own value leftmost."""
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "127.0.0.1, 198.51.100.9"})
+
+        assert response.status_code == 403
+
+    def test_trusted_proxy_all_trusted_chain_is_rejected(self):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "127.0.0.1"})
+
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Real-IP", "Forwarded"])
+    def test_loopback_proxy_without_proxy_trust_is_rejected(self, header):
+        """A same-host reverse proxy makes remote callers look like loopback (docs/server.md nginx example)."""
+        server = _build_server()
+        value = "for=198.51.100.9" if header == "Forwarded" else "198.51.100.9"
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {header: value})
+
+        assert response.status_code == 403
+
+    def test_forwarding_headers_from_untrusted_proxy_are_rejected(self):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["10.0.0.0/8"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "198.51.100.9"})
+
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("headers", [
+        {"Forwarded": "for=198.51.100.9"},
+        {"X-Forwarded-For": ""},
+        {"X-Forwarded-For": "localhost"},
+        {"X-Forwarded-For": "::ffff:127.evil"},
+        {"X-Real-IP": "localhost"},
+    ])
+    def test_trusted_proxy_without_usable_client_address_is_rejected(self, headers):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, headers)
+
+        assert response.status_code == 403
+
+    def test_repeated_forwarded_for_fields_use_trusted_end(self):
+        server = _build_server({"security": {
+            "rate_limiting": {"trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"]},
+            "mcp": {"allowed_client_networks": ["203.0.113.0/24"]},
+        }})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = client.post(
+                "/mcp",
+                json=_initialize_body(),
+                headers=[
+                    ("Accept", "application/json, text/event-stream"),
+                    ("Host", "localhost"),
+                    ("X-Forwarded-For", "203.0.113.5"),  # caller-supplied, inside allowed network
+                    ("X-Forwarded-For", "198.51.100.9"),  # appended by the trusted proxy
+                ],
+            )
+
+        assert response.status_code == 403
+
+    def test_mapped_ipv6_proxy_hop_does_not_authorize_remote_client(self):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1/32"],
+        }}})
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
+            response = self._post(client, {"X-Forwarded-For": "198.51.100.9, ::ffff:127.0.0.1"})
+
+        assert response.status_code == 403
+
+    def test_mapped_ipv6_client_matches_ipv4_allowed_network(self):
+        server = _build_server({"security": {"mcp": {"allowed_client_networks": ["203.0.113.0/24"]}}})
+        with TestClient(server.app, client=("::ffff:203.0.113.7", 50000)) as client:
+            response = self._post(client)
+
+        assert response.status_code == 200
+
+    def test_mapped_cidr_trusted_proxy_hop_does_not_authorize_remote_client(self):
+        server = _build_server({"security": {"rate_limiting": {
+            "trust_proxy_headers": True, "trusted_proxies": ["10.0.0.1/32", "::ffff:127.0.0.0/104"],
+        }}})
+        # The loopback hop is trusted only through the mapped CIDR.
+        with TestClient(server.app, client=("10.0.0.1", 50000)) as client:
+            response = self._post(client, {"X-Forwarded-For": "198.51.100.9, ::ffff:127.0.0.1"})
+
+        assert response.status_code == 403
+
+    def test_hex_mapped_client_matches_ipv4_allowed_network(self):
+        server = _build_server({"security": {"mcp": {"allowed_client_networks": ["203.0.113.0/24"]}}})
+        with TestClient(server.app, client=("::ffff:cb00:7107", 50000)) as client:  # 203.0.113.7
+            response = self._post(client)
+
+        assert response.status_code == 200
+
+    def test_non_mcp_paths_are_not_restricted(self):
+        server = _build_server()
+        with TestClient(server.app, client=_REMOTE_PEER) as client:
+            response = client.post("/v1/chat", params={"message": "hi"})
+
+        assert response.status_code == 200
+
+
 class TestMCPMountDisabledByAuth:
     def test_require_authenticated_user_unmounts_mcp_for_both_eras(self):
         server = _build_server({"auth": {"require_authenticated_user": True}})
         assert server.mcp_app is None
 
-        with TestClient(server.app) as client:
+        with TestClient(server.app, client=_LOOPBACK_PEER) as client:
             handshake = client.post(
                 "/mcp",
                 json=_initialize_body(),

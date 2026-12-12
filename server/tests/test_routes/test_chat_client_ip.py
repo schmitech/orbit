@@ -41,14 +41,15 @@ def test_chat_uses_numeric_loopback_ip(path, client_ip):
 
 
 @pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-def test_chat_uses_first_forwarded_private_ip(path):
+def test_chat_uses_forwarded_private_ip(path):
     config = {"security": {"rate_limiting": {
         "trust_proxy_headers": True, "trusted_proxies": ["127.0.0.1"]
     }}}
     app, chat_service = _build_app(config)
     response = TestClient(app, client=("127.0.0.1", 12345)).post(
         path,
-        headers={"X-Forwarded-For": "10.0.0.1, 198.51.100.2"},
+        # The trusted proxy appended 10.0.0.1; the leftmost entry is caller-supplied.
+        headers={"X-Forwarded-For": "198.51.100.2, 10.0.0.1"},
         json={"messages": [{"role": "user", "content": "hi"}]},
     )
 

@@ -136,9 +136,25 @@ class MiddlewareConfigurator:
         # Configure admin-audit middleware (sees all admin/auth mutations)
         MiddlewareConfigurator._configure_admin_audit_middleware(app, config)
 
-        # Configure admin IP allowlist middleware (outermost — denies gated
-        # requests before they reach audit logging or route logic)
+        # Configure admin IP allowlist middleware (denies gated requests
+        # before they reach audit logging or route logic)
         MiddlewareConfigurator._configure_admin_ip_allowlist_middleware(app, config)
+
+        # Configure forwarded-proto middleware (outermost — sets the request
+        # scheme from trusted proxies before anything reads it)
+        MiddlewareConfigurator._configure_forwarded_proto_middleware(app, config)
+
+    @staticmethod
+    def _configure_forwarded_proto_middleware(app: FastAPI, config: dict[str, Any]) -> None:
+        """Honor X-Forwarded-Proto from trusted proxies (Uvicorn's own handling is off)."""
+        from middleware.forwarded_proto_middleware import ForwardedProtoMiddleware
+
+        rate_cfg = (config.get('security', {}) or {}).get('rate_limiting', {}) or {}
+        app.add_middleware(
+            ForwardedProtoMiddleware,
+            trust_proxy=rate_cfg.get('trust_proxy_headers', False),
+            trusted_proxies=rate_cfg.get('trusted_proxies', []),
+        )
 
     @staticmethod
     def _configure_admin_ip_allowlist_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -263,12 +279,14 @@ class MiddlewareConfigurator:
     @staticmethod
     def _configure_mcp_host_validation_middleware(app: FastAPI, config: dict[str, Any]) -> None:
         """
-        Configure Host/Origin validation on the /mcp mount.
+        Configure client IP and Host/Origin validation on the /mcp mount.
 
-        The /mcp mount (fastmcp) bypasses ORBIT's normal API-key auth, so this
-        guards against DNS rebinding: always allows loopback hosts (localhost,
-        127.0.0.1, ::1), plus any hostname from configured CORS origins for
-        deployments that front /mcp with a real domain.
+        The /mcp mount (fastmcp) bypasses ORBIT's normal API-key auth, so only
+        loopback clients, plus any in security.mcp.allowed_client_networks, may
+        reach it. On top of that, Host/Origin validation guards against DNS
+        rebinding: always allows loopback hosts (localhost, 127.0.0.1, ::1),
+        plus any hostname from configured CORS origins for deployments that
+        front /mcp with a real domain.
         """
         from middleware.mcp_host_validation_middleware import MCPHostValidationMiddleware
 
@@ -282,8 +300,23 @@ class MiddlewareConfigurator:
                 if host:
                     allowed_hosts.append(host)
 
-        app.add_middleware(MCPHostValidationMiddleware, allowed_hosts=allowed_hosts)
-        _logger.info("MCP Host/Origin validation middleware configured (allowed hosts: localhost + %s)", allowed_hosts)
+        security_cfg = config.get('security', {}) or {}
+        allowed_client_networks = (security_cfg.get('mcp', {}) or {}).get('allowed_client_networks', []) or []
+        # Same proxy trust as the rate limiter and admin IP allowlist, so all
+        # three agree on who a request is from.
+        rate_cfg = security_cfg.get('rate_limiting', {}) or {}
+
+        app.add_middleware(
+            MCPHostValidationMiddleware,
+            allowed_hosts=allowed_hosts,
+            allowed_client_networks=allowed_client_networks,
+            trust_proxy=rate_cfg.get('trust_proxy_headers', False),
+            trusted_proxies=rate_cfg.get('trusted_proxies', []),
+        )
+        _logger.info(
+            "MCP access middleware configured (allowed client networks: loopback + %s; allowed hosts: localhost + %s)",
+            allowed_client_networks, allowed_hosts,
+        )
 
     @staticmethod
     def _configure_logging_middleware(app: FastAPI, config: dict[str, Any], logger: logging.Logger) -> None:

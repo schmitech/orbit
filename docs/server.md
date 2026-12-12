@@ -860,6 +860,15 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
+    # ORBIT's /mcp endpoint has no API-key auth and is meant for local MCP
+    # clients only. Don't expose it through the public proxy. ORBIT also
+    # rejects /mcp requests that carry X-Forwarded-For from a proxy that isn't
+    # in security.rate_limiting.trusted_proxies, but blocking it here keeps it
+    # off the internet even if that trust is later configured.
+    location ^~ /mcp {
+        return 404;
+    }
+
     # Try ORBIT first for everything else, fall back to orbitchat on 404.
     # ORBIT owns many top-level paths beyond /health and /admin — /auth,
     # /v1, /mcp, /static, plus optional /a2a, /metrics, /files, /voice

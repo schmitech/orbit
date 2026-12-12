@@ -656,6 +656,12 @@ class InferenceServer:
             "h11_max_incomplete_event_size": perf_config.get('h11_max_incomplete_event_size'),
             "limit_concurrency": None,  # Don't limit concurrent connections
             "backlog": 2048,  # Connection backlog
+            # Keep request.client as the real socket peer. Uvicorn would otherwise
+            # rewrite it from X-Forwarded-For for any peer in FORWARDED_ALLOW_IPS
+            # (127.0.0.1 by default), bypassing ORBIT's own proxy trust policy
+            # (security.rate_limiting.trust_proxy_headers / trusted_proxies),
+            # which IP-based controls such as the /mcp restriction rely on.
+            "proxy_headers": False,
         }
 
         if https_enabled:

@@ -220,14 +220,14 @@ If Redis is disabled or unavailable, throttling fails open. Rate limiting uses a
 
 ### IP Address Extraction
 
-Client IP is extracted in the following priority order:
+Proxy headers are only honored when `trust_proxy_headers: true` and the direct connection comes from an address in `trusted_proxies`. In that case the client IP is:
 
-1. `X-Forwarded-For` header (first IP in comma-separated list)
-2. `X-Real-IP` header
-3. `request.client.host` (direct connection IP)
-4. Falls back to `"unknown"` if none available
+1. From `X-Forwarded-For`: the rightmost entry that is **not** in `trusted_proxies`. Proxies append to this header, so entries to the left of the first untrusted hop come from the caller and are ignored. List every proxy hop in `trusted_proxies`, or the innermost untrusted hop is treated as the client. If every entry is a trusted proxy, the client is unresolved (`"unknown"`), because the leftmost entry may be the caller's own value. Repeated `X-Forwarded-For` header fields are read as one chain in wire order. An address that isn't a well-formed IP (for example `localhost`) is also unresolved.
+2. Otherwise `X-Real-IP` (your proxy must set this header itself, not pass through the caller's value)
 
-This ensures proper rate limiting when behind load balancers or reverse proxies.
+Otherwise, and by default, the client IP is `request.client.host` (the direct connection IP), falling back to `"unknown"` if none is available.
+
+The same resolution is used by the admin IP allowlist, admin audit log, login rate limiter and `/mcp` client restriction. ORBIT's built-in launcher starts Uvicorn with `proxy_headers=False` so `request.client.host` is always the real socket peer. If you run the app under Uvicorn yourself, pass `--no-proxy-headers` so Uvicorn doesn't rewrite it first. `X-Forwarded-Proto` (the request scheme, used for `Secure` cookies and SSO redirect URLs) is still honored from loopback peers and, when `trust_proxy_headers` is on, from `trusted_proxies`.
 
 ### API Key Extraction
 

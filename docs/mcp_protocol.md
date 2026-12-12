@@ -112,7 +112,18 @@ Currently only **tools** are exposed (one per `operation_id`-tagged FastAPI rout
 
 ## Security
 
-The `/mcp` mount bypasses ORBIT's normal `X-API-Key` middleware — MCP tool calls are unauthenticated at this layer. To guard against [DNS rebinding](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-w48q-cv73-mx4w) (a malicious webpage using a hostname that resolves to `127.0.0.1` to reach a locally-running, unauthenticated MCP server through a victim's browser), ORBIT validates the `Host` and `Origin` headers on every `/mcp` request, in both protocol eras:
+The `/mcp` mount bypasses ORBIT's normal `X-API-Key` middleware — MCP tool calls are unauthenticated at this layer. It is therefore restricted by **client IP**: only loopback callers are accepted by default, and any other source gets `403 Forbidden`. To allow other callers (for example, an MCP client on another host, or the Docker host reaching a containerized ORBIT over the bridge network), list their networks explicitly:
+
+```yaml
+security:
+  mcp:
+    allowed_client_networks:
+      - "10.0.0.0/24"
+```
+
+Only list networks you trust: anyone inside them can call every ORBIT route exposed as an MCP tool without credentials. The client IP is resolved the same way as for rate limiting and the admin IP allowlist. Behind a reverse proxy, set `security.rate_limiting.trust_proxy_headers` and list every proxy hop in `trusted_proxies` so the real client IP is checked. `X-Forwarded-For` is read from the right, skipping trusted proxies, so a value the caller prepends (for example `X-Forwarded-For: 127.0.0.1`) is ignored. See [IP address extraction](rate-limiting-architecture.md#ip-address-extraction). A chain made up only of trusted proxies has no verifiable client and is rejected. A request that carries `X-Forwarded-For`, `X-Real-IP` or `Forwarded` is also rejected unless a trusted proxy supplied a usable client address in `X-Forwarded-For` or `X-Real-IP` (`Forwarded` alone isn't parsed). That way a same-host reverse proxy can't make remote callers look like loopback. The [nginx example](server.md) blocks `/mcp` at the proxy outright. The `Host` header is never used for this decision, because the client controls it.
+
+Separately, to guard against [DNS rebinding](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-w48q-cv73-mx4w) (a malicious webpage using a hostname that resolves to `127.0.0.1` to reach a locally-running, unauthenticated MCP server through a victim's browser), ORBIT validates the `Host` and `Origin` headers on every `/mcp` request, in both protocol eras:
 
 - Loopback hosts (`localhost`, `127.0.0.1`, `::1`) are always allowed.
 - Any hostname listed in `security.cors.allowed_origins` (`config.yaml`) is allowed, for deployments that front `/mcp` with a real domain.
