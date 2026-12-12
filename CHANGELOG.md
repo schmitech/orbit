@@ -1,16 +1,16 @@
 # Changelog
 
+## [2.23.2] - 2026-12-12
+
+### Security
+- **Realtime voice WebSocket now requires a valid API key**: `/ws/voice/{adapter_name}` skipped API-key validation when the adapter was named in the URL, letting anonymous callers use paid OpenAI Realtime / Gemini Live sessions and write into another tenant's `session_id`, locking its owner out. Connections now need a valid key (unless `api_keys.enabled: false` or `allow_default` is set), the `session_id` must belong to that key, and rejected handshakes get a proper 401/403/503. `GET /voice/status` also requires a valid API key. ([GHSA-3rf4-wv64-52j3](https://github.com/schmitech/orbit/security/advisories/GHSA-3rf4-wv64-52j3))
+
 ## [2.23.1] - 2026-12-12
 
 ### Security
-- **Fixed remote access to the unauthenticated `/mcp` endpoint via a spoofed `Host` header**: `/mcp` was guarded only by client-controlled `Host`/`Origin` checks, so a remote caller sending `Host: localhost` could invoke every route exposed as an MCP tool. `/mcp` now also requires the client IP to be loopback or inside the new `security.mcp.allowed_client_networks` (CIDRs); others get 403. A request carrying `X-Forwarded-For`, `X-Real-IP` or `Forwarded` is rejected unless a trusted proxy supplied a valid client address, so a same-host reverse proxy can't make remote callers look like loopback. The nginx example in `docs/server.md` now blocks `/mcp`. **Breaking:** remote MCP clients, and host-to-container access under Docker, must be listed in `allowed_client_networks`. ([GHSA-4jqg-h6hg-7wgv](https://github.com/schmitech/orbit/security/advisories/GHSA-4jqg-h6hg-7wgv))
-- **Hardened client-IP resolution behind proxies** (rate limiting, admin IP allowlist, admin audit, login limiter, `/mcp`):
-  - `X-Forwarded-For` is now read right to left, skipping `trusted_proxies`, instead of trusting the caller-controlled leftmost entry. Repeated header fields are read as one chain.
-  - Chains made only of trusted proxies, and malformed addresses, resolve to `unknown`.
-  - IPv4-mapped IPv6 addresses and CIDRs are normalized to IPv4 for both trust checks and the resolved address.
-
-  List every proxy hop in `trusted_proxies`. [IP address extraction](docs/rate-limiting-architecture.md#ip-address-extraction)
-- **The built-in launcher now runs Uvicorn with `proxy_headers=False`**, so Uvicorn no longer rewrites the client address before ORBIT's own proxy-trust policy applies. `X-Forwarded-Proto` is still honored from loopback and trusted proxies, which keeps `Secure` admin cookies and `https` SSO redirect URLs working behind a TLS-terminating proxy. If you run the app under Uvicorn yourself, pass `--no-proxy-headers`.
+- **`/mcp` now restricted by client IP**: a spoofed `Host: localhost` header let remote callers invoke every MCP tool. `/mcp` now requires a loopback client or one in the new `security.mcp.allowed_client_networks`; forwarding headers count only from trusted proxies. **Breaking:** remote MCP clients and Docker host-to-container access must be listed in `allowed_client_networks`. ([GHSA-4jqg-h6hg-7wgv](https://github.com/schmitech/orbit/security/advisories/GHSA-4jqg-h6hg-7wgv))
+- **Client-IP resolution behind proxies hardened** (rate limiting, admin allowlist and audit, login limiter, `/mcp`): `X-Forwarded-For` is read right to left past `trusted_proxies`, and malformed or proxy-only chains resolve to `unknown`. List every proxy hop in `trusted_proxies`. [Details](docs/rate-limiting-architecture.md#ip-address-extraction)
+- **Launcher runs Uvicorn with `proxy_headers=False`** so ORBIT's own proxy policy decides the client IP; `X-Forwarded-Proto` is still honored from trusted proxies. If you run Uvicorn yourself, pass `--no-proxy-headers`.
 
 ## [2.23.0] - 2026-12-07
 

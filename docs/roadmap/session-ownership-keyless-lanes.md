@@ -1,0 +1,494 @@
+# Session Ownership in Keyless Lanes — Follow-up to GHSA-3rf4-wv64-52j3
+
+## Summary
+
+The GHSA-3rf4-wv64-52j3 fix (`server/routes/voice_routes.py`) closed the
+unauthenticated path into `/ws/voice/{adapter_name}`, added the missing
+`authorize_session_access()` call before realtime turns are persisted, and put
+`GET /voice/status` behind API-key validation. Three related gaps were found
+during that work and deliberately left out of the security patch because they
+are opt-in configurations or design cleanups rather than a default-config
+bypass. This item tracks them.
+
+1. **Keyless callers can read and write any keyed session** when a deployment
+   allows keyless access (`api_keys.allow_default: true`, or keys disabled
+   after sessions were created with keys). Affects HTTP chat and the voice
+   WebSocket alike. The read side is a cross-tenant disclosure — **this is
+   the priority** (see "Rollout").
+2. **Shipped realtime adapters don't opt out of the keyless lane.**
+3. **`requires_api_key_validation` now carries two unrelated meanings.**
+
+## 1. Keyless access to keyed sessions
+
+### Problem
+
+Session ownership is enforced only when the caller has an API key, on both
+the read and the write side:
+
+- **Read.** `ChatHistoryService.authorize_session()`
+  (`server/services/chat_history_service.py`) returns `True` whenever
+  `api_key` is empty. Both gates rely on it:
+  `PipelineChatService.authorize_session_access()` (the up-front 403 on the
+  routes) and `ConversationHistoryHandler.get_context()`
+  (`server/services/chat_handlers/conversation_history_handler.py`, the
+  defense-in-depth check right before the fetch). The fetch itself,
+  `ChatHistoryService.get_context_messages(session_id, ...)`, takes no caller
+  identity and filters only by `session_id`. A keyless caller naming a keyed
+  `session_id` therefore gets the owner's conversation replayed into its LLM
+  prompt — a cross-tenant **disclosure**, not just a lockout.
+- **Write.** `ChatHistoryService.add_message()` runs the ownership check only
+  `if api_key and ...`; with `api_key=None` it appends a row with
+  `api_key_hash = NULL` to whatever `session_id` the client supplied.
+  Writers: `conversation_history_handler.py` (`store_turn`, HTTP chat) and
+  `base_realtime_websocket_handler.py` (`_persist_turn`, OpenAI Realtime and
+  Gemini Live).
+- **Lockout.** `_api_key_owns_session()` requires *every* row to match the
+  caller's hash (`owned == total`), so one NULL-hash row permanently locks the
+  owner out (403 on `/v1/chat`, `/v1/chat/completions`, `/api/threads`,
+  `/api/feedback`).
+- **Write race.** Ownership is decided by separate `count()` queries followed
+  by a separate `insert_one()`. Two first writes to an empty session (keyed
+  vs keyless, or two different keys) can both see `total == 0`, both insert,
+  and leave mixed ownership. With several workers an in-process lock cannot
+  prevent this.
+- **Read race.** Authorization and fetch are separate steps. A keyless
+  request can be authorized while the session is empty, then — after another
+  request claims the session and writes the first keyed turn — fetch that
+  turn. Authorizing up front is not enough; the fetch must enforce ownership.
+
+Under the default config this is unreachable: `allow_default` defaults to
+`false` and is not set in `config/config.yaml`, so every chat and voice entry
+point requires a valid key. It becomes reachable when an operator enables
+`allow_default` on a deployment that also issues real keys, or disables API
+keys on a deployment whose history already holds keyed sessions.
+
+### Ownership model
+
+Two separate questions, answered by two separate mechanisms:
+
+- **Who may access the session** — decided by the session's owner record.
+- **Which stored rows are visible** — decided by the *epoch and sequence
+  stamps* on each row, checked against the owner record. Visibility never
+  depends on the caller's key hash, so admin ownership changes and legacy
+  owners cannot drift out of step with the fetch filter.
+
+#### Owner record
+
+`chat_session_owners`, one per session, `session_id` unique:
+
+| Field       | Meaning |
+|-------------|---------|
+| `owner`     | `key:<sha256 hash>`, `legacy:<masked suffix>`, `keyless`, or `denied` |
+| `epoch`     | Integer, starts at 1 on claim (0 for backfilled sessions); bumped on every admin ownership change |
+| `seq`       | Last sequence number reserved under the current `epoch` |
+| `inherited` | List of `{epoch, max_seq}` from earlier epochs whose rows the current owner may see |
+| `source`, `changed_at`, `changed_by` | Audit: `claim` / `backfill` / `release` / `resolve` |
+
+Every message row written after the upgrade carries `owner_epoch` and
+`owner_seq`. Backfilled rows get `owner_epoch = 0`, `owner_seq = 0`.
+`api_key_hash` keeps being written for audit and compatibility but is no
+longer used for visibility.
+
+#### Access rules (same on read and write)
+
+| `owner`                  | Allowed callers |
+|--------------------------|-----------------|
+| `key:<hash>`             | Callers presenting that key |
+| `legacy:<masked suffix>` | Keys whose masked suffix matches (today's fallback, made explicit) |
+| `keyless`                | Keyless callers only |
+| `denied`                 | Nobody, until an admin resolves it |
+
+- **No record and no history rows:** the session is new. Reads return no
+  history; the first write claims it.
+- **No record but history rows exist:** **fail closed** (403 / refuse) and
+  log it. Never treated as claimable.
+- **Ownership markers are never dropped implicitly.** A keyed session stays
+  keyed whatever `api_keys.enabled` / `allow_default` say later; keyless
+  callers are denied on it in every mode. Only the admin commands change an
+  owner.
+
+#### Visibility predicate (same for every owner state)
+
+Given an owner-record snapshot `R` read at fetch time, a row is visible iff
+
+```
+row.session_id = R.session_id AND (
+     row.owner_epoch = R.epoch AND row.owner_seq <= R.seq          -- current epoch
+  OR (row.owner_epoch, row.owner_seq) within some {epoch, max_seq} in R.inherited
+)
+```
+
+Per state:
+
+- `key:<hash>` claimed fresh: epoch 1 rows only.
+- `key:<hash>` / `legacy:<suffix>` / `keyless` from backfill: `epoch = 0`,
+  every pre-upgrade row of the session (all stamped epoch 0) is visible —
+  so legacy masked rows stay readable by their legacy owner.
+- After an admin change (release or resolve): the new epoch's rows, plus
+  whatever earlier epochs the command chose to inherit (below).
+- `denied`: access is refused before any fetch; no predicate is evaluated.
+
+Rows without `owner_epoch` (written by a pre-upgrade worker after cutover)
+match nothing and are therefore invisible to everyone.
+
+**Versions.** Edits are stored as new rows (see "Mutations of existing
+history"), each carrying `message_key`, the id of the logical message it
+versions (a row's own id for its first version). After applying the predicate,
+the fetch keeps, per `message_key`, only the visible row with the highest
+`(owner_epoch, owner_seq)`. Pre-upgrade rows are single versions at `(0, 0)`.
+
+### Proposed fix
+
+1. **Atomic first-owner claim.** Before the first write to a session with no
+   record, `add_message()` calls `insert_one()` on `chat_session_owners`
+   (`epoch = 1`, `seq = 0`), relying on a unique index on `session_id`
+   created in `ChatHistoryService._create_indexes()`
+   (`create_index(..., unique=True)` is supported by both database backends).
+   If the unique constraint rejects the insert, it reads the existing record
+   and applies the access rules. Storage enforces uniqueness, so the guarantee
+   holds across workers. Verify whether each backend's `insert_one()` raises
+   or returns `None` on a duplicate key, and handle both.
+2. **Write reservation.** Each write — insert, edit or delete (see
+   "Mutations of existing history") — reserves its sequence number with one
+   conditional update on the owner record:
+   `update_one({session_id, owner: <caller's owner value>, epoch: E}, {$inc: {seq: 1}})`,
+   which must return the post-increment `seq` **atomically**, and stamps the
+   row with `owner_epoch = E`, `owner_seq = <reserved seq>`. If the update matches nothing (owner changed,
+   epoch bumped, record `denied`), the write is refused with
+   `SessionOwnershipError`. **The reservation is the commit point.** A write
+   that reserved before an ownership change belongs to the old epoch even if
+   its row arrives after the change: it is visible to the new owner exactly
+   when the change inherited that epoch (`--with-history`), and invisible
+   otherwise. A write that had not reserved when the change landed cannot
+   reserve at all and stores nothing.
+   `DatabaseService.update_one` only returns a bool, so add a
+   `find_one_and_update`-style method (Mongo `findOneAndUpdate` with
+   `returnDocument: after`; SQLite `UPDATE ... RETURNING` in one statement).
+   A separate read-back is not acceptable: if an ownership change lands
+   between the increment and the read, the writer would stamp the old epoch
+   with the new epoch's counter.
+3. **Claim without a message.** If the claim succeeds but the message insert
+   fails, **the claim stands**: the session is owned and empty. The same owner
+   may retry and write the first turn; every other caller (other key,
+   keyless) is denied. No compensating delete — a delete-then-reclaim window
+   would reopen the race. A reserved-but-unwritten `seq` simply leaves a gap.
+4. **Ownership enforced at fetch time.** `get_context_messages()` and every
+   other history read that feeds a model or a response (thread datasets,
+   `/api/threads`, feedback lookups) take the caller identity, read the owner
+   record, apply the access rules, and query rows with the visibility
+   predicate built from that same snapshot. A reader whose snapshot shows no
+   record queries nothing, so a concurrent claim cannot leak rows to it.
+   `authorize_session()` keeps its up-front role (fast 403 before work
+   starts); its `if not api_key: return True` short-circuit is removed.
+5. **Admin ownership changes.** Both are a single conditional update on the
+   owner record — `update_one({session_id, epoch: E, seq: S}, {owner: <new>,
+   epoch: E+1, seq: 0, inherited: <...>})` — retried if `seq` moved between
+   read and update. Once it lands, the former owner can no longer reserve, so
+   it can neither add nor change anything the new owner sees.
+
+   **The history choice is mandatory.** Each command requires exactly one of
+   `--with-history` / `--without-history` and refuses to run with neither
+   (no default), including for bulk `--all-keyed`. Both choices disclose or
+   hide something consequential: a release can expose a keyed transcript to
+   anonymous callers, and resolving a `denied` session can expose several
+   writers' messages to one owner. Before applying, the command prints what
+   becomes visible to whom (sessions, message counts, and for `denied`
+   sessions the number of distinct writers) and asks for confirmation;
+   non-interactive runs must also pass `--yes`. The choice is recorded in the
+   audit entry.
+   - `orbit sessions release-ownership (--session ID | --all-keyed)
+     (--with-history | --without-history) [--yes]` sets `owner = keyless`.
+     `--with-history` sets `inherited` to the previous `inherited` entries
+     plus `{E, S}`: every message stored under the former owner becomes
+     visible to keyless callers — including writes the former owner had
+     already reserved at the cutover whose rows arrive afterwards (see
+     "Write reservation"). `--without-history` keeps `inherited` empty: the
+     session id stays usable, old rows stay stored but invisible.
+   - `orbit sessions resolve-denied --session ID --owner key:<hash>|keyless
+     (--with-history | --without-history) [--yes]` resolves a `denied`
+     session. For a backfilled `denied` session `--with-history` inherits
+     `{0, 0}`, i.e. every pre-upgrade row, including those of other writers.
+   - Both commands are audited (who, when, old owner, new owner, history
+     choice, inherited ranges).
+6. **Mutations of existing history.** See "Mutations of existing history".
+7. **Backfill with a stop-the-world cutover.** See "Backfill and cutover".
+
+### Mutations of existing history
+
+Every caller-initiated change to stored history goes through the same
+reservation as an insert, so one rule — *the reservation is the commit point*
+— governs inserts, edits and deletes alike. No caller path modifies or deletes
+a visible row in place.
+
+- **Edits and regenerations** — `add_conversation_turn(...,
+  regenerate_of_message_id=...)`, `replace_assistant_message()`,
+  `replace_user_message()` (today `_replace_message_content()`, which updates
+  rows in place). These become **copy-on-write**: the new content is inserted
+  as a new row with the same `message_key`, reserved and stamped like any
+  insert. The fetch picks the newest visible version (see "Versions").
+  Consequences:
+  - A former owner's edit that had not reserved when an ownership change
+    landed is refused and stores nothing.
+  - One that reserved before the change belongs to the old epoch: visible
+    only under `--with-history`, and it can never override an edit made by
+    the new owner, whose rows have a higher epoch.
+  - Check the `(session_id, message_hash)` unique dedup index: versions of
+    one message must not collide with it (exclude version rows from it or
+    include `message_key`/`owner_seq` in the key).
+- **Session deletes** — `clear_conversation_history()`,
+  `clear_session_history()`, and the cascade in `_cascade_delete_session()`
+  (threads, files, generation memory). A delete is first an **epoch bump that
+  keeps the owner**:
+  `update_one({session_id, owner: <caller's owner value>, epoch: E}, {epoch: E+1, seq: 0, inherited: []})`.
+  That makes every existing row invisible at once and is itself conditioned on
+  the caller still being the owner. Only after it succeeds are rows and
+  cascaded data physically removed (best-effort cleanup of rows that are
+  already invisible). A former owner's paused delete that resumes after a
+  release fails the condition (owner changed) and deletes nothing; a delete
+  and a release racing each other are ordered by whichever conditional update
+  lands first. The session id stays usable by the same owner afterwards, as
+  today.
+- **System maintenance** is not caller-initiated and is not reserved:
+  token-count updates (`_tokenization_worker`, `_backfill_token_counts`)
+  change metadata only; rolling-window trimming (`_cleanup_excess_messages` /
+  `delete_messages_beyond_token_budget`) and retention
+  (`_cleanup_old_conversations`, `_cleanup_inactive_sessions`) delete by age
+  or budget regardless of owner. Update them to treat a logical message's
+  versions as one unit (trim or expire all versions together, never just the
+  newest, which would resurrect an older one).
+- **Other history-referencing writes** — `/api/feedback` and thread creation
+  from a message — must check that the referenced message is visible to the
+  caller under the fetch rules before writing.
+
+### Backfill and cutover
+
+The migration (`orbit migrate session-owners`) maps each existing session
+from its rows. "Unmarked" means `api_key_hash IS NULL AND api_key IS NULL`.
+
+| Rows in the session | Owner |
+|---------------------|-------|
+| One distinct `api_key_hash`, no NULL-hash rows | `key:<hash>` |
+| One distinct `api_key_hash` plus any NULL-hash rows (unmarked or legacy-masked) | `denied` |
+| Several distinct `api_key_hash` values | `denied` |
+| All NULL-hash, one distinct masked `api_key`, no unmarked rows | `legacy:<suffix>` |
+| All NULL-hash, masked `api_key` mixed with unmarked rows, or several masked keys | `denied` |
+| All unmarked | `keyless` |
+
+It stamps every existing row `owner_epoch = 0`, `owner_seq = 0`, writes the
+owner records with `epoch = 0`, and records a completion marker.
+
+Cutover procedure (this upgrade does **not** support a rolling deploy):
+
+1. **Drain every history writer of the old version** — all ORBIT server
+   workers/replicas, before the migration starts. A write landing mid-backfill
+   could create a session the migration has already passed over, or add a row
+   after a session was classified.
+2. Run the migration.
+3. Start only upgraded workers. On startup, when chat history is enabled and
+   the marker is absent, an upgraded server refuses to serve history-backed
+   routes (chat, voice, threads, feedback) with 503; other routes start
+   normally.
+4. **Keep old-version workers out of service permanently after cutover.** The
+   upgrade guide and CHANGELOG state this explicitly.
+
+Defense in depth if an old worker does write after cutover: its rows carry no
+`owner_epoch`, so the visibility predicate never returns them; a session it
+creates has history but no owner record, so it fails closed. Upgraded workers
+also count rows with `owner_epoch` missing and `timestamp` after the marker,
+and log an error naming the session if any are found.
+
+### Acceptance criteria
+
+- **Read denial:** with `allow_default: true`, a keyless `/v1/chat` request
+  naming a keyed session gets 403, and none of the owner's messages reach the
+  model context (assert on the prompt passed to the inference step).
+- **Write denial:** the same request writes no row; the owner can still read
+  and continue the session afterwards.
+- Same two checks over `/ws/voice/{adapter}` (extend
+  `server/tests/test_routes/test_voice_routes_auth.py`): denial is sent, no
+  handler is constructed, no row written.
+- **Write race:** a keyed and a keyless first write (and, separately, two
+  different keys) fired concurrently at the same empty session
+  (`asyncio.gather`; SQLite in unit tests, Mongo in integration). Exactly one
+  claims; the other gets `SessionOwnershipError`; the session never holds
+  mixed ownership.
+- **Read race:** a keyless reader is paused (injected `asyncio.Event`)
+  between authorization and fetch; meanwhile a keyed writer claims the
+  session and writes a turn; the reader resumes and receives none of the
+  keyed turn, and its own later write is refused.
+- **Claim without message:** inject a failure into the message insert after
+  a successful claim. The owner record exists with zero rows; a retry by the
+  same key succeeds; a different key and a keyless caller are both denied.
+- **Fail closed on missing record:** a session with history rows but no owner
+  record is denied to keyed and keyless callers alike, on read and write.
+- **Release with history:** key A writes 3 turns; release `--with-history`;
+  a keyless caller sees all 3 and can append; key A is denied.
+- **Release without history:** same setup, `--without-history`; the keyless
+  caller sees 0 rows and can append; the 3 old rows are still stored.
+- **Release vs. in-flight write:** key A reserves a seq, is paused before its
+  row insert; release runs; A resumes and inserts. With `--with-history` the
+  row (reserved before the release, arriving after it) is visible to the new
+  owner; a second write by A attempted after the release fails to reserve and
+  stores nothing. With `--without-history` neither is visible.
+- **Release vs. paused edit:** key A starts an edit (regenerate) of a stored
+  message and is paused after authorization, before reserving; the session
+  is released `--with-history`; A resumes. The edit is refused, no row is
+  written, and the keyless owner still sees the original content. Variant:
+  A is paused *after* reserving; on resume its version is stored under the
+  old epoch, and a subsequent edit of the same message by the new owner is
+  what the new owner sees.
+- **Release vs. paused delete:** key A starts `clear_conversation_history`
+  and is paused before its epoch bump; the session is released
+  `--with-history`; A resumes. The delete is refused, nothing is removed
+  (rows, threads, files, generation memory), and the new owner still sees
+  the full history.
+- **Delete visibility:** after a successful delete by the owner, the history
+  is empty to that owner immediately, even before physical cleanup finishes,
+  and the owner can keep using the session id.
+- **Mandatory history choice:** `release-ownership` and `resolve-denied`
+  (single session and `--all-keyed`) exit with an error and change nothing
+  when neither `--with-history` nor `--without-history` is given, or when
+  both are; non-interactive runs without `--yes` change nothing.
+- **Maintenance and versions:** rolling-window trimming and retention never
+  leave an older version of a message visible after removing its newest
+  version.
+- **Legacy reads:** a backfilled `legacy:<suffix>` session returns its
+  pre-upgrade rows to the matching key; after release `--with-history`, the
+  same rows are visible to keyless callers.
+- **Resolve denied:** a backfilled `denied` session resolved to `key:A`
+  `--with-history` shows all pre-upgrade rows to A; `--without-history`
+  shows none.
+- **Backfill mapping:** one table-driven test per row of the mapping table,
+  explicitly including *one distinct hash plus unmarked rows → `denied`* and
+  *one distinct hash plus legacy-masked rows → `denied`*. History routes
+  return 503 before the marker exists and serve normally after.
+- **Post-cutover legacy write:** a row inserted without `owner_epoch` after
+  the marker is invisible to every caller and triggers the logged error; a
+  new session created that way fails closed.
+- **Configuration transition, full cycle:**
+  1. keys enabled: key A creates sessions S1 and S3;
+  2. restart with `api_keys.enabled: false`: a keyless request on S1 is
+     denied; a new keyless session S2 works;
+  3. release S1 `--with-history`: keyless access to S1 works and shows A's
+     earlier turns;
+  4. restart with `api_keys.enabled: true`: key A is denied on S1 (now
+     `keyless`) and on S2; S3 (never released) is still readable and
+     writable by key A; keyless callers are refused on all three unless
+     `allow_default` is on, and then only on S1 and S2.
+- Existing `chat_history_service` ownership tests still pass (updated where
+  they asserted the old caller-hash visibility).
+
+### Open question
+
+Should `allow_default` and issued API keys be allowed together at all? An
+alternative is to log a startup warning (or refuse to start) when
+`allow_default: true` and the key store is non-empty. Decide before
+implementing; the ownership changes above are needed either way.
+
+## 2. Realtime adapters should refuse the keyless lane
+
+### Problem
+
+The three realtime speech-to-speech adapters in `config/adapters/audio.yaml`
+(`open-ai-real-time-voice-chat`, `gemini-live-voice-chat`,
+`open-ai-real-time-translation`) ship with
+`requires_api_key_validation: false`. With `allow_default: true`, anyone can
+open a paid OpenAI Realtime / Gemini Live session through them.
+
+Setting the *current* flag to `true` is not a drop-in fix: in
+`_handle_voice_websocket` the check `requires_auth and not api_key` fires in
+both keyless modes, so it would also break keyless voice for deployments
+running `api_keys.enabled: false` — a compatibility change those operators
+did not ask for.
+
+### Proposed fix
+
+Ship this together with §3: set the **new** `requires_api_key: true` flag on
+the three realtime adapters in `config/adapters/audio.yaml` (they are not part
+of `install/default-config/`, so nothing to mirror there). Do not set
+`requires_api_key_validation` on them; that name is reserved as a deprecated
+alias for existing operator configs (§3).
+
+`requires_api_key` closes the `allow_default` lane only. With
+`api_keys.enabled: false` there are no keys to present, so the adapter stays
+usable keylessly — operators who disabled keys keep working voice. (If the
+decision is instead to block keyless voice in both modes, document it in the
+CHANGELOG as a breaking change for `enabled: false` deployments.)
+
+### Acceptance criteria
+
+- `allow_default: true`, keyless `/ws/voice/open-ai-real-time-voice-chat`:
+  denied with `"API key required for this adapter"`, no upstream session.
+- `api_keys.enabled: false`, keyless connection to the same adapter: connects
+  (with and without an initialized `ApiKeyService`).
+- Keyed connections unaffected in both modes (orbitchat proxy and
+  `clients/realtime-voice` both send `api_key`).
+
+## 3. Split the overloaded `requires_api_key_validation` flag
+
+### Problem
+
+`AdapterCapabilities.requires_api_key_validation`
+(`server/adapters/capabilities.py`) is documented as "needs api_key for
+ownership validation" and controls whether the API key is forwarded to the
+retriever as a kwarg (file/QA adapters scope documents by key). The voice
+route now also reads the raw config value to mean "refuse keyless callers."
+Those are different concerns: an operator enabling the gate on a retriever
+adapter would also change retriever kwargs, and vice versa.
+
+### Proposed fix
+
+Introduce `requires_api_key: bool` ("never serve this adapter through the
+`allow_default` lane"; no effect when `api_keys.enabled: false`), parsed in
+`AdapterCapabilities.from_config`. Enforce it in:
+
+- `_handle_voice_websocket` (`server/routes/voice_routes.py`);
+- the HTTP `get_api_key` dependency in `server/routes/routes_configurator.py`,
+  which today guards `/v1/chat`, `/v1/chat/completions`, `/v1/chat/stop`,
+  `/v1/autocomplete`, `/api/threads` (POST/GET/DELETE) and `/api/feedback`
+  (POST/GET).
+
+Other entry points that resolve keys on their own — A2A
+(`server/routes/a2a_routes.py`) and the `/mcp` server — are not covered by
+that dependency; audit them separately before claiming the flag applies
+there.
+
+Deprecated alias: the voice route keeps honoring
+`requires_api_key_validation: true` from existing operator configs for one
+release, with its current semantics (blocks keyless in both modes) and a
+startup deprecation warning naming the adapter; then remove that read. Shipped
+configs never use the alias. Update the adapter SDK spec
+(`server/adapter_sdk/specs.py`) and docs.
+
+### Acceptance criteria
+
+- New flag documented and parsed; unit tests for `from_config`.
+- HTTP (on the routes listed above) and WebSocket tests: an adapter with
+  `requires_api_key: true` rejects a keyless request under
+  `allow_default: true` and accepts one under `api_keys.enabled: false`.
+- An operator config with only `requires_api_key_validation: true` still
+  blocks keyless voice and logs the deprecation warning.
+- Retriever kwarg behavior unchanged for adapters that set
+  `requires_api_key_validation`.
+
+## Rollout
+
+- **Release A — §1 (priority).** The HTTP read-side disclosure stays open in
+  mixed-mode deployments until §1 ships; the realtime flags do not touch it.
+  Release A carries the owner records, row stamping, the gated backfill
+  migration with its stop-the-world cutover, fetch-time enforcement, and the
+  admin commands. The CHANGELOG and upgrade guide must call out: drain all
+  old workers before migrating, no rolling deploy, keep old workers out of
+  service afterwards, and keyed sessions stay unavailable to keyless callers
+  after keys are disabled until released.
+- **If §1 slips past Release A**, record the deferral here with a reason and
+  a target release, and publish interim guidance for operators until it
+  ships:
+  - do not combine `api_keys.allow_default: true` with issued API keys; and
+  - **keep API keys enabled** (`api_keys.enabled: true`) on any deployment
+    whose chat history already contains keyed sessions — disabling keys
+    reopens the same keyless read/write path to those sessions.
+- **Release A (if ready) or A+1 — §3 + §2 together.** New flag, shipped
+  realtime adapters set `requires_api_key: true`, alias kept for operator
+  configs. No behavior change for `api_keys.enabled: false` deployments.
+- **The release after §3 — remove the alias read** from the voice route.

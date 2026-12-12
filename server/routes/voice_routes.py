@@ -19,9 +19,18 @@ Handler selection is automatic based on adapter type:
 
 import logging
 from typing import Optional, Any
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Request, Query, HTTPException
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Request, Query, HTTPException
+from fastapi.responses import JSONResponse
+from starlette.websockets import WebSocketState
 
-from routes.auth_helpers import resolve_authenticated_user_ws, require_authenticated_user_ws, WS_AUTH_CLOSED
+from routes.auth_helpers import (
+    WS_AUTH_CLOSED,
+    require_authenticated_user_ws,
+    resolve_api_key,
+    resolve_authenticated_user,
+    resolve_authenticated_user_ws,
+)
+from utils import is_true_value
 
 logger = logging.getLogger(__name__)
 
@@ -129,19 +138,29 @@ async def _resolve_voice_adapter_from_api_key(
             requested_adapter_name or "<auto>",
         )
 
-    if not api_key:
+    # Keyless access is decided by configuration alone, never by whether the
+    # API key service happens to be initialized (full-mode startup always
+    # creates it, even with api_keys.enabled: false). It is permitted only
+    # when the operator disabled API keys or opted into api_keys.allow_default;
+    # in that case the adapter named in the URL is used as requested.
+    # Otherwise the adapter path is never a credential and the key is required.
+    config = getattr(websocket.app.state, 'config', None) or {}
+    api_keys_config = config.get('api_keys', {}) or {}
+    keys_enabled = is_true_value(api_keys_config.get('enabled', True))
+    allow_default = is_true_value(api_keys_config.get('allow_default', False))
+    if not api_key and (not keys_enabled or allow_default):
         if not requested_adapter_name:
             raise HTTPException(status_code=401, detail="API key required when adapter is not specified")
         return requested_adapter_name, None
 
     api_key_service = getattr(websocket.app.state, 'api_key_service', None)
     if not api_key_service:
+        if not keys_enabled and requested_adapter_name:
+            return requested_adapter_name, None
         logger.warning(
-            "api_key_service unavailable while resolving prompt for adapter '%s'",
+            "api_key_service unavailable while resolving voice adapter '%s'",
             requested_adapter_name or "<auto>",
         )
-        if requested_adapter_name:
-            return requested_adapter_name, None
         raise HTTPException(status_code=503, detail="API key service is not available")
 
     adapter_manager = getattr(websocket.app.state, 'adapter_manager', None)
@@ -151,6 +170,9 @@ async def _resolve_voice_adapter_from_api_key(
     # query param — resolve_authenticated_user_ws checks both, and caches so
     # the later strict-mode check in _handle_voice_websocket doesn't
     # re-validate the same token.
+    #
+    # get_adapter_for_api_key raises 401 for a missing, unknown, disabled or
+    # expired key (keyless access was handled above).
     current_user = await resolve_authenticated_user_ws(websocket)
     resolved_adapter_name, system_prompt_id = await api_key_service.get_adapter_for_api_key(
         api_key,
@@ -174,6 +196,30 @@ async def _resolve_voice_adapter_from_api_key(
         logger.debug("API key has system_prompt_id: %s", system_prompt_id)
     return resolved_adapter_name, str(system_prompt_id) if system_prompt_id else None
 
+
+
+async def _send_voice_error(websocket: WebSocket, status_code: int, message: str) -> None:
+    """Report an error to the client in a form valid for the socket's current state.
+
+    Before accept(), Starlette refuses websocket.send, so the handshake must be
+    denied explicitly: an HTTP denial response when the server supports the
+    websocket.http.response extension (uvicorn does), else a close frame —
+    which the server turns into an HTTP 403. Returning without either leaves
+    the handshake incomplete and the server reports a 500. After accept(), the
+    error goes out as a JSON message as before.
+    """
+    try:
+        if websocket.application_state == WebSocketState.CONNECTING:
+            if "websocket.http.response" in websocket.scope.get("extensions", {}):
+                await websocket.send_denial_response(
+                    JSONResponse({"type": "error", "message": message}, status_code=status_code)
+                )
+            else:
+                await websocket.close(code=1013 if status_code == 503 else 1008, reason=message[:120])
+        else:
+            await websocket.send_json({"type": "error", "message": message})
+    except Exception:  # noqa: BLE001 - best-effort error notification over a possibly-closed websocket
+        pass
 
 
 async def _handle_voice_websocket(
@@ -240,17 +286,21 @@ async def _handle_voice_websocket(
             user_id = current_user.get("id") or current_user.get("user_id") or current_user.get("username")
             user_id = str(user_id).strip() if user_id else user_id
 
-        # Validate API key if required by adapter
+        # The key itself was validated in _resolve_voice_adapter_from_api_key.
+        # requires_api_key_validation additionally closes the keyless
+        # api_keys.allow_default lane for this adapter.
         requires_auth = adapter_config.get('capabilities', {}).get('requires_api_key_validation', False)
-        if requires_auth:
-            if not api_key:
-                raise HTTPException(
-                    status_code=401,
-                    detail="API key required for this adapter"
-                )
-            # TODO: Add actual API key validation logic here
-            # For now, we accept any non-empty API key
-            logger.info(f"API key provided for adapter: {adapter_name}")
+        if requires_auth and not api_key:
+            raise HTTPException(
+                status_code=401,
+                detail="API key required for this adapter"
+            )
+
+        # session_id is client-supplied: authorize it for this key before any
+        # turn is read or persisted, as the HTTP chat endpoints do. Without
+        # this a caller could append rows to another tenant's session and,
+        # because ownership requires every row to match, lock its owner out.
+        await chat_service.authorize_session_access(session_id=session_id, api_key=api_key)
 
         # Check adapter type to determine handler
         adapter_type = adapter_config.get('type', '')
@@ -333,14 +383,7 @@ async def _handle_voice_websocket(
         await handler.run()
 
     except HTTPException as e:
-        # Send error before closing
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": e.detail
-            })
-        except Exception:  # noqa: BLE001 - best-effort error notification over a possibly-closed websocket
-            pass
+        await _send_voice_error(websocket, e.status_code, e.detail)
         logger.error(f"HTTP exception in voice WebSocket: {e.detail}")
 
     except WebSocketDisconnect:
@@ -348,13 +391,7 @@ async def _handle_voice_websocket(
 
     except Exception as e:
         logger.error(f"Error in voice WebSocket endpoint: {e!s}", exc_info=True)
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": f"Server error: {e!s}"
-            })
-        except Exception:  # noqa: BLE001 - websocket handler boundary; must not crash the connection, error already reported to client
-            pass
+        await _send_voice_error(websocket, 500, f"Server error: {e!s}")
 
     finally:
         # Cleanup
@@ -404,7 +441,37 @@ async def websocket_voice(
     )
 
 
-@router.get("/voice/status")
+async def require_voice_status_access(request: Request) -> None:
+    """Require a valid API key for /voice/status whenever API keys are enabled.
+
+    Unlike the chat endpoints, a missing key is rejected even under
+    api_keys.allow_default: that fallback exists to serve chat anonymously,
+    not to publish the adapter inventory.
+    """
+    config = getattr(request.app.state, 'config', None) or {}
+    if not is_true_value((config.get('api_keys', {}) or {}).get('enabled', True)):
+        return
+
+    api_key = resolve_api_key(request, config, allow_bearer_fallback=False)
+    if not api_key:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+    api_key_service = getattr(request.app.state, 'api_key_service', None)
+    if not api_key_service:
+        raise HTTPException(status_code=503, detail="API key service is not available")
+
+    current_user = await resolve_authenticated_user(request)
+    is_valid, _, _ = await api_key_service.validate_api_key(
+        api_key,
+        getattr(request.app.state, 'adapter_manager', None),
+        current_user_id=current_user.get("id") if current_user else None,
+        current_user_email=current_user.get("email") if current_user else None,
+    )
+    if not is_valid:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+@router.get("/voice/status", dependencies=[Depends(require_voice_status_access)])
 async def voice_status(request: Request):
     """
     Get status of voice service and available adapters.
