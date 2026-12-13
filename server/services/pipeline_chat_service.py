@@ -6,34 +6,33 @@ with clean, direct provider implementations. Delegates to specialized handlers
 for better maintainability and single responsibility.
 """
 
-import json
 import asyncio
 import hashlib
+import json
 import logging
 import time
-from typing import Any, Optional
-from bson import ObjectId
-from fastapi import HTTPException
+from typing import Any
 
 from adapters.capabilities import ApiKeyRequiredError
+from bson import ObjectId
+from fastapi import HTTPException
+from inference.pipeline import ProcessingContext
+from inference.pipeline.steps.language_detection import language_evidence
 from inference.pipeline_factory import PipelineFactory
 from utils.text_utils import hash_api_key
 
-from inference.pipeline import ProcessingContext
-from inference.pipeline.steps.language_detection import language_evidence
 from .chat_handlers import (
-    ConversationHistoryHandler,
     AudioHandler,
+    ConversationHistoryHandler,
     RequestContextBuilder,
+    ResponseProcessor,
     StreamingHandler,
     StreamingState,
-    ResponseProcessor
 )
 from .chat_handlers.streaming_events import (
     DoneEvent,
     ErrorEvent,
     ResponseEvent,
-    StreamEvent,
     format_stream_event,
 )
 
@@ -164,8 +163,8 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        api_key: Optional[str],
-        user_id: Optional[str],
+        api_key: str | None,
+        user_id: str | None,
     ) -> None:
         """Persist billable usage when a request exits before normal response handling."""
         await self._audit_embedding_usage(
@@ -200,8 +199,8 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        api_key: Optional[str],
-        user_id: Optional[str],
+        api_key: str | None,
+        user_id: str | None,
     ) -> None:
         """Write the independently billable embedding event for this request once."""
         metadata = context.metadata or {}
@@ -224,7 +223,7 @@ class PipelineChatService:
 
     async def _audit_reranking_usage(
         self, context, message: str, client_ip: str, adapter_name: str,
-        api_key: Optional[str], user_id: Optional[str],
+        api_key: str | None, user_id: str | None,
     ) -> None:
         """Write the independently billable reranking event for this request once."""
         metadata = context.metadata or {}
@@ -242,12 +241,12 @@ class PipelineChatService:
 
     async def _maybe_detect_skill(
         self,
-        skill: Optional[str],
+        skill: str | None,
         message: str,
         context_messages,
         adapter_name: str,
-        usage_sink: Optional[dict[str, Any]] = None,
-    ) -> tuple[Optional[str], bool]:
+        usage_sink: dict[str, Any] | None = None,
+    ) -> tuple[str | None, bool]:
         """Return ``(skill, was_auto_detected)``.
 
         An explicit ``skill`` (from the ``/`` picker) always wins — detection only
@@ -282,19 +281,31 @@ class PipelineChatService:
     # Image persistence
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _can_persist_artifact(context: ProcessingContext) -> bool:
+        """
+        Generated artifacts are stored only for keyed callers, owned by their key.
+
+        A keyless caller has no credential that could later authorize
+        /api/files/{id}/content, and storing under a shared placeholder owner let
+        anyone holding the placeholder read every keyless artifact. Keyless
+        responses still carry the artifact inline; they just get no download URL.
+        """
+        return bool(context.api_key)
+
     async def _persist_generated_image(self, context: ProcessingContext) -> None:
         """Save generated image bytes to filesystem and set context.image_url."""
-        if not context.image or not self.file_processing_service:
+        if not context.image or not self.file_processing_service or not self._can_persist_artifact(context):
             return
-        import uuid
         import base64 as _base64
+        import uuid
         try:
             file_id = str(uuid.uuid4())
             fmt = context.image_format or "png"
             filename = f"generated_{file_id}.{fmt}"
             mime_type = f"image/{fmt}"
             image_bytes = _base64.b64decode(context.image)
-            api_key = context.api_key or "_generated"
+            api_key = context.api_key
             storage_key = f"{self.file_processing_service._storage_key_namespace(api_key)}/{file_id}/{filename}"
 
             await self.file_processing_service.storage.put_file(
@@ -318,17 +329,17 @@ class PipelineChatService:
 
     async def _persist_generated_video(self, context: ProcessingContext) -> None:
         """Save generated video bytes to filesystem and set context.video_url."""
-        if not context.video or not self.file_processing_service:
+        if not context.video or not self.file_processing_service or not self._can_persist_artifact(context):
             return
-        import uuid
         import base64 as _base64
+        import uuid
         try:
             file_id = str(uuid.uuid4())
             fmt = context.video_format or "mp4"
             filename = f"generated_{file_id}.{fmt}"
             mime_type = f"video/{fmt}"
             video_bytes = _base64.b64decode(context.video)
-            api_key = context.api_key or "_generated"
+            api_key = context.api_key
             storage_key = f"{self.file_processing_service._storage_key_namespace(api_key)}/{file_id}/{filename}"
 
             await self.file_processing_service.storage.put_file(
@@ -352,10 +363,11 @@ class PipelineChatService:
 
     async def _persist_generated_document(self, context: ProcessingContext) -> None:
         """Save generated document bytes to filesystem and set context.document_url."""
-        if not context.document or not self.file_processing_service:
+        if not context.document or not self.file_processing_service or not self._can_persist_artifact(context):
             return
-        import uuid
         import base64 as _base64
+        import uuid
+
         from ai_services.services.document_generation_service import MIME_TYPES
         try:
             file_id = str(uuid.uuid4())
@@ -363,7 +375,7 @@ class PipelineChatService:
             filename = f"generated_{file_id}.{fmt}"
             mime_type = MIME_TYPES.get(fmt, "application/octet-stream")
             document_bytes = _base64.b64decode(context.document)
-            api_key = context.api_key or "_generated"
+            api_key = context.api_key
             storage_key = f"{self.file_processing_service._storage_key_namespace(api_key)}/{file_id}/{filename}"
 
             await self.file_processing_service.storage.put_file(
@@ -387,17 +399,17 @@ class PipelineChatService:
 
     async def _persist_generated_audio(self, context: ProcessingContext) -> None:
         """Save generated audio bytes to filesystem and set context.generated_audio_url."""
-        if not context.generated_audio or not self.file_processing_service:
+        if not context.generated_audio or not self.file_processing_service or not self._can_persist_artifact(context):
             return
-        import uuid
         import base64 as _base64
+        import uuid
         try:
             file_id = str(uuid.uuid4())
             fmt = context.generated_audio_format or "mp3"
             filename = f"generated_{file_id}.{fmt}"
             mime_type = f"audio/{fmt}"
             audio_bytes = _base64.b64decode(context.generated_audio)
-            api_key = context.api_key or "_generated"
+            api_key = context.api_key
             storage_key = f"{self.file_processing_service._storage_key_namespace(api_key)}/{file_id}/{filename}"
 
             await self.file_processing_service.storage.put_file(
@@ -427,11 +439,11 @@ class PipelineChatService:
         self,
         message: str,
         adapter_name: str,
-        thread_id: Optional[str] = None,
-        file_ids: Optional[list[str]] = None,
-        system_prompt_id: Optional[ObjectId] = None,
-        requested_model: Optional[str] = None,
-        skill: Optional[str] = None,
+        thread_id: str | None = None,
+        file_ids: list[str] | None = None,
+        system_prompt_id: ObjectId | None = None,
+        requested_model: str | None = None,
+        skill: str | None = None,
         keyed: bool = False,
     ) -> str:
         """
@@ -452,7 +464,7 @@ class PipelineChatService:
         }, sort_keys=True)
         return f"qcache:{hashlib.sha256(key_data.encode()).hexdigest()[:32]}"
 
-    async def _get_cached_response(self, cache_key: str) -> Optional[dict[str, Any]]:
+    async def _get_cached_response(self, cache_key: str) -> dict[str, Any] | None:
         """Return cached query result from the cache service or in-memory fallback."""
         if not self._query_cache_enabled:
             return None
@@ -497,7 +509,7 @@ class PipelineChatService:
 
         self._memory_cache[cache_key] = (result, now + self._query_cache_ttl)
 
-    async def clear_prompt_cache(self, prompt_id: Optional[str] = None) -> dict[str, int]:
+    async def clear_prompt_cache(self, prompt_id: str | None = None) -> dict[str, int]:
         """Clear prompt-dependent runtime caches after persona mutations."""
         prompt_entries = 0
         if hasattr(self.pipeline, "clear_prompt_cache"):
@@ -528,9 +540,9 @@ class PipelineChatService:
 
     async def authorize_session_access(
         self,
-        session_id: Optional[str],
-        api_key: Optional[str],
-        thread_id: Optional[str] = None,
+        session_id: str | None,
+        api_key: str | None,
+        thread_id: str | None = None,
     ) -> None:
         """
         Authorize this key for the sessions the request will read, before any read.
@@ -551,9 +563,9 @@ class PipelineChatService:
 
     async def _authorize_session_access(
         self,
-        session_id: Optional[str],
-        api_key: Optional[str],
-        thread_id: Optional[str] = None,
+        session_id: str | None,
+        api_key: str | None,
+        thread_id: str | None = None,
     ) -> None:
         """
         Authorize this key for the sessions the request will read, before any read.
@@ -577,7 +589,7 @@ class PipelineChatService:
         if not chat_history_service:
             return
 
-        async def _require(target_session_id: Optional[str]) -> None:
+        async def _require(target_session_id: str | None) -> None:
             if not target_session_id:
                 return
             if not await chat_history_service.authorize_session(target_session_id, api_key):
@@ -626,12 +638,12 @@ class PipelineChatService:
     async def _resolve_context_for_thread(
         self,
         thread_id: str,
-        session_id: Optional[str],
+        session_id: str | None,
         adapter_name: str,
-        runtime_param_overrides: Optional[dict[str, Any]] = None,
-        runtime_provider: Optional[str] = None,
-        api_key: Optional[str] = None,
-    ) -> tuple[list[dict[str, str]], Optional[str]]:
+        runtime_param_overrides: dict[str, Any] | None = None,
+        runtime_provider: str | None = None,
+        api_key: str | None = None,
+    ) -> tuple[list[dict[str, str]], str | None]:
         """
         Return (context_messages, effective_session_id) for a thread request.
 
@@ -683,7 +695,7 @@ class PipelineChatService:
             or self.config.get('general', {}).get('inference_provider', 'unknown')
         )
 
-    def _determine_inference_model(self, context: ProcessingContext) -> Optional[str]:
+    def _determine_inference_model(self, context: ProcessingContext) -> str | None:
         """Return the actual model name used for audit/display metadata."""
         if context.runtime_model_name:
             return context.runtime_model_name
@@ -707,10 +719,10 @@ class PipelineChatService:
         self,
         context: ProcessingContext,
         adapter_name: str,
-        assistant_message_id: Optional[str],
-        session_id: Optional[str],
+        assistant_message_id: str | None,
+        session_id: str | None,
         accumulated_text: str,
-    ) -> Optional[dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Return threading metadata for the done chunk, or None if threading is not applicable."""
         if not (assistant_message_id and session_id and adapter_name):
             return None
@@ -745,12 +757,12 @@ class PipelineChatService:
     async def _maybe_generate_full_audio(
         self,
         response_text: str,
-        final_state: Optional[StreamingState],
+        final_state: StreamingState | None,
         adapter_name: str,
-        tts_voice: Optional[str],
-        language: Optional[str],
-        return_audio: Optional[bool],
-    ) -> tuple[Optional[bytes], Optional[str]]:
+        tts_voice: str | None,
+        language: str | None,
+        return_audio: bool | None,
+    ) -> tuple[bytes | None, str | None]:
         """
         Generate a full audio blob when not using incremental sentence streaming.
         Returns (audio_data, audio_format) or (None, None) if audio is unavailable.
@@ -776,8 +788,8 @@ class PipelineChatService:
         self,
         final_state: StreamingState,
         adapter_name: str,
-        tts_voice: Optional[str],
-        language: Optional[str],
+        tts_voice: str | None,
+        language: str | None,
     ):
         """
         Return an AudioChunkEvent for any sentence-streaming audio remainder,
@@ -801,9 +813,9 @@ class PipelineChatService:
         self,
         final_state: StreamingState,
         adapter_name: str,
-        tts_voice: Optional[str],
-        language: Optional[str],
-    ) -> Optional[str]:
+        tts_voice: str | None,
+        language: str | None,
+    ) -> str | None:
         """
         Return a streaming chunk for any sentence-streaming audio remainder, or
         None. Thin SSE-formatting wrapper around `_maybe_yield_remaining_audio_event`.
@@ -821,10 +833,10 @@ class PipelineChatService:
         self,
         context: ProcessingContext,
         adapter_name: str,
-        tts_voice: Optional[str],
-        language: Optional[str],
+        tts_voice: str | None,
+        language: str | None,
         return_audio: bool,
-        cancel_event: Optional[asyncio.Event],
+        cancel_event: asyncio.Event | None,
     ):
         """
         Yield (StreamEvent, StreamingState) pairs from the pipeline stream.
@@ -860,22 +872,22 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        system_prompt_id: Optional[ObjectId] = None,
-        api_key: Optional[str] = None,
-        session_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        file_ids: Optional[list[str]] = None,
-        thread_id: Optional[str] = None,
-        audio_input: Optional[str] = None,
-        audio_format: Optional[str] = None,
-        language: Optional[str] = None,
-        return_audio: Optional[bool] = None,
-        tts_voice: Optional[str] = None,
-        source_language: Optional[str] = None,
-        target_language: Optional[str] = None,
-        requested_model: Optional[str] = None,
-        skill: Optional[str] = None,
-        regenerate_of_message_id: Optional[str] = None,
+        system_prompt_id: ObjectId | None = None,
+        api_key: str | None = None,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        file_ids: list[str] | None = None,
+        thread_id: str | None = None,
+        audio_input: str | None = None,
+        audio_format: str | None = None,
+        language: str | None = None,
+        return_audio: bool | None = None,
+        tts_voice: str | None = None,
+        source_language: str | None = None,
+        target_language: str | None = None,
+        requested_model: str | None = None,
+        skill: str | None = None,
+        regenerate_of_message_id: str | None = None,
     ) -> dict[str, Any]:
         """
         Process a chat message using the pipeline architecture.
@@ -1075,7 +1087,7 @@ class PipelineChatService:
         except ApiKeyRequiredError:
             raise
         except Exception as e:
-            logger.error(f"Error processing chat with pipeline: {e}", exc_info=True)
+            logger.exception("Error processing chat with pipeline")
             return {"error": str(e)}
 
     async def process_chat_stream_events(
@@ -1083,23 +1095,23 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        system_prompt_id: Optional[ObjectId] = None,
-        api_key: Optional[str] = None,
-        session_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        file_ids: Optional[list[str]] = None,
-        thread_id: Optional[str] = None,
-        audio_input: Optional[str] = None,
-        audio_format: Optional[str] = None,
-        language: Optional[str] = None,
-        return_audio: Optional[bool] = None,
-        tts_voice: Optional[str] = None,
-        source_language: Optional[str] = None,
-        target_language: Optional[str] = None,
-        cancel_event: Optional[asyncio.Event] = None,
-        requested_model: Optional[str] = None,
-        skill: Optional[str] = None,
-        regenerate_of_message_id: Optional[str] = None,
+        system_prompt_id: ObjectId | None = None,
+        api_key: str | None = None,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        file_ids: list[str] | None = None,
+        thread_id: str | None = None,
+        audio_input: str | None = None,
+        audio_format: str | None = None,
+        language: str | None = None,
+        return_audio: bool | None = None,
+        tts_voice: str | None = None,
+        source_language: str | None = None,
+        target_language: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+        requested_model: str | None = None,
+        skill: str | None = None,
+        regenerate_of_message_id: str | None = None,
     ):
         """
         Process a chat message with streaming response using the pipeline
@@ -1222,7 +1234,7 @@ class PipelineChatService:
                     yield event
                     final_state = state
             except Exception as stream_error:
-                logger.error(f"Error in pipeline streaming: {stream_error}", exc_info=True)
+                logger.exception("Error in pipeline streaming")
                 await self._audit_usage_only_request(
                     context, message, client_ip, adapter_name, api_key, user_id
                 )
@@ -1305,19 +1317,21 @@ class PipelineChatService:
             ):
                 yield event
 
-            if self._query_cache_enabled and not audio_input and not return_audio:
-                if final_state.accumulated_text:
-                    try:
-                        cache_result = {
-                            "response": final_state.accumulated_text,
-                            "sources": context.sources if context.sources else [],
-                        }
-                        await self._store_cached_response(stream_cache_key, cache_result)
-                    except Exception:
-                        logger.debug("Failed to cache streamed response", exc_info=True)
+            if (
+                self._query_cache_enabled and not audio_input and not return_audio
+                and final_state.accumulated_text
+            ):
+                try:
+                    cache_result = {
+                        "response": final_state.accumulated_text,
+                        "sources": context.sources if context.sources else [],
+                    }
+                    await self._store_cached_response(stream_cache_key, cache_result)
+                except Exception:
+                    logger.debug("Failed to cache streamed response", exc_info=True)
 
         except Exception as e:
-            logger.error(f"Error processing chat stream with pipeline: {e}", exc_info=True)
+            logger.exception("Error processing chat stream with pipeline")
             yield ErrorEvent(error=str(e), extra={"done": True})
 
     async def process_chat_stream(
@@ -1325,23 +1339,23 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        system_prompt_id: Optional[ObjectId] = None,
-        api_key: Optional[str] = None,
-        session_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        file_ids: Optional[list[str]] = None,
-        thread_id: Optional[str] = None,
-        audio_input: Optional[str] = None,
-        audio_format: Optional[str] = None,
-        language: Optional[str] = None,
-        return_audio: Optional[bool] = None,
-        tts_voice: Optional[str] = None,
-        source_language: Optional[str] = None,
-        target_language: Optional[str] = None,
-        cancel_event: Optional[asyncio.Event] = None,
-        requested_model: Optional[str] = None,
-        skill: Optional[str] = None,
-        regenerate_of_message_id: Optional[str] = None,
+        system_prompt_id: ObjectId | None = None,
+        api_key: str | None = None,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        file_ids: list[str] | None = None,
+        thread_id: str | None = None,
+        audio_input: str | None = None,
+        audio_format: str | None = None,
+        language: str | None = None,
+        return_audio: bool | None = None,
+        tts_voice: str | None = None,
+        source_language: str | None = None,
+        target_language: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+        requested_model: str | None = None,
+        skill: str | None = None,
+        regenerate_of_message_id: str | None = None,
     ):
         """
         Process a chat message with streaming response using the pipeline
@@ -1385,13 +1399,13 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        session_id: Optional[str],
-        user_id: Optional[str],
-        api_key: Optional[str],
-        return_audio: Optional[bool],
-        tts_voice: Optional[str],
-        language: Optional[str],
-        regenerate_of_message_id: Optional[str] = None,
+        session_id: str | None,
+        user_id: str | None,
+        api_key: str | None,
+        return_audio: bool | None,
+        tts_voice: str | None,
+        language: str | None,
+        regenerate_of_message_id: str | None = None,
     ):
         """
         Finalize a completed stream: store the response, emit optional warning and
@@ -1493,13 +1507,13 @@ class PipelineChatService:
         message: str,
         client_ip: str,
         adapter_name: str,
-        session_id: Optional[str],
-        user_id: Optional[str],
-        api_key: Optional[str],
-        return_audio: Optional[bool],
-        tts_voice: Optional[str],
-        language: Optional[str],
-        regenerate_of_message_id: Optional[str] = None,
+        session_id: str | None,
+        user_id: str | None,
+        api_key: str | None,
+        return_audio: bool | None,
+        tts_voice: str | None,
+        language: str | None,
+        regenerate_of_message_id: str | None = None,
     ):
         """
         Finalize a completed stream: store the response, emit optional warning and

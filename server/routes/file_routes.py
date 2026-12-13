@@ -7,14 +7,19 @@ Provides endpoints for uploading, querying, and managing files.
 import logging
 import mimetypes
 import re
-from typing import Optional, Any
-from fastapi import APIRouter, UploadFile, File, HTTPException, Header, Depends, Request, BackgroundTasks, Form
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-
 from services.file_processing.file_processing_service import FileProcessingService
 from services.file_processing.magika_detector import FileValidationError
-from routes.auth_helpers import resolve_authenticated_user, resolve_authenticated_user_id, require_authenticated_user_dependency
+
+from routes.auth_helpers import (
+    require_authenticated_user_dependency,
+    resolve_authenticated_user,
+    resolve_authenticated_user_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +43,44 @@ def get_processing_service(request: Request) -> FileProcessingService:
     return processing_service
 
 
-def _sanitize_upload_filename(filename: Optional[str]) -> str:
+async def require_valid_file_api_key(
+    request: Request,
+    x_api_key: str | None = Header(None, alias="X-API-Key"),
+) -> None:
+    """
+    Require a currently valid X-API-Key on every file route.
+
+    Ownership checks (verify_ownership / list_files) only prove possession of
+    the key that uploaded a file; they never consult the API-key record. This
+    dependency enforces the key's current state (active, unexpired, allowlist,
+    adapter enabled) so revoking a key also revokes access to its files
+    (GHSA-36fr-cpmp-q22r).
+    """
+    if not x_api_key:
+        raise HTTPException(status_code=401, detail="API key required")
+
+    api_key_service = getattr(request.app.state, 'api_key_service', None)
+    if not api_key_service:
+        return
+
+    current_user = await resolve_authenticated_user(request)
+    try:
+        # Adapter manager lets validation check live configs (respects hot-reload)
+        is_valid, _, _ = await api_key_service.validate_api_key(
+            x_api_key,
+            getattr(request.app.state, 'adapter_manager', None),
+            current_user_id=current_user.get("id") if current_user else None,
+            current_user_email=current_user.get("email") if current_user else None,
+        )
+    except Exception as e:  # noqa: BLE001 - auth check must fail closed, never crash the route
+        logger.error(f"Error validating API key: {e}")
+        raise HTTPException(status_code=401, detail="API key validation failed")
+    if not is_valid:
+        # validate_api_key() already logs the rejection with a masked key
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+def _sanitize_upload_filename(filename: str | None) -> str:
     """
     Reduce a client-supplied multipart filename to a safe basename.
 
@@ -79,13 +121,13 @@ class FileInfoResponse(BaseModel):
     processing_status: str
     chunk_count: int
     storage_type: str
-    error_message: Optional[str] = None  # Error message if processing failed
+    error_message: str | None = None  # Error message if processing failed
 
 
 class QueryRequest(BaseModel):
     """Request model for file query."""
     query: str
-    max_results: Optional[int] = 10
+    max_results: int | None = 10
 
 
 class QueryResponse(BaseModel):
@@ -105,16 +147,23 @@ def create_file_router() -> APIRouter:
     # File routes have no adapter context, so only the global
     # auth.require_authenticated_user flag applies here. Attaching the check
     # at the router level (rather than per-route) covers every route below,
-    # including any added later, in one place.
-    router = APIRouter(tags=["files"], dependencies=[Depends(require_authenticated_user_dependency)])
+    # including any added later, in one place. The API-key validity check is
+    # attached the same way so no file route can skip it.
+    router = APIRouter(
+        tags=["files"],
+        dependencies=[
+            Depends(require_authenticated_user_dependency),
+            Depends(require_valid_file_api_key),
+        ],
+    )
     
     @router.post("/api/files/upload", response_model=UploadResponse)
     async def upload_file(
         background_tasks: BackgroundTasks,
         request: Request,
         file: UploadFile = File(...),
-        prompt: Optional[str] = Form(None),
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        prompt: str | None = Form(None),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -139,28 +188,11 @@ def create_file_router() -> APIRouter:
             if not x_api_key:
                 raise HTTPException(status_code=401, detail="API key required")
             
-            # Validate API key against API key service if available
+            # Key validity is enforced by the router-level require_valid_file_api_key
             current_user = await resolve_authenticated_user(request)
             current_user_id = current_user.get("id") if current_user else None
             current_user_email = current_user.get("email") if current_user else None
-            api_key_service = getattr(request.app.state, 'api_key_service', None)
-            if api_key_service:
-                try:
-                    # Get adapter manager to check live configs (respects hot-reload)
-                    adapter_manager = getattr(request.app.state, 'adapter_manager', None)
-                    is_valid, _, _ = await api_key_service.validate_api_key(
-                        x_api_key, adapter_manager, current_user_id=current_user_id,
-                        current_user_email=current_user_email
-                    )
-                    if not is_valid:
-                        logger.warning(f"Invalid API key attempted for file upload: {x_api_key[:8]}...")
-                        raise HTTPException(status_code=401, detail="Invalid API key")
-                except HTTPException:
-                    raise
-                except Exception as e:  # noqa: BLE001 - route handler must not crash; convert to 5xx
-                    logger.error(f"Error validating API key: {e}")
-                    raise HTTPException(status_code=401, detail="API key validation failed")
-            
+
             # Read file data
             file_data = await file.read()
 
@@ -295,7 +327,7 @@ def create_file_router() -> APIRouter:
     async def get_file_info(
         file_id: str,
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -360,7 +392,7 @@ def create_file_router() -> APIRouter:
     async def get_file_content(
         file_id: str,
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -389,7 +421,7 @@ def create_file_router() -> APIRouter:
     @router.get("/api/files", response_model=list[FileInfoResponse])
     async def list_files(
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -436,7 +468,7 @@ def create_file_router() -> APIRouter:
     @router.delete("/api/files")
     async def delete_all_files(
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -496,7 +528,7 @@ def create_file_router() -> APIRouter:
     async def delete_file(
         file_id: str,
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -550,7 +582,7 @@ def create_file_router() -> APIRouter:
         file_id: str,
         request: Request,
         background_tasks: BackgroundTasks,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -618,7 +650,7 @@ def create_file_router() -> APIRouter:
     async def reprocess_all_files(
         request: Request,
         background_tasks: BackgroundTasks,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """
@@ -645,7 +677,7 @@ def create_file_router() -> APIRouter:
             queued = []
             for file in files:
                 mime_type = file.get('mime_type') or ''
-                if not (mime_type.startswith('image/') or mime_type.startswith('audio/')):
+                if not mime_type.startswith(('image/', 'audio/')):
                     continue
                 await processing_service.metadata_store.update_processing_status(
                     file['file_id'], 'processing', chunk_count=0
@@ -680,7 +712,7 @@ def create_file_router() -> APIRouter:
         file_id: str,
         query_request: QueryRequest,
         request: Request,
-        x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+        x_api_key: str | None = Header(None, alias="X-API-Key"),
         processing_service: FileProcessingService = Depends(get_processing_service)
     ):
         """

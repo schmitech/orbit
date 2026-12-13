@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -150,3 +151,99 @@ def test_file_query_audits_embedding_usage(monkeypatch):
     assert usage["embedding_prompt_tokens"] == 500
     assert usage["embedding_cost_usd"] == 0.00001
     assert audit_service.log_conversation.call_args.kwargs["adapter_name"] == "file-query"
+
+
+# --- GHSA-36fr-cpmp-q22r: revoked keys must not keep access to their files ---
+
+
+FILE_ROUTES = [
+    ("get", "/api/files", None),
+    ("get", "/api/files/file-123", None),
+    ("get", "/api/files/file-123/content", None),
+    ("delete", "/api/files", None),
+    ("delete", "/api/files/file-123", None),
+    ("post", "/api/files/file-123/reprocess", None),
+    ("post", "/api/files/reprocess", None),
+    ("post", "/api/files/file-123/query", {"query": "canary"}),
+]
+
+
+def _client_with_key_validity(is_valid: bool):
+    service = DummyProcessingService()
+    # Ownership always passes: the stale key is the original uploader's key.
+    service.metadata_store = SimpleNamespace(
+        get_file_info=AsyncMock(return_value={"file_id": "file-123"}),
+        verify_ownership=lambda file_info, api_key: True,
+        list_files=AsyncMock(return_value=[]),
+        update_processing_status=AsyncMock(),
+    )
+    service.get_file = AsyncMock(return_value=b"CANARY")
+    service.delete_file = AsyncMock(return_value=True)
+    api_key_service = SimpleNamespace(
+        validate_api_key=AsyncMock(return_value=(is_valid, "files" if is_valid else None, None))
+    )
+    app = FastAPI()
+    app.include_router(create_file_router())
+    app.state.file_processing_service = service
+    app.state.api_key_service = api_key_service
+    app.state.config = {}
+    return TestClient(app), service, api_key_service
+
+
+@pytest.mark.parametrize("method,path,body", FILE_ROUTES)
+def test_file_routes_reject_invalid_api_key(method, path, body):
+    """Deactivated/expired/allowlist-restricted keys get 401 on every file route."""
+    client, service, api_key_service = _client_with_key_validity(False)
+
+    response = client.request(method, path, headers={"X-API-Key": "revoked"}, json=body)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid API key"
+    api_key_service.validate_api_key.assert_awaited_once()
+    assert api_key_service.validate_api_key.await_args.args[0] == "revoked"
+    service.metadata_store.get_file_info.assert_not_awaited()
+    service.metadata_store.list_files.assert_not_awaited()
+    service.get_file.assert_not_awaited()
+    service.delete_file.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method,path,body", FILE_ROUTES)
+def test_file_routes_require_api_key_header(method, path, body):
+    client, _, api_key_service = _client_with_key_validity(True)
+
+    response = client.request(method, path, json=body)
+
+    assert response.status_code == 401
+    api_key_service.validate_api_key.assert_not_awaited()
+
+
+def test_upload_rejects_invalid_api_key():
+    client, _, _ = _client_with_key_validity(False)
+
+    response = client.post(
+        "/api/files/upload",
+        headers={"X-API-Key": "revoked"},
+        files={"file": ("test.txt", b"hello", "text/plain")},
+    )
+
+    assert response.status_code == 401
+
+
+def test_file_routes_validation_error_fails_closed():
+    client, service, api_key_service = _client_with_key_validity(True)
+    api_key_service.validate_api_key.side_effect = RuntimeError("db down")
+
+    response = client.get("/api/files/file-123/content", headers={"X-API-Key": "k"})
+
+    assert response.status_code == 401
+    service.get_file.assert_not_awaited()
+
+
+def test_file_content_allowed_for_valid_api_key():
+    client, _, api_key_service = _client_with_key_validity(True)
+
+    response = client.get("/api/files/file-123/content", headers={"X-API-Key": "valid"})
+
+    assert response.status_code == 200
+    assert response.content == b"CANARY"
+    api_key_service.validate_api_key.assert_awaited_once()

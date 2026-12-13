@@ -1,6 +1,6 @@
 # Changelog
 
-## [UNRELEASED]
+## [2.3.0] - 2026-12-13
 
 > Session ownership and the keyless-lane fixes (§1–§3 of the [plan](docs/roadmap/complete/session-ownership-keyless-lanes.md)) are complete.
 
@@ -11,6 +11,7 @@
 - New admin commands `orbit sessions release-ownership` and `orbit sessions resolve-denied` change who owns a chat session, with a required history choice, a preview and an audit record.
 - New adapter capability `requires_api_key: true` refuses keyless callers of that adapter under `api_keys.allow_default` (HTTP chat, autocomplete, threads, feedback and `/ws/voice`); no effect when API keys are disabled. `requires_api_key_validation` now only controls passing the key to retrievers. **Deprecated:** realtime voice adapters relying on `requires_api_key_validation: true` to refuse keyless callers still do for this release, with a startup warning; switch them to `requires_api_key: true`. [Capability reference](docs/adapters/capabilities/capability-reference.md)
 - The shipped realtime voice adapters (OpenAI Realtime, Gemini Live, and the grounded realtime adapters) set `requires_api_key: true`: with `api_keys.allow_default`, keyless callers can no longer open paid realtime sessions. Deployments with `api_keys.enabled: false` are unaffected.
+- **Revoked API keys lose access to their uploaded files**: every `/api/files/*` route now checks that the key is still active, unexpired and allowed for the caller, not just upload. Previously a deactivated or expired key could still list, read, query, reprocess and delete the files it had uploaded. Artifacts generated in keyless chat (images, video, documents, audio) are now returned inline only, with no download URL; they used to be stored under a shared placeholder owner. ([GHSA-36fr-cpmp-q22r](https://github.com/schmitech/orbit/security/advisories/GHSA-36fr-cpmp-q22r))
 
 ### Maintenance
 - **Breaking schema change (SQLite, Postgres):** new `chat_session_owners` table and new `chat_history` columns. Databases created before this release must be recreated (chat history is not kept); until then chat history answers 503. The seed `install/orbit.db.default` has the new schema. [SQLite schema](docs/sqlite-schema.md#chat_session_owners)
