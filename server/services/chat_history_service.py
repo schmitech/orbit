@@ -54,6 +54,13 @@ class SessionOwnershipError(Exception):
     """Raised when an API key operates on a session owned by a different key."""
 
 
+class ChatHistoryUnavailableError(Exception):
+    """
+    Chat history may not be served yet: the session-owner migration has not run, or
+    the SQL schema predates v2.3. History-backed routes answer 503.
+    """
+
+
 # Session owner records (one per session, see docs/roadmap/session-ownership-keyless-lanes.md).
 # `owner` is one of: "key:<sha256 hash>", "legacy:<masked key>", "keyless", "denied".
 SESSION_OWNERS_COLLECTION = "chat_session_owners"
@@ -150,6 +157,8 @@ class ChatHistoryService:
         # MongoDB collection name
         self.collection_name = self.chat_history_config.get('collection_name', 'chat_history')
         self.owners_collection_name = SESSION_OWNERS_COLLECTION
+        # Set at startup when history may not be served (see initialize()).
+        self.unavailable_reason: Optional[str] = None
         
         # In-memory cache for active sessions (lightweight, temporary)
         self._active_sessions = {}  # session_id -> last_activity timestamp
@@ -440,6 +449,13 @@ class ChatHistoryService:
             if self.thread_dataset_service:
                 await self.thread_dataset_service.initialize()
 
+            # Serve history only after the session-owner cutover. Until then, no
+            # indexes (a pre-v2.3 SQL table lacks their columns) and no background
+            # tasks (they would rewrite rows the migration has yet to classify).
+            if not await self._check_cutover():
+                self._initialized = True
+                return
+
             # Create indexes for efficient querying
             await self._create_indexes()
             
@@ -463,6 +479,51 @@ class ChatHistoryService:
             logger.error(f"Failed to initialize chat history service: {e!s}")
             raise
     
+    async def _check_cutover(self) -> bool:
+        """
+        Whether history may be served: the session-owner migration has completed (or
+        there was nothing to migrate) on a v2.3 schema. Otherwise record why in
+        unavailable_reason, so every history operation is refused with it.
+
+        After the cutover, unstamped rows written since the marker mean a pre-v2.3
+        worker is still running against this database: they are invisible anyway,
+        but are logged as an error naming the sessions.
+        """
+        from services.session_owner_migration import check_cutover, find_post_cutover_legacy_writes
+
+        reason, cutover_at = await check_cutover(self.database_service, self.collection_name)
+        if reason:
+            self.unavailable_reason = reason
+            logger.error("Chat history is unavailable (history routes answer 503): %s", reason)
+            return False
+        if cutover_at:
+            try:
+                sessions = await find_post_cutover_legacy_writes(
+                    self.database_service, self.collection_name, cutover_at
+                )
+                if sessions:
+                    logger.error(
+                        "Chat history rows without an owner stamp were written after the "
+                        "session-owner cutover (%s), so a pre-v2.3 ORBIT worker is still in "
+                        "service. The rows are invisible to every caller. Sessions: %s",
+                        cutover_at.isoformat(),
+                        ", ".join(sessions),
+                    )
+            except Exception as e:  # noqa: BLE001 - advisory check, must not block startup
+                logger.warning("Could not check for post-cutover legacy writes: %s", e)
+        return True
+
+    def _require_available(self) -> None:
+        if self.unavailable_reason:
+            raise ChatHistoryUnavailableError(self.unavailable_reason)
+
+    def ensure_available(self) -> None:
+        """
+        Raise ChatHistoryUnavailableError (503) while history is gated, for routes that
+        must refuse before side effects of their own (such as deleting files).
+        """
+        self._require_available()
+
     async def _create_indexes(self) -> None:
         """Create MongoDB indexes for efficient querying"""
         try:
@@ -821,7 +882,12 @@ class ChatHistoryService:
         return SessionOwnershipError(f"{caller} is not authorized for session {session_id}")
 
     async def _get_owner_record(self, session_id: str) -> Optional[dict[str, Any]]:
-        """Read a session's owner record. Raises on storage failure, so callers fail closed."""
+        """
+        Read a session's owner record. Raises on storage failure, so callers fail
+        closed, and ChatHistoryUnavailableError before the session-owner cutover:
+        every history operation passes through here.
+        """
+        self._require_available()
         return await self.database_service.find_one_strict(
             self.owners_collection_name, {"session_id": session_id}
         )
@@ -2017,6 +2083,8 @@ class ChatHistoryService:
 
             return deleted_count > 0
 
+        except ChatHistoryUnavailableError:
+            raise
         except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
             logger.error(f"Error clearing session history: {e!s}")
             return False
@@ -2041,6 +2109,8 @@ class ChatHistoryService:
             return True
         except SessionOwnershipError:
             return False
+        except ChatHistoryUnavailableError:
+            raise
         except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend); fail closed
             logger.error("Ownership check failed for session %s: %s", session_id, str(e))
             return False
@@ -2220,6 +2290,8 @@ class ChatHistoryService:
                 "timestamp": datetime.now(UTC).isoformat()
             }
 
+        except ChatHistoryUnavailableError:
+            raise
         except Exception as exc:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
             logger.error(
                 "Error clearing conversation history for session %s: %s",
@@ -2520,8 +2592,8 @@ class ChatHistoryService:
 
             return context_messages, accumulated_tokens
 
-        except SessionOwnershipError:
-            # Never downgrade an authorization failure to "no history".
+        except (SessionOwnershipError, ChatHistoryUnavailableError):
+            # Never downgrade an authorization failure or the cutover gate to "no history".
             raise
         except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
             logger.error(f"Error getting context messages: {e!s}")

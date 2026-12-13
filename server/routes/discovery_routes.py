@@ -23,6 +23,7 @@ from models.schema import (
     SkillsResponse,
 )
 from routes.auth_helpers import check_service_availability, resolve_authenticated_user
+from services.chat_history_service import ChatHistoryUnavailableError
 from utils import is_true_value, resolve_generation_provider_and_model
 
 logger = logging.getLogger(__name__)
@@ -492,6 +493,11 @@ async def delete_conversation_with_files(
     chat_history_service = getattr(request.app.state, 'chat_history_service', None)
     file_processing_service = getattr(request.app.state, 'file_processing_service', None)
 
+    # Refuse (503) before deleting any file while chat history is gated, rather than
+    # deleting files and then failing to clear the conversation they belong to.
+    if chat_history_service:
+        chat_history_service.ensure_available()
+
     file_ids_list = [fid.strip() for fid in file_ids.split(',') if fid.strip()] if file_ids else []
 
     deleted_files_count = 0
@@ -537,7 +543,7 @@ async def delete_conversation_with_files(
                 raise HTTPException(status_code=403, detail="Access denied")
             else:
                 logger.warning("Failed to clear conversation history: %s", result.get('error'))
-        except HTTPException:
+        except (HTTPException, ChatHistoryUnavailableError):
             raise
         except Exception as e:  # noqa: BLE001 - chat-history backend boundary, must not fail the file-deletion result
             logger.error("Error clearing conversation history: %s", e)

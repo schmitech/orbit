@@ -21,6 +21,7 @@ from bson import ObjectId
 import threading
 import hashlib
 
+from utils import is_true_value
 from utils.text_utils import mask_api_key
 from utils.generation_model_resolver import resolve_generation_model
 from services.database_service import DatabaseService, DatabaseOperationError
@@ -284,6 +285,7 @@ class ApiKeyService:
         logger.info("Created unique index on api_key_hash field")
 
         await self._check_pepper_rotation()
+        await self._warn_allow_default_with_keys()
 
         # Set initialized flag
         self._initialized = True
@@ -339,6 +341,30 @@ class ApiKeyService:
                 )
         except Exception:
             logger.debug("Could not check ORBIT_API_KEY_PEPPER fingerprint", exc_info=True)
+
+    async def _warn_allow_default_with_keys(self) -> None:
+        """Warn when the keyless allow_default lane is open next to issued API keys.
+
+        The combination stays allowed: session ownership keeps keyless callers out
+        of keyed sessions. But every keyless request then lands on the default
+        adapter, which is rarely intended once keys have been issued. Best-effort,
+        like the pepper check: never blocks startup.
+        """
+        if not is_true_value(self.config.get('api_keys', {}).get('allow_default', False)):
+            return
+        try:
+            issued = await count_active_or_total_api_keys(self.database, self.collection_name, active_only=False)
+        except Exception:  # noqa: BLE001 - advisory check, must not block startup
+            logger.debug("Could not count API keys for the allow_default check", exc_info=True)
+            return
+        if issued:
+            logger.warning(
+                "api_keys.allow_default is true while %d API key(s) are issued: requests "
+                "without a key are served by the default adapter. Keyless callers cannot "
+                "reach sessions created with a key, but set allow_default: false unless "
+                "keyless access is intended.",
+                issued,
+            )
 
     def _generate_api_key(self, length: int = 32) -> str:
         """

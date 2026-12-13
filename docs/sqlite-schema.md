@@ -960,9 +960,9 @@ CREATE TABLE IF NOT EXISTS system_state (
 ```
 
 **Fields:**
-- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py)
+- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py), `chat_session_owners_migrated` (session_owner_migration.py: chat history may be served; `value_text` holds the cutover time)
 - `value` (INTEGER): Boolean value for `server_paused` (1=true, 0=false). `NULL` for other rows.
-- `value_text` (TEXT): String value for rows that aren't a boolean flag — currently the pepper fingerprint (first 16 hex chars of its SHA-256), used to detect pepper rotation across restarts; never the raw pepper itself. `NULL` for `server_paused`. Separate from `value` because the Postgres backend's `value` column is a strict `INTEGER` and rejects a hex string — see `docs/postgres-schema.md#system_state`.
+- `value_text` (TEXT): String value for rows that aren't a boolean flag: the pepper fingerprint (first 16 hex chars of its SHA-256), used to detect pepper rotation across restarts, never the raw pepper itself; or the session-owner cutover time (ISO 8601). `NULL` for `server_paused`. Separate from `value` because the Postgres backend's `value` column is a strict `INTEGER` and rejects a hex string — see `docs/postgres-schema.md#system_state`.
 
 **Indexes:** none — the single-row PK lookup by `id` doesn't need one.
 
@@ -1174,7 +1174,8 @@ chmod 600 orbit.db  # Owner read/write only
   - Added `chat_history.edit_id` and `edit_keys`: a version counts only once every version of its edit is stored and while its message's first version exists. Retention (and trimming on MongoDB) deletes first versions before later versions
   - Edits and regenerations are copy-on-write: new versions are stored as rows sharing the message's `message_key` and timestamp; messages keep their ids. Rolling-window trimming (`delete_messages_beyond_token_budget()`) now cuts by timestamp alone, so a message's versions are always trimmed together; retention already cuts by timestamp
   - `POST /api/feedback` requires the message to be visible to the caller
-  - No startup migration — per the v2.0 clean-schema policy, a database created before this version must be recreated or migrated out-of-band. Until then, sessions with history but no owner record are refused for every caller
+  - No startup migration — per the v2.0 clean-schema policy, a SQLite database created before this version must be recreated (keys and prompts can be carried over with `utils/scripts/sync_auth_backends.py`; chat history is not kept). On a pre-v2.3 `chat_history` table the server starts, but chat history is unavailable (history routes answer 503) and the log says to recreate the database. Detected with the new `DatabaseService.table_columns()` (`PRAGMA table_info`): SQLite reads an unknown double-quoted column name as a string literal, so a query cannot detect a missing column
+  - Chat history is served only once the session-owner cutover marker exists (`system_state` row `chat_session_owners_migrated`). A new or recreated database has no rows without an owner stamp, so the server writes the marker at first start. MongoDB deployments with pre-v2.3 history run `orbit migrate session-owners` (see `docs/roadmap/session-ownership-keyless-lanes.md`, "Backfill and cutover"); until then history routes answer 503
   - `install/orbit.db.default` updated in place: `chat_history` gained the five columns (it holds no history rows), plus the `chat_session_owners` table and both new indexes
 - **v2.2** (2026-10-20): `uploaded_files` stops writing the raw API key (breaking change; matches Postgres v2.2; GHSA-mqqp-549x-j92q)
   - `FileMetadataStore.record_file_upload()` no longer writes `uploaded_files.api_key`; only `api_key_hash` is persisted for new uploads. `api_key` is now nullable (was `NOT NULL`)

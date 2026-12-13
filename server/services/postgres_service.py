@@ -1837,6 +1837,21 @@ class PostgresService(DatabaseService):
 
         return doc
 
+    async def table_columns(self, collection_name: str) -> Optional[set[str]]:
+        """The table's columns (empty if it does not exist); see DatabaseService."""
+        if not self._initialized:
+            await self.initialize()
+        async with self._operation_scope():
+            loop = asyncio.get_running_loop()
+            rows = await loop.run_in_executor(
+                self.executor,
+                self._execute_sql_fetchall,
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = %s",
+                (collection_name,),
+            )
+        return {row["column_name"] for row in rows}
+
     def close(self) -> None:
         """Close the Postgres connection and shut down the executor"""
         if self.connection:

@@ -263,6 +263,21 @@ def _build_skills(request: Request) -> list:
     ]
 
 
+def _history_session_id(request: Request, task_id: str, client_supplied: bool) -> Optional[str]:
+    """
+    The session id an A2A task uses for chat history: its task id. While chat history
+    is unavailable (before the session-owner migration), a task id the server
+    generated is not used for history, so the task runs statelessly instead of
+    answering 503. A client-supplied id is kept and refused (503) by the gate.
+    """
+    if client_supplied:
+        return task_id
+    history = getattr(request.app.state, 'chat_history_service', None)
+    if history is not None and getattr(history, 'unavailable_reason', None):
+        return None
+    return task_id
+
+
 def _extract_text(message: dict) -> str:
     parts = message.get("parts") or []
     return " ".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
@@ -317,6 +332,7 @@ async def _tasks_send(
     request: Request, rpc_id, params: dict, adapter_name: str, api_key: Optional[str] = None
 ) -> JSONResponse:
     task_id = params.get("id") or str(uuid.uuid4())
+    history_session_id = _history_session_id(request, task_id, client_supplied=bool(params.get("id")))
     message = params.get("message") or {}
     user_text = _extract_text(message)
 
@@ -335,7 +351,7 @@ async def _tasks_send(
     # Deliberately outside the try below: that handler converts exceptions into a
     # JSON-RPC error at HTTP 200, which would downgrade the 403 into a success-status
     # response body.
-    await chat_service.authorize_session_access(session_id=task_id, api_key=api_key)
+    await chat_service.authorize_session_access(session_id=history_session_id, api_key=api_key)
 
     task = _make_task(task_id, message, "working", api_key)
     _tasks[task_id] = task
@@ -347,7 +363,7 @@ async def _tasks_send(
             message=user_text,
             client_ip=client_ip,
             adapter_name=effective_adapter,
-            session_id=task_id,
+            session_id=history_session_id,
             api_key=api_key,
         )
 
@@ -384,6 +400,7 @@ async def _tasks_send_subscribe(
     request: Request, rpc_id, params: dict, adapter_name: str, api_key: Optional[str] = None
 ) -> StreamingResponse:
     task_id = params.get("id") or str(uuid.uuid4())
+    history_session_id = _history_session_id(request, task_id, client_supplied=bool(params.get("id")))
     message = params.get("message") or {}
     user_text = _extract_text(message)
 
@@ -395,7 +412,7 @@ async def _tasks_send_subscribe(
     # Authorize before the generator starts — once streaming begins it is too late
     # to return a 403.
     await request.app.state.chat_service.authorize_session_access(
-        session_id=task_id, api_key=api_key
+        session_id=history_session_id, api_key=api_key
     )
 
     task = _make_task(task_id, message, "submitted", api_key)
@@ -422,7 +439,7 @@ async def _tasks_send_subscribe(
                 message=user_text,
                 client_ip=client_ip,
                 adapter_name=effective_adapter,
-                session_id=task_id,
+                session_id=history_session_id,
                 api_key=api_key,
             ):
                 # Match the legacy condition exactly: `if data.get("done"): if

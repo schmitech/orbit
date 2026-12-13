@@ -8,7 +8,7 @@ storage, and limit checking.
 import logging
 from typing import Any, Optional
 
-from services.chat_history_service import SessionOwnershipError
+from services.chat_history_service import ChatHistoryUnavailableError, SessionOwnershipError
 from utils import is_true_value
 
 logger = logging.getLogger(__name__)
@@ -133,8 +133,8 @@ class ConversationHistoryHandler:
 
             return context_messages
 
-        except SessionOwnershipError:
-            # Never downgrade an authorization failure to "no history".
+        except (SessionOwnershipError, ChatHistoryUnavailableError):
+            # Never downgrade an authorization failure or the cutover gate to "no history".
             raise
         except Exception as e:  # noqa: BLE001 - chat-history DB backend boundary
             logger.error(f"Error retrieving conversation context: {e!s}")

@@ -2,14 +2,16 @@
 
 ## [UNRELEASED]
 
-> Work in progress (session ownership, stages 1–3 of 5). Release only with the stage 4 migration. [Plan](docs/roadmap/session-ownership-keyless-lanes.md)
+> Work in progress (session ownership, stages 1–4 of 5). [Plan](docs/roadmap/session-ownership-keyless-lanes.md)
 
 ### Security
 - **Keyless callers can no longer read or write keyed chat sessions**: each session now has an owner record, and every read, write, edit and delete is checked against it, on chat, voice, A2A, threads and feedback. A change in ownership also cancels deletes and edits that were in progress. **Breaking:** keyless requests get 403 on sessions created with a key.
 - Edits are stored as new versions (message ids unchanged). A delete also removes the conversation's threads and generation memory, and feedback requires the message to be visible to the caller.
+- A warning is logged at startup when `api_keys.allow_default` is on while API keys are issued.
 
 ### Maintenance
-- **Breaking schema change (SQLite, Postgres):** new `chat_session_owners` table and new `chat_history` columns. No startup migration; the seed `install/orbit.db.default` has the new schema. [SQLite schema](docs/sqlite-schema.md#chat_session_owners)
+- **Breaking schema change (SQLite, Postgres):** new `chat_session_owners` table and new `chat_history` columns. Databases created before this release must be recreated (chat history is not kept); until then chat history answers 503. The seed `install/orbit.db.default` has the new schema. [SQLite schema](docs/sqlite-schema.md#chat_session_owners)
+- **Upgrade step (MongoDB with existing history):** stop every ORBIT server and worker, run `orbit migrate session-owners`, then start only upgraded servers. Until the migration has run, chat history answers 503. [Cutover procedure](docs/roadmap/session-ownership-keyless-lanes.md#backfill-and-cutover)
 
 
 ## [2.23.2] - 2026-12-12

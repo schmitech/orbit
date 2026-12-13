@@ -590,7 +590,7 @@ CREATE TABLE IF NOT EXISTS system_state (
 ```
 
 **Fields:**
-- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py)
+- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py), `chat_session_owners_migrated` (session_owner_migration.py: chat history may be served; `value_text` holds the cutover time)
 - `value` (INTEGER): Boolean value for `server_paused` (1=true, 0=false). `NULL` for other rows.
 - `value_text` (TEXT): String value for rows that aren't a boolean flag — currently the `ORBIT_API_KEY_PEPPER` fingerprint (first 16 hex chars of its SHA-256), used to detect pepper rotation across restarts; never the raw pepper itself. `NULL` for `server_paused`. Kept as a separate column rather than overloading `value` because Postgres's `INTEGER` column type rejects a hex string outright (unlike SQLite/MongoDB, which are schemaless/dynamically typed).
 
@@ -680,6 +680,7 @@ Password storage (PBKDF2, 600,000 iterations, SHA-256) and API key handling (has
   - Reads are authorized and filtered by the owner record for keyed and keyless callers alike; see the SQLite v2.3 entry
   - Deletes start a new epoch on the owner record before removing rows (the cascade is limited to threads and generation memory the epoch bump covered), and edits are copy-on-write versions committed under one reservation; `delete_messages_beyond_token_budget()` now cuts by timestamp alone so a message's versions are trimmed together. See the SQLite v2.3 entry
   - No startup migration — per the v2.0 clean-schema policy, a database created before this version must be recreated or migrated out-of-band
+  - No in-place upgrade: a database created before this version must be recreated. On a pre-v2.3 `chat_history` table (detected via `information_schema.columns`) chat history is unavailable (503) and the log says to recreate the database. A new database gets the session-owner cutover marker (`system_state` row `chat_session_owners_migrated`) at first start; see the SQLite v2.3 entry
 - **v2.2** (2026-10-20): `uploaded_files` stops writing the raw API key (breaking change; matches SQLite v2.2; GHSA-mqqp-549x-j92q)
   - `FileMetadataStore.record_file_upload()` no longer writes `uploaded_files.api_key`; only `api_key_hash` is persisted for new uploads. `api_key` is now nullable (was `NOT NULL`)
   - All ownership checks (`FileProcessingService.get_file()`/`delete_file()`/`reprocess_file()`, and the `/api/files/*` routes) now compare via the new `FileMetadataStore.verify_ownership()` helper (HMAC hash + constant-time compare) instead of equality against the raw stored key

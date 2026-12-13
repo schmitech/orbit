@@ -1847,6 +1847,16 @@ class SQLiteService(DatabaseService):
 
         return doc
 
+    async def table_columns(self, collection_name: str) -> Optional[set[str]]:
+        """The table's columns (empty if it does not exist); see DatabaseService."""
+        if not self._initialized:
+            await self.initialize()
+        loop = asyncio.get_running_loop()
+        rows = await loop.run_in_executor(
+            self.executor, self._execute_sql_fetchall, f'PRAGMA table_info("{collection_name}")', ()
+        )
+        return {row["name"] for row in rows}
+
     def close(self) -> None:
         """Close the SQLite connection and shut down the executor"""
         if self.connection:

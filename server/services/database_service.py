@@ -477,6 +477,16 @@ class DatabaseService(ABC):
         """
         pass
 
+    async def table_columns(self, collection_name: str) -> Optional[set[str]]:
+        """
+        The columns of a SQL table, or None for a schemaless backend (MongoDB).
+
+        Used to detect a table created by an older ORBIT version: SQL queries cannot
+        detect a missing column reliably (SQLite reads an unknown double-quoted
+        identifier as a string literal instead of failing).
+        """
+        return None
+
     @abstractmethod
     def close(self) -> None:
         """Close the database connection and clean up resources."""

@@ -13,13 +13,13 @@ import uuid
 import logging
 from typing import Optional, Any
 from fastapi import APIRouter, FastAPI, Request, Depends, HTTPException, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from bson import ObjectId
 from pydantic import BaseModel, ConfigDict, Field
 
 from utils import is_true_value
 from utils.text_utils import hash_api_key
-from services.chat_history_service import SessionOwnershipError
+from services.chat_history_service import ChatHistoryUnavailableError, SessionOwnershipError
 from utils.ip_utils import extract_ip, parse_trusted_networks
 from services.stream_registry import stream_registry
 from ai_services.services.inference_service import OpenAIResponseFormatter
@@ -87,6 +87,8 @@ class RouteConfigurator:
         """
         # Configure dependencies
         self._create_dependencies()
+
+        self._configure_error_handlers(app)
 
         # Configure basic endpoints
         self._configure_basic_endpoints(app)
@@ -261,6 +263,9 @@ class RouteConfigurator:
                         # Check if auto-generate is enabled
                         if chat_history_config.get('session', {}).get('auto_generate', True):
                             session_id = str(uuid.uuid4())
+                            # Marked so the chat routes can keep the request stateless
+                            # while chat history is unavailable (see _history_session_id).
+                            request.state.session_id_generated = True
                             logger.debug("Auto-generated session ID: %s", session_id)
                         else:
                             raise HTTPException(
@@ -523,6 +528,8 @@ class RouteConfigurator:
 
             last_user_message, payload_kwargs = _prepare_chat_parameters(chat_request)
 
+            session_id = self._history_session_id(request, session_id)
+
             # Authorize the sessions this request will read BEFORE any context
             # retrieval. Raises 403 on a foreign or markerless session. Must happen
             # here rather than inside process_chat_stream: that is an async generator,
@@ -627,6 +634,8 @@ class RouteConfigurator:
             api_key = self._resolve_api_key(request)
 
             last_user_message, payload_kwargs = _prepare_chat_parameters(chat_request)
+
+            session_id = self._history_session_id(request, session_id)
 
             # See the note on the /v1/chat endpoint: authorize before context reads.
             await chat_service.authorize_session_access(
@@ -896,6 +905,37 @@ class RouteConfigurator:
         """
         return await chat_history_service.authorize_session(session_id, api_key)
 
+    @staticmethod
+    def _history_session_id(request: Request, session_id: Optional[str]) -> Optional[str]:
+        """
+        The session id a chat request uses for history.
+
+        While chat history is unavailable (before the session-owner migration), a
+        session id the server generated because the client sent none is dropped, so
+        the request is served statelessly instead of answering 503: the client never
+        asked for history. A client-supplied session id is kept, and is refused (503)
+        by the authorization gate.
+        """
+        if not session_id or not getattr(request.state, 'session_id_generated', False):
+            return session_id
+        history = getattr(request.app.state, 'chat_history_service', None)
+        if history is not None and getattr(history, 'unavailable_reason', None):
+            return None
+        return session_id
+
+    def _configure_error_handlers(self, app: FastAPI) -> None:
+        """Map service errors that any route may surface to HTTP responses."""
+
+        # Until the session-owner migration has run (or on a pre-v2.3 SQL schema),
+        # every history operation raises ChatHistoryUnavailableError: answer 503.
+        async def _chat_history_unavailable(request: Request, exc: ChatHistoryUnavailableError) -> JSONResponse:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Chat history is unavailable until the session-owner migration has run"},
+            )
+
+        app.add_exception_handler(ChatHistoryUnavailableError, _chat_history_unavailable)
+
     def _configure_thread_endpoints(self, app: FastAPI) -> None:
         """Configure thread management endpoints."""
         
@@ -1026,6 +1066,8 @@ class RouteConfigurator:
                     return
                 try:
                     visible = await chat_history_service.thread_parent_visible(thread_info, api_key)
+                except ChatHistoryUnavailableError:
+                    raise
                 except Exception as e:  # noqa: BLE001 - route handler must not crash; deny access on unexpected check failure
                     logger.error("Parent visibility check failed for thread %s: %s", thread_id, e)
                     raise HTTPException(status_code=403, detail="Access denied")
@@ -1057,6 +1099,8 @@ class RouteConfigurator:
 
             try:
                 authorized = await self._check_session_authorized(chat_history_service, parent_session_id, api_key)
+            except ChatHistoryUnavailableError:
+                raise
             except Exception as e:  # noqa: BLE001 - route handler must not crash; deny access on unexpected ownership-check failure
                 logger.error(
                     "Ownership check failed for legacy thread %s via parent session %s: %s",

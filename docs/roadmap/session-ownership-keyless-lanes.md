@@ -21,17 +21,18 @@ bypass. This item tracks them.
 ## Status (2026-12-13)
 
 §1 is being implemented in five stages, each reviewed before the next. Stages
-1–3 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stages 4–5 are
-pending. §2 and §3 have not started. **Do not release stages 1–3 on their
-own:** existing sessions have no owner record until the stage 4 migration, so
-they are refused for every caller (fail closed).
+1–4 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stage 5 is
+pending. §2 and §3 have not started. Since stage 4, an upgraded server refuses
+chat history (503) until pre-v2.3 history has owner records, so a release no
+longer depends on operators remembering the migration; stage 5 is still needed
+to resolve `denied` sessions and to release ownership.
 
 | Stage | Scope | Status |
 |-------|-------|--------|
 | 1 | Owner records, atomic first-owner claim, write reservation and row stamping | **Done** |
 | 2 | Ownership enforced at fetch time: access rules for keyed and keyless callers, visibility predicate, versions | **Done** |
 | 3 | Mutations: copy-on-write edits, epoch-bump deletes, version-aware trimming/retention, message-visibility checks on feedback and thread creation | **Done** |
-| 4 | Backfill migration (`orbit migrate session-owners`), completion marker and 503 gate, post-cutover legacy-write detection, `allow_default` + issued keys startup warning | Pending |
+| 4 | Backfill migration (`orbit migrate session-owners`), completion marker and 503 gate, post-cutover legacy-write detection, `allow_default` + issued keys startup warning | **Done** |
 | 5 | Admin commands `release-ownership` / `resolve-denied`, audited | Pending |
 
 ### Done in stage 1
@@ -177,6 +178,71 @@ they are refused for every caller (fail closed).
   them), and `_load_current()` loads them with the blockers' first versions in
   the same final read: if a blocker is gone, the newer version wins.
 
+### Done in stage 4
+
+- **Cutover gate.** `ChatHistoryService.initialize()` calls
+  `check_cutover()` (`services/session_owner_migration.py`). History is served
+  only when the completion marker exists (`system_state` row
+  `chat_session_owners_migrated`, `value_text` = cutover time). With no marker
+  and no row lacking an owner stamp (a new or recreated database) the marker
+  is written at startup. Otherwise `unavailable_reason` is set, no indexes or
+  background tasks start, and every history operation raises
+  `ChatHistoryUnavailableError` from `_get_owner_record()`, the one read every
+  operation goes through. `PipelineChatService.authorize_session_access()`
+  turns it into 503 for chat, voice and A2A; an app-level exception handler
+  (`RouteConfigurator._configure_error_handlers()`) does so for the other
+  HTTP routes (threads, feedback, admin history, deletes).
+- **Old SQL schema.** A SQL table without the v2.3 columns sets the same gate
+  with a message to recreate the database. Detected by the new
+  `DatabaseService.table_columns()` (`PRAGMA table_info` /
+  `information_schema.columns`; `None` on MongoDB), because SQLite reads an
+  unknown double-quoted column name as a string literal, so a query never
+  fails on it.
+- **Migration.** `orbit migrate session-owners [--dry-run] [--yes]` runs
+  `server/migrate_main.py` against the database (no server needed). Pass 1
+  tallies unstamped rows per session (read-only, offset-paged: stop-the-world,
+  so stable); pass 2 creates each record (epoch 0, seq 0, `source:
+  "backfill"`) from the mapping table, then stamps the session's rows (0, 0);
+  the marker is written last. A run that stopped midway resumes: a session
+  with a backfill record gets its remaining rows stamped. A session with
+  unstamped rows but a record from a claim (rows an old worker wrote into a
+  v2.3 session) is skipped and reported; those rows stay invisible. After the
+  marker, the command changes nothing and reports unstamped rows. It refuses
+  to run non-interactively without `--yes`; `--dry-run` reports the mapping
+  counts only.
+- **Post-cutover legacy writes.** At startup, unstamped rows with a timestamp
+  after the marker are logged as an error naming up to 20 sessions (a pre-v2.3
+  worker is still in service).
+- **`allow_default` warning.** `ApiKeyService.initialize()` logs a warning
+  when `api_keys.allow_default` is true and any API key is issued.
+- **Review fixes (stage 4).**
+  - *Verified backfill.* MongoDB reports a failed read or write as `[]`,
+    `None` or `False`, so every step is checked with failure-propagating reads:
+    the tallied rows must equal the unstamped count, each owner record is read
+    back, each session must have no unstamped rows left, and finally the only
+    unstamped rows may be those of skipped sessions (and rows without a session
+    id). Any shortfall raises `MigrationIncompleteError` without writing the
+    marker; the next run resumes.
+  - *Marker must persist.* `write_marker()` reads the marker back. At startup a
+    marker that did not persist, or a database error during the check, keeps
+    history gated ("restart to retry"); the migration fails instead of
+    reporting success.
+  - *No side effects before the 503.* `DELETE /admin/conversations/{id}`
+    checks `ChatHistoryService.ensure_available()` before deleting any file.
+  - *Dry run is read-only.* Opening a SQL database creates tables (and a
+    missing SQLite file), so `--dry-run` is refused on SQLite/Postgres before
+    the database is opened (they are not migrated in place anyway).
+  - *Stateless chat while gated.* A session id the server generated because
+    the client sent none (`chat_history.session.auto_generate`) is dropped
+    while history is gated, so `/v1/chat` and `/v1/chat/completions` serve the
+    request without history instead of answering 503; A2A does the same for a
+    generated task id. A client-supplied id still gets 503.
+- Tests: `tests/test_services/test_session_owner_migration.py` (one test per
+  mapping row, the gate on service calls, the chat gate and an HTTP route,
+  the old-schema refusal, backfill end to end, dry run, resume, skipped
+  sessions, second run, post-cutover legacy writes, the runner's `--yes`
+  rule, the CLI command, the warning).
+
 ### Decisions taken during implementation
 
 - **Open question (below): `allow_default` + issued keys → startup warning.**
@@ -185,11 +251,15 @@ they are refused for every caller (fail closed).
 - **No startup column migration; v2.3 is a breaking schema release.** Per the
   v2.0 clean-schema policy (`docs/sqlite-schema.md`, `docs/postgres-schema.md`),
   the new columns and table exist only in `CREATE TABLE`. A server started on a
-  pre-v2.3 SQL database currently fails at chat-history startup (missing
-  `owner_epoch`). **Open for stage 4:** either detect the old schema at startup
-  and refuse with a message pointing to `orbit migrate session-owners` (which
-  then adds the columns), or require recreating the database and drop the
-  in-place backfill for SQL backends (Mongo still needs it).
+  pre-v2.3 SQL database must be **recreated** (decided 2026-12-13): the server
+  detects the old table at startup and refuses chat history (503) with a
+  message saying so. Chat history on SQLite/Postgres is not carried over; API
+  keys and prompts can be, with `utils/scripts/sync_auth_backends.py`. The
+  in-place backfill is therefore for MongoDB; it is backend-agnostic, but on a
+  current-schema SQL database it finds nothing to do.
+- **Marker written automatically when there is nothing to migrate.** A new or
+  recreated database, or one whose rows all carry owner stamps, gets the
+  completion marker at first start, so new installs never see the 503.
 - **Reservation is conditioned on owner *and* epoch**, as specified. A write
   paused across its own owner's delete is refused rather than landing in the
   new epoch.
@@ -480,17 +550,23 @@ from its rows. "Unmarked" means `api_key_hash IS NULL AND api_key IS NULL`.
 It stamps every existing row `owner_epoch = 0`, `owner_seq = 0`, writes the
 owner records with `epoch = 0`, and records a completion marker.
 
+SQLite and Postgres databases created before v2.3 are not migrated in place:
+they must be recreated (see "Decisions taken during implementation"). The
+procedure below is for MongoDB.
+
 Cutover procedure (this upgrade does **not** support a rolling deploy):
 
 1. **Drain every history writer of the old version** — all ORBIT server
    workers/replicas, before the migration starts. A write landing mid-backfill
    could create a session the migration has already passed over, or add a row
    after a session was classified.
-2. Run the migration.
+2. Run the migration: `orbit migrate session-owners` (`--dry-run` first to
+   see the mapping counts).
 3. Start only upgraded workers. On startup, when chat history is enabled and
    the marker is absent, an upgraded server refuses to serve history-backed
    routes (chat, voice, threads, feedback) with 503; other routes start
-   normally.
+   normally. (Without pre-v2.3 rows, as on a new database, the marker is
+   written at startup.)
 4. **Keep old-version workers out of service permanently after cutover.** The
    upgrade guide and CHANGELOG state this explicitly.
 

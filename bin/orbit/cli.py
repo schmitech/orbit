@@ -62,6 +62,7 @@ from bin.orbit.commands.config import (
     ConfigShowCommand, ConfigEffectiveCommand, ConfigSetCommand, ConfigResetCommand
 )
 from bin.orbit.commands.admin import AdminReloadAdaptersCommand, AdminReloadTemplatesCommand
+from bin.orbit.commands.migrate import MigrateSessionOwnersCommand
 from bin.orbit.commands.quota import (
     QuotaGetCommand, QuotaSetCommand, QuotaResetCommand, QuotaReportCommand
 )
@@ -270,7 +271,20 @@ Report issues at: https://github.com/schmitech/orbit/issues
         # MCP OAuth login/status commands
         self._add_mcp_commands(subparsers)
 
+        # Offline database migrations
+        self._add_migrate_commands(subparsers)
+
         return parser
+
+    def _add_migrate_commands(self, subparsers):
+        """Add offline migration commands (run against the database, servers stopped)."""
+        migrate_parser = subparsers.add_parser('migrate', help='Run an offline database migration')
+        migrate_subparsers = migrate_parser.add_subparsers(
+            dest='migrate_command', help='Migrations', required=True)
+        owners_cmd = MigrateSessionOwnersCommand(self.formatter)
+        owners_parser = migrate_subparsers.add_parser(owners_cmd.name, help=owners_cmd.description)
+        owners_cmd.add_arguments(owners_parser)
+        owners_parser.set_defaults(func=lambda args, cmd=owners_cmd: cmd.execute(args))
     
     def _add_server_commands(self, subparsers):
         """Add server control commands."""

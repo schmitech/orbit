@@ -527,6 +527,29 @@ class PipelineChatService:
         """
         Authorize this key for the sessions the request will read, before any read.
 
+        Raises HTTPException(403/404), or HTTPException(503) while chat history is
+        unavailable (before the session-owner migration): the chat, voice and A2A
+        routes all gate on this call. See _authorize_session_access().
+        """
+        from services.chat_history_service import ChatHistoryUnavailableError
+
+        try:
+            await self._authorize_session_access(session_id, api_key, thread_id)
+        except ChatHistoryUnavailableError:
+            raise HTTPException(
+                status_code=503,
+                detail="Chat history is unavailable until the session-owner migration has run",
+            ) from None
+
+    async def _authorize_session_access(
+        self,
+        session_id: Optional[str],
+        api_key: Optional[str],
+        thread_id: Optional[str] = None,
+    ) -> None:
+        """
+        Authorize this key for the sessions the request will read, before any read.
+
         Raises HTTPException(403) on failure rather than returning empty context:
         session_id is client-supplied, so silently yielding no history would hide the
         authorization failure and still let a caller operate against another tenant's

@@ -134,6 +134,18 @@ Example status output:
 }
 ```
 
+### Database Migrations
+
+Some upgrades need a one-off migration, run against the database with every ORBIT server and worker stopped (these commands do not use a running server):
+
+```bash
+# v2.3, MongoDB with existing chat history: give pre-v2.3 sessions owner records
+./bin/orbit.sh migrate session-owners --dry-run   # report what would change (MongoDB only)
+./bin/orbit.sh migrate session-owners             # asks for confirmation; --yes skips it
+```
+
+Until it has run, an upgraded server answers 503 on chat-history routes (chat requests that send no session id are served without history). If the command reports *Migration incomplete*, nothing was marked as done: fix the database problem and run it again; it resumes. SQLite and Postgres databases created before v2.3 cannot be migrated in place and must be recreated. See [the cutover procedure](roadmap/session-ownership-keyless-lanes.md#backfill-and-cutover).
+
 ---
 
 ## Admin Panel
