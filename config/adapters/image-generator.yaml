@@ -16,9 +16,9 @@ adapters:
     # defaults. Each entry may carry provider-specific overrides (size/quality/aspect_ratio/
     # output_format/style/n), which take precedence over config/image.yaml for that request only.
     allowed_image_models:
-      - name: "gpt-image-2"
+      - name: "gpt-image-2.5-sunburst"
         provider: "openai"
-        model: "gpt-image-2"
+        model: "gpt-image-2.5-sunburst"
         size: "1024x1024"
         quality: "auto"
       - name: "gemini-flash-image"

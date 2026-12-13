@@ -17,7 +17,7 @@ adapters:
     inference_provider: "ollama_cloud"
     model: "gpt-oss:120b"
     embedding_provider: "openai"
-    vision_provider: "gemini"  # Vision provider for image files: openai, gemini, anthropic (see vision.yaml)
+    vision_provider: "openai"  # Vision provider for image files: openai, gemini, anthropic (see vision.yaml)
     audio_provider: "openai"   # Audio provider for audio file transcription: openai, google, ollama (see sound.yaml)
 
     # Capabilities: File retriever with clean formatting

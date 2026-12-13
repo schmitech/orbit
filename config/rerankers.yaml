@@ -1,7 +1,7 @@
 # Global reranker configuration
 reranker:
-  provider: "anthropic"  # Default reranker provider (options: ollama, cohere, jina, openai, anthropic, voyage, openrouter)
-  enabled: false       # Whether reranking is enabled globally
+  provider: "openrouter"  # Default reranker provider (options: ollama, cohere, jina, openai, anthropic, voyage, openrouter)
+  enabled: true       # Whether reranking is enabled globally
 
 # Provider-specific configurations
 # Choose the provider that best fits your needs:
@@ -70,7 +70,7 @@ rerankers:
   anthropic:
     enabled: true
     api_key: ${ANTHROPIC_API_KEY}
-    api_base: "https://api.anthropic.com/v1"
+    api_base: "https://api.anthropic.com"
     model: "claude-haiku-4-5-20251001"
     max_tokens: 100
     batch_size: 3  # Smaller batch due to token limits

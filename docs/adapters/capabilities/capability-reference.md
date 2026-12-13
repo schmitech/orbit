@@ -11,7 +11,7 @@
 | `supports_file_ids` | bool | `false` | Whether the adapter can filter results by file IDs |
 | `supports_session_tracking` | bool | `false` | Whether the adapter tracks and uses session IDs |
 | `requires_api_key_validation` | bool | `false` | Pass the caller's API key to the retriever (file/QA adapters scope documents by key). Does not control access. On realtime voice adapters it is also read, for one release only, as the deprecated form of `requires_api_key` (keyless voice refused whether or not keys are enabled), with a startup warning |
-| `requires_api_key` | bool | `false` | Never serve this adapter to keyless callers through `api_keys.allow_default`: HTTP chat, autocomplete, threads and feedback answer 401, and `/ws/voice` refuses the connection. Also applies when a skill (requested or auto-detected) routes a keyless request to this adapter. No effect when `api_keys.enabled` is `false` (there are no keys to present then) |
+| `requires_api_key` | bool | `false` | Refuse keyless callers of this adapter under `api_keys.allow_default`. No effect when `api_keys.enabled` is `false` — see [Refusing Keyless Callers](#refusing-keyless-callers-requires_api_key) |
 | `supports_threading` | bool | `false` | Whether the adapter supports conversation threading on cached datasets — see [Conversation Threading](#conversation-threading-supports_threading) |
 | `supports_language_filtering` | bool | `false` | Whether the adapter can filter/boost results by detected query language |
 | `skip_when_no_files` | bool | `false` | For conditional retrieval: skip when `file_ids` is empty |
@@ -114,6 +114,42 @@ capabilities:
     decimal_places: 2
 ```
 
+### Refusing Keyless Callers (`requires_api_key`)
+
+With `api_keys.allow_default: true`, requests without an API key are still served. `requires_api_key: true` makes one adapter refuse them, while the rest of the deployment stays open to keyless callers.
+
+The setting is optional and defaults to `false`: an adapter without it accepts keyless callers whenever `allow_default` lets them in. Set it only on the adapters you want to protect.
+
+Use it for adapters that are costly or sensitive to serve anonymously. Every shipped realtime voice adapter sets it, because each connection opens an OpenAI Realtime or Gemini Live session billed to the server's provider account.
+
+```yaml
+capabilities:
+  requires_api_key: true
+```
+
+**Where it applies:**
+
+| Entry point | Keyless caller gets |
+|---|---|
+| `/v1/chat`, `/v1/chat/completions`, `/v1/chat/stop`, `/v1/autocomplete`, `/api/threads`, `/api/feedback` | `401 "API key required for this adapter"` |
+| A streamed chat reply | A final error event with the same message (the HTTP status was already sent) |
+| `/ws/voice/{adapter}` | Connection refused with the same message, before any upstream session opens |
+
+- **Skills:** the check also runs on the adapter a skill routes to, whether the skill was requested (`skill=`) or auto-detected. A keyless caller can't reach a protected adapter through a skill of an open one.
+- **Which adapter a keyless HTTP request reaches:** under `allow_default`, a keyless HTTP request always goes to the first enabled adapter. On HTTP the flag therefore matters on that adapter, and on adapters reachable as skills. On `/ws/voice` the adapter is named in the URL, so the flag applies to whichever adapter is requested.
+- **Keys disabled:** with `api_keys.enabled: false` there are no keys to present, so the flag has no effect and the adapter stays usable.
+- **Not covered:** A2A and the `/mcp` server check API keys separately and don't read this flag.
+
+**Not to be confused with:**
+
+| Capability | What it does |
+|---|---|
+| `requires_api_key` | Refuses callers without an API key (under `allow_default`) |
+| `requires_api_key_validation` | Passes the caller's API key to the retriever (file/QA adapters scope documents by key). Doesn't control access |
+| `requires_authenticated_user` | Requires a logged-in user (`Authorization: Bearer <user-token>`), not just a valid API key |
+
+> **Deprecated:** realtime voice adapters that set `requires_api_key_validation: true` still refuse keyless callers for one release, even with keys disabled, and the server logs a warning at startup. Switch them to `requires_api_key: true`.
+
 ## Capability Templates by Adapter Type
 
 | Adapter Type | `retrieval_behavior` | `formatting_style` | `supports_threading` | Example adapters |
@@ -202,6 +238,7 @@ capabilities:
 | Switch table format (Intent adapters) | `context_format: "markdown_table" \| "toon" \| "csv"` |
 | Cap context size | `context_max_tokens: 8000` |
 | Round noisy floats | `numeric_precision: {decimal_places: 2}` |
+| Refuse keyless callers under `api_keys.allow_default` | `requires_api_key: true` |
 
 ## Decision Tree
 

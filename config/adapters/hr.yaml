@@ -126,6 +126,7 @@ adapters:
     capabilities:
       retrieval_behavior: "none"
       supports_realtime_audio: true
+      requires_api_key: true  # each connection opens an OpenAI Realtime / Gemini Live session billed to this server's provider account; refuse keyless callers under api_keys.allow_default
       supports_interruption: true
     config:
       realtime_model: "gpt-realtime"

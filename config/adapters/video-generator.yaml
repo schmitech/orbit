@@ -8,8 +8,9 @@ adapters:
     adapter: "multimodal"
     implementation: "implementations.passthrough.multimodal.MultimodalImplementation"
     video_provider: "xai"            # Optional adapter override; omit to use config/video.yaml
-    rewrite_provider: "openai"          # Text LLM used to enrich prompts before image generation
-    rewrite_model: "gpt-5.4-mini"       # Text LLM used to enrich prompts before image generation
+    rewrite_provider: "ollama"          # Text LLM used to enrich prompts before image generation
+    rewrite_model: "gemma4:e2b"       # Text LLM used to enrich prompts before image generation
+    rewrite_prompt: false              # Set to false to bypass rewriters-prompts.yaml and send the raw message straight to the video provider
 
     # Lets a client pick which provider/model to use at runtime (mirrors allowed_image_models).
     allowed_video_models:
@@ -27,6 +28,12 @@ adapters:
         model: "bytedance/seedance-2.0-mini"
         aspect_ratio: "16:9"
         resolution: "720p"
+      - name: "alibaba/wan-3.0"
+        provider: "openrouter"
+        model: "alibaba/wan-3.0"
+        aspect_ratio: "16:9"
+        resolution: "720p"
+        duration: 10
 
     capabilities:
       expose_as_skill: true

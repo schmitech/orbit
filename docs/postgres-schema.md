@@ -674,7 +674,7 @@ Password storage (PBKDF2, 600,000 iterations, SHA-256) and API key handling (has
 
 ## Version History
 
-- **v2.3** (unreleased): Session owner records (breaking change; matches SQLite v2.3; `docs/roadmap/session-ownership-keyless-lanes.md` §1)
+- **v2.3** (unreleased): Session owner records (breaking change; matches SQLite v2.3; `docs/roadmap/complete/session-ownership-keyless-lanes.md` §1)
   - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq`, `message_key`, `edit_id` and `edit_keys` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq`; see the SQLite v2.3 entry for the write-authorization change
   - New `DatabaseService.find_one_and_update()` (single `UPDATE ... RETURNING *` statement) for the atomic sequence reservation
   - Reads are authorized and filtered by the owner record for keyed and keyless callers alike; see the SQLite v2.3 entry

@@ -2,7 +2,7 @@
 Session ownership, stage 5: admin ownership changes (release-ownership,
 resolve-denied), their API, audit record and CLI.
 
-See docs/roadmap/session-ownership-keyless-lanes.md (section 1, "Admin
+See docs/roadmap/complete/session-ownership-keyless-lanes.md (section 1, "Admin
 ownership changes", and the acceptance criteria).
 """
 

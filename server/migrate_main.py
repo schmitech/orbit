@@ -6,7 +6,7 @@ Runs a migration directly against the configured database, without serving HTTP.
 
     session-owners   Backfill chat-session owner records (ORBIT v2.3). Stop every
                      ORBIT server and worker first; keep pre-v2.3 servers out of
-                     service afterwards. See docs/roadmap/session-ownership-keyless-lanes.md.
+                     service afterwards. See docs/roadmap/complete/session-ownership-keyless-lanes.md.
 
 Usage (prefer the CLI):
     ./bin/orbit.sh migrate session-owners [--config CONFIG_PATH] [--dry-run] [--yes]

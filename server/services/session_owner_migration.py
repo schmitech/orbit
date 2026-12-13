@@ -3,7 +3,7 @@ Session owner backfill and cutover (v2.3).
 
 Sessions written before v2.3 have history rows but no owner record, so v2.3
 refuses them for every caller until `orbit migrate session-owners` has created
-their records (see docs/roadmap/session-ownership-keyless-lanes.md, "Backfill and
+their records (see docs/roadmap/complete/session-ownership-keyless-lanes.md, "Backfill and
 cutover"). This module holds that migration and the startup check that gates
 chat history on it.
 

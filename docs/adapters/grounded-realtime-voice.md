@@ -88,6 +88,7 @@ Point any existing retriever adapter at a new `openai_realtime` adapter via `con
   capabilities:
     retrieval_behavior: "none"      # this adapter doesn't retrieve directly; grounding_adapter does
     supports_realtime_audio: true
+    requires_api_key: true          # refuse keyless callers under api_keys.allow_default (paid session)
     supports_interruption: true
   config:
     realtime_model: "gpt-realtime"
@@ -158,6 +159,7 @@ in `config/adapters/elasticsearch-logs.yaml`, leave its existing
   capabilities:
     retrieval_behavior: "none"
     supports_realtime_audio: true
+    requires_api_key: true          # refuse keyless callers under api_keys.allow_default (paid session)
     supports_interruption: true
   config:
     realtime_model: "gpt-realtime"

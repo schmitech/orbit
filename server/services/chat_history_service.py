@@ -65,7 +65,7 @@ class ChatHistoryUnavailableError(Exception):
     """
 
 
-# Session owner records (one per session, see docs/roadmap/session-ownership-keyless-lanes.md).
+# Session owner records (one per session, see docs/roadmap/complete/session-ownership-keyless-lanes.md).
 # `owner` is one of: "key:<sha256 hash>", "legacy:<masked key>", "keyless", "denied".
 SESSION_OWNERS_COLLECTION = "chat_session_owners"
 OWNER_KEYLESS = "keyless"

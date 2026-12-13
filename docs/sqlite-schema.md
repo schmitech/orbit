@@ -534,7 +534,7 @@ The raw key is never persisted in this table. `uploaded_files` is a separate, in
 
 ### chat_session_owners
 
-One record per chat session, created by the session's first write. It answers *who may access the session*, and its counters decide *which stored rows are visible* (see `docs/roadmap/session-ownership-keyless-lanes.md`).
+One record per chat session, created by the session's first write. It answers *who may access the session*, and its counters decide *which stored rows are visible* (see `docs/roadmap/complete/session-ownership-keyless-lanes.md`).
 
 ```sql
 CREATE TABLE IF NOT EXISTS chat_session_owners (
@@ -1171,7 +1171,7 @@ chmod 600 orbit.db  # Owner read/write only
 
 ## Version History
 
-- **v2.3** (unreleased): Session owner records (breaking change; matches Postgres v2.3; `docs/roadmap/session-ownership-keyless-lanes.md` §1)
+- **v2.3** (unreleased): Session owner records (breaking change; matches Postgres v2.3; `docs/roadmap/complete/session-ownership-keyless-lanes.md` §1)
   - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq`, `message_key`, `edit_id` and `edit_keys` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq` on `(session_id, owner_epoch, owner_seq)`
   - `add_message()` now authorizes every write, keyed or keyless, against the session's owner record: the first write claims the session atomically, and later writes must come from the owner and reserve a sequence number on the record. Closes the concurrent-first-write race that could leave a session with mixed ownership
   - New `DatabaseService.find_one_and_update()` (a single `UPDATE ... RETURNING *` statement on SQLite) for the atomic sequence reservation
@@ -1182,7 +1182,7 @@ chmod 600 orbit.db  # Owner read/write only
   - Edits and regenerations are copy-on-write: new versions are stored as rows sharing the message's `message_key` and timestamp; messages keep their ids. Rolling-window trimming (`delete_messages_beyond_token_budget()`) now cuts by timestamp alone, so a message's versions are always trimmed together; retention already cuts by timestamp
   - `POST /api/feedback` requires the message to be visible to the caller
   - No startup migration — per the v2.0 clean-schema policy, a SQLite database created before this version must be recreated (keys and prompts can be carried over with `utils/scripts/sync_auth_backends.py`; chat history is not kept). On a pre-v2.3 `chat_history` table the server starts, but chat history is unavailable (history routes answer 503) and the log says to recreate the database. Detected with the new `DatabaseService.table_columns()` (`PRAGMA table_info`): SQLite reads an unknown double-quoted column name as a string literal, so a query cannot detect a missing column
-  - Chat history is served only once the session-owner cutover marker exists (`system_state` row `chat_session_owners_migrated`). A new or recreated database has no rows without an owner stamp, so the server writes the marker at first start. MongoDB deployments with pre-v2.3 history run `orbit migrate session-owners` (see `docs/roadmap/session-ownership-keyless-lanes.md`, "Backfill and cutover"); until then history routes answer 503
+  - Chat history is served only once the session-owner cutover marker exists (`system_state` row `chat_session_owners_migrated`). A new or recreated database has no rows without an owner stamp, so the server writes the marker at first start. MongoDB deployments with pre-v2.3 history run `orbit migrate session-owners` (see `docs/roadmap/complete/session-ownership-keyless-lanes.md`, "Backfill and cutover"); until then history routes answer 503
   - `install/orbit.db.default` updated in place: `chat_history` gained the five columns (it holds no history rows), plus the `chat_session_owners` table and both new indexes
 - **v2.2** (2026-10-20): `uploaded_files` stops writing the raw API key (breaking change; matches Postgres v2.2; GHSA-mqqp-549x-j92q)
   - `FileMetadataStore.record_file_upload()` no longer writes `uploaded_files.api_key`; only `api_key_hash` is persisted for new uploads. `api_key` is now nullable (was `NOT NULL`)

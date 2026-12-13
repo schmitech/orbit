@@ -1,7 +1,7 @@
 """
 Session ownership: owner records, first-owner claim and write reservation.
 
-See docs/roadmap/session-ownership-keyless-lanes.md (section 1).
+See docs/roadmap/complete/session-ownership-keyless-lanes.md (section 1).
 """
 
 import asyncio

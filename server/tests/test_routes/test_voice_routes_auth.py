@@ -87,9 +87,10 @@ def fake_handler(monkeypatch):
     return FakeHandler
 
 
-def _client(api_keys=None, with_service=True, voice_requires_key=False, authorize=None, voice_caps=None):
+def _client(api_keys=None, with_service=True, voice_requires_key=False, authorize=None, voice_caps=None,
+            configs=None):
     config = {"sound": {"enabled": False}, "api_keys": api_keys or {}}
-    configs = _adapter_configs(voice_requires_key, voice_caps)
+    configs = configs or _adapter_configs(voice_requires_key, voice_caps)
     adapter_manager = MagicMock()
     adapter_manager.get_adapter_config.side_effect = configs.get
     adapter_manager.get_all_adapter_names.return_value = list(configs)
@@ -365,3 +366,60 @@ def test_voice_status_fails_closed_without_api_key_service():
     client, _ = _client(with_service=False)
 
     assert client.get("/voice/status", headers={"X-API-Key": VALID_KEY}).status_code == 503
+
+
+# --- §2: the shipped realtime adapters refuse the keyless lane -----------------------
+
+def _shipped_realtime_adapters():
+    import glob
+    from pathlib import Path
+
+    import yaml
+    from adapters.capabilities import REALTIME_STS_ADAPTER_TYPES
+
+    config_dir = Path(__file__).resolve().parents[3] / "config" / "adapters"
+    adapters = {}
+    for path in sorted(glob.glob(str(config_dir / "*.yaml"))):
+        for adapter in (yaml.safe_load(open(path)) or {}).get("adapters") or []:
+            if adapter.get("type") in REALTIME_STS_ADAPTER_TYPES:
+                adapters[adapter["name"]] = adapter
+    return adapters
+
+
+def test_every_shipped_realtime_adapter_sets_requires_api_key():
+    from adapters.capabilities import adapter_requires_api_key, uses_deprecated_voice_key_alias
+
+    adapters = _shipped_realtime_adapters()
+    assert {"open-ai-real-time-voice-chat", "gemini-live-voice-chat", "open-ai-real-time-translation"} <= set(adapters)
+    assert [n for n, a in adapters.items() if not adapter_requires_api_key(a)] == []
+    assert [n for n, a in adapters.items() if uses_deprecated_voice_key_alias(a)] == []
+
+
+def _shipped_voice_client(**kwargs):
+    shipped = _shipped_realtime_adapters()[VOICE_ADAPTER]
+    configs = {**_adapter_configs(), VOICE_ADAPTER: shipped}
+    return _client(configs=configs, **kwargs)
+
+
+def test_shipped_voice_adapter_refuses_keyless_under_allow_default():
+    client, _ = _shipped_voice_client(api_keys={"allow_default": True})
+
+    denial = _connect_denied(client, URL)
+
+    assert denial.status_code == 401
+    assert denial.json()["message"] == "API key required for this adapter"
+    assert FakeHandler.instances == []  # no upstream session opened
+
+
+@pytest.mark.parametrize("with_service", [True, False])
+def test_shipped_voice_adapter_still_keyless_with_keys_disabled(with_service):
+    client, _ = _shipped_voice_client(api_keys={"enabled": False}, with_service=with_service)
+
+    assert _connect_ok(client, URL) == {"type": "ready", "adapter": VOICE_ADAPTER}
+
+
+@pytest.mark.parametrize("api_keys", [{"allow_default": True}, {"enabled": False}])
+def test_shipped_voice_adapter_accepts_keyed_callers(api_keys):
+    client, _ = _shipped_voice_client(api_keys=api_keys)
+
+    assert _connect_ok(client, URL + f"&api_key={VALID_KEY}") == {"type": "ready", "adapter": VOICE_ADAPTER}

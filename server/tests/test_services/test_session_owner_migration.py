@@ -2,7 +2,7 @@
 Session ownership, stage 4: backfill migration, cutover gate, post-cutover
 legacy-write detection, allow_default warning.
 
-See docs/roadmap/session-ownership-keyless-lanes.md ("Backfill and cutover").
+See docs/roadmap/complete/session-ownership-keyless-lanes.md ("Backfill and cutover").
 """
 
 import logging

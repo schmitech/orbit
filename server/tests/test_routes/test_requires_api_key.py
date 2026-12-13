@@ -1,5 +1,5 @@
 """
-capabilities.requires_api_key (docs/roadmap/session-ownership-keyless-lanes.md §3):
+capabilities.requires_api_key (docs/roadmap/complete/session-ownership-keyless-lanes.md §3):
 an adapter with the flag is never served through the keyless
 api_keys.allow_default lane; the flag has no effect with api_keys.enabled: false.
 

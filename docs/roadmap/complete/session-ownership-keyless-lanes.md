@@ -18,16 +18,33 @@ bypass. This item tracks them.
 2. **Shipped realtime adapters don't opt out of the keyless lane.**
 3. **`requires_api_key_validation` now carries two unrelated meanings.**
 
-## Status (2026-12-13)
+## Status: complete (2026-12-13)
 
-§1 was implemented in five stages, each reviewed before the next. All five
-are done (unreleased, in `[UNRELEASED]` of the CHANGELOG). §3 is done (see
-"Done in §3"); §2, which sets the new flag on the shipped realtime adapters, is
-pending and ships with it (see "Rollout"). An upgraded server refuses chat history (503) until pre-v2.3 history
-has owner records, so a release does not depend on operators remembering the
-migration.
+All three items are implemented, each reviewed before the next, and ship
+together in one release (`[UNRELEASED]` in the CHANGELOG). §1 was done in five
+stages; §3 and §2 followed, together, as planned. An upgraded server refuses
+chat history (503) until pre-v2.3 history has owner records, so a release
+does not depend on operators remembering the migration.
 
-| Stage | Scope | Status |
+| Item | Scope | Status |
+|------|-------|--------|
+| §1 | Session ownership in keyless lanes (stages 1–5 below) | **Done** |
+| §3 | `requires_api_key` capability; `requires_api_key_validation` back to its retriever meaning; deprecated voice alias | **Done** |
+| §2 | `requires_api_key: true` on every shipped realtime voice adapter | **Done** |
+
+**Follow-ups, not part of this plan:**
+
+- **Remove the deprecated alias** in the release after this one: the
+  `uses_deprecated_voice_key_alias()` read in `_handle_voice_websocket`
+  (`server/routes/voice_routes.py`), its startup warning
+  (`ServiceFactory._warn_deprecated_voice_key_alias()`), and their tests.
+- **A2A and `/mcp`** resolve API keys on their own and do not read
+  `requires_api_key`; audit them before documenting the flag as covering
+  those entry points.
+- **Not verified here:** the full test suite, and the MongoDB and Postgres
+  backends against live servers (only SQLite was exercised).
+
+| Stage (§1) | Scope | Status |
 |-------|-------|--------|
 | 1 | Owner records, atomic first-owner claim, write reservation and row stamping | **Done** |
 | 2 | Ownership enforced at fetch time: access rules for keyed and keyless callers, visibility predicate, versions | **Done** |
@@ -342,6 +359,26 @@ migration.
   `tests/test_routes/test_voice_routes_auth.py` (voice both modes with and
   without an `ApiKeyService`, keyed callers, the alias in both modes, the
   startup warning), `tests/test_adapters/test_adapter_sdk.py` (rendering).
+
+### Done in §2
+
+- `requires_api_key: true` is set on every shipped realtime voice adapter, not
+  only the three the plan named: `open-ai-real-time-voice-chat`,
+  `gemini-live-voice-chat` and `open-ai-real-time-translation`
+  (`config/adapters/audio.yaml`, enabled by default) and the 15 grounded
+  realtime adapters in `intent.yaml`, `qa.yaml`, `hr.yaml`,
+  `customer-orders.yaml`, `contact.yaml`, `ev.yaml`, `business-analytics.yaml`,
+  `elasticsearch-logs.yaml` and `mongodb-mflix.yaml` (disabled by default; the
+  flag protects them once enabled). Decided 2026-12-13: they open the same paid
+  sessions. None uses the deprecated alias. `install/default-config/` has no
+  realtime adapters. The grounded realtime voice guide's examples include the
+  flag.
+- Tests (`test_voice_routes_auth.py`) on the shipped
+  `open-ai-real-time-voice-chat` config: keyless refused under
+  `allow_default` with no upstream session; keyless accepted with
+  `api_keys.enabled: false`, with and without an `ApiKeyService`; keyed callers
+  accepted in both modes. A test checks that every shipped realtime adapter sets
+  the flag and none relies on the alias.
 
 ### Decisions taken during implementation
 
@@ -875,3 +912,7 @@ configs never use the alias. Update the adapter SDK spec
   realtime adapters set `requires_api_key: true`, alias kept for operator
   configs. No behavior change for `api_keys.enabled: false` deployments.
 - **The release after §3 — remove the alias read** from the voice route.
+
+**Outcome:** §1, §3 and §2 all landed for Release A, so no deferral or interim
+guidance was needed. The alias removal remains for the following release (see
+"Status").

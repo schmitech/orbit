@@ -144,7 +144,7 @@ Some upgrades need a one-off migration, run against the database with every ORBI
 ./bin/orbit.sh migrate session-owners             # asks for confirmation; --yes skips it
 ```
 
-Until it has run, an upgraded server answers 503 on chat-history routes (chat requests that send no session id are served without history). If the command reports *Migration incomplete*, nothing was marked as done: fix the database problem and run it again; it resumes. SQLite and Postgres databases created before v2.3 cannot be migrated in place and must be recreated. See [the cutover procedure](roadmap/session-ownership-keyless-lanes.md#backfill-and-cutover).
+Until it has run, an upgraded server answers 503 on chat-history routes (chat requests that send no session id are served without history). If the command reports *Migration incomplete*, nothing was marked as done: fix the database problem and run it again; it resumes. SQLite and Postgres databases created before v2.3 cannot be migrated in place and must be recreated. See [the cutover procedure](roadmap/complete/session-ownership-keyless-lanes.md#backfill-and-cutover).
 
 
 ### Chat Session Ownership (Admin)
