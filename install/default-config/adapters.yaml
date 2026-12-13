@@ -36,8 +36,14 @@
 #     - Useful for observability and multi-turn conversation analytics
 #
 #   requires_api_key_validation: true | false
-#     - Whether adapter needs API key for authentication/authorization
-#     - Used to validate file ownership or access permissions
+#     - Whether the caller's API key is passed to the retriever
+#     - Used to scope files/documents by key; does not control access
+#
+#   requires_api_key: true | false
+#     - Refuse keyless callers of this adapter under api_keys.allow_default
+#       (HTTP 401; /ws/voice connection refused), including when a skill
+#       routes a keyless request to this adapter
+#     - No effect when api_keys.enabled is false
 #
 #   requires_authenticated_user: true | false
 #     - Overrides the global auth.require_authenticated_user flag for this

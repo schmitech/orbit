@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from bson import ObjectId
 
+from adapters.capabilities import ApiKeyRequiredError, refuses_keyless
 from inference.pipeline import ProcessingContext
 
 logger = logging.getLogger(__name__)
@@ -528,6 +529,10 @@ class RequestContextBuilder:
             original_adapter_name = adapter_name
             requested_skill = skill
             adapter_name = skill_adapter_name
+            # The skill's adapter serves this request, so its requires_api_key
+            # applies too (get_api_key only checked the key's own adapter).
+            if refuses_keyless(self.config, api_key, self.get_adapter_config(adapter_name)):
+                raise ApiKeyRequiredError()
             logger.debug(
                 f"Skill routing: '{requested_skill}' → adapter '{adapter_name}' "
                 f"(original: '{original_adapter_name}')"

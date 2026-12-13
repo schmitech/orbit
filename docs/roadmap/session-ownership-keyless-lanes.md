@@ -21,8 +21,9 @@ bypass. This item tracks them.
 ## Status (2026-12-13)
 
 §1 was implemented in five stages, each reviewed before the next. All five
-are done (unreleased, in `[UNRELEASED]` of the CHANGELOG). §2 and §3 have not
-started. An upgraded server refuses chat history (503) until pre-v2.3 history
+are done (unreleased, in `[UNRELEASED]` of the CHANGELOG). §3 is done (see
+"Done in §3"); §2, which sets the new flag on the shipped realtime adapters, is
+pending and ships with it (see "Rollout"). An upgraded server refuses chat history (503) until pre-v2.3 history
 has owner records, so a release does not depend on operators remembering the
 migration.
 
@@ -294,6 +295,53 @@ migration.
   release, resolve denied both ways with preview, input validation, the
   configuration transition cycle at service level, the API with dry run,
   `--all-keyed`, 422 and 409, the audit record, and the CLI rules).
+
+### Done in §3
+
+- **Flag.** `capabilities.requires_api_key` (`AdapterCapabilities.requires_api_key`,
+  parsed in `from_config` through `adapter_requires_api_key()` in
+  `server/adapters/capabilities.py`). It refuses keyless callers under
+  `api_keys.allow_default` and has no effect with `api_keys.enabled: false`.
+  `requires_api_key_validation` is unchanged and still only controls the
+  retriever's `api_key` kwarg.
+- **HTTP.** Enforced in the `get_api_key` dependency (`routes_configurator.py`)
+  after the adapter is resolved: a keyless request whose adapter sets the flag
+  gets 401 `"API key required for this adapter"`, on every route using that
+  dependency (`/v1/chat`, `/v1/chat/completions`, `/v1/chat/stop`,
+  `/v1/autocomplete`, `/api/threads`, `/api/feedback`). A keyless request under
+  `allow_default` resolves to the first enabled adapter, so in practice the
+  flag matters there for that adapter.
+- **Voice.** `_handle_voice_websocket` refuses a keyless connection when keys
+  are enabled and the adapter sets the flag (same message).
+- **Review fix: skills.** A skill (explicit, or auto-detected) can route a
+  request to another adapter after `get_api_key` ran, so the rule
+  (`refuses_keyless()` in `capabilities.py`) is applied again to the adapter
+  that serves it: in `RequestContextBuilder.build_context()` after the skill
+  swap (raises `ApiKeyRequiredError`, mapped to 401 by an app exception
+  handler; a streamed reply ends with the error event, since its status was
+  already sent), and in `/v1/autocomplete` after resolving `skill=`. The query
+  cache, read before skill routing, now keys keyed and keyless requests apart,
+  so a keyed caller's cached skill reply never reaches a keyless caller. Tested
+  through the real chat and autocomplete routes.
+- **Deprecated alias.** On realtime voice adapters (`REALTIME_STS_ADAPTER_TYPES`,
+  now defined in `capabilities.py`), `requires_api_key_validation: true` still
+  refuses keyless voice in both modes, as before, and
+  `ServiceFactory._warn_deprecated_voice_key_alias()` logs a warning naming
+  each such adapter at startup. Retriever adapters that set the old flag for
+  its kwarg meaning are not warned about. Remove the alias read in the release
+  after this one.
+- **Not covered.** A2A (`a2a_routes.py`) and the `/mcp` server resolve keys on
+  their own and do not read the flag; they still need the audit the plan asks
+  for before the flag can be said to apply there.
+- **Adapter SDK.** Every spec asks "Refuse keyless callers
+  (api_keys.allow_default)?" (default no) and the templates write
+  `requires_api_key: true` when answered yes.
+- **Docs.** Capability reference and the `config/adapters.yaml` header comment.
+- Tests: `tests/test_routes/test_requires_api_key.py` (HTTP dependency both
+  modes, keyed callers, parsing, independence from the retriever kwarg),
+  `tests/test_routes/test_voice_routes_auth.py` (voice both modes with and
+  without an `ApiKeyService`, keyed callers, the alias in both modes, the
+  startup warning), `tests/test_adapters/test_adapter_sdk.py` (rendering).
 
 ### Decisions taken during implementation
 

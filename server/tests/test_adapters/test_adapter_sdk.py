@@ -316,3 +316,14 @@ def test_delete_adapter_rejects_unsafe_names(tmp_path, bad_name):
     with pytest.raises(ValueError, match="invalid adapter name"):
         writer.delete_adapter(bad_name, adapters_dir=adapters_dir, adapters_yaml=adapters_yaml)
     assert (adapters_dir / "doomed.yaml").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spec_key,variant", _spec_variant_params())
+@pytest.mark.parametrize("requires_api_key", [True, False])
+def test_requires_api_key_answer_renders(spec_key, variant, requires_api_key):
+    spec = SPEC_REGISTRY[spec_key]
+    answers = {**_default_answers(spec, variant), "requires_api_key": requires_api_key}
+    entry = yaml.safe_load(render_adapter(spec, answers))["adapters"][0]
+    assert entry["capabilities"].get("requires_api_key", False) is requires_api_key
+    assert validate_yaml_text(render_adapter(spec, answers)) == []

@@ -14,6 +14,8 @@ from typing import Any, Optional
 from collections.abc import Callable
 from enum import Enum
 
+from utils.config_utils import is_true_value
+
 # Adapter types that never call the main inference LLM — each has its own
 # dedicated pipeline step (or, for 'fetch'/'openai_realtime'/'gemini_live', bypasses it entirely).
 # Canonical home for this set; inference.pipeline.steps._utils re-exports it.
@@ -48,6 +50,56 @@ REWRITABLE_GENERATION_ADAPTER_TYPES = frozenset({
     'audio_generation',
 })
 
+# Full-duplex speech-to-speech adapter types: the only ones /ws/voice serves.
+REALTIME_STS_ADAPTER_TYPES = ('openai_realtime', 'openai_realtime_translation', 'gemini_live')
+
+
+def adapter_requires_api_key(adapter_config: Optional[dict[str, Any]]) -> bool:
+    """
+    capabilities.requires_api_key: never serve this adapter through the keyless
+    api_keys.allow_default lane. It has no effect when api_keys.enabled is false
+    (there are no keys to present then). Unrelated to requires_api_key_validation,
+    which only controls whether the key is passed to the retriever.
+    """
+    capabilities = (adapter_config or {}).get('capabilities') or {}
+    return is_true_value(capabilities.get('requires_api_key', False))
+
+
+class ApiKeyRequiredError(ValueError):
+    """A keyless caller reached an adapter with capabilities.requires_api_key (HTTP 401)."""
+
+    def __init__(self, message: str = "API key required for this adapter"):
+        super().__init__(message)
+
+
+def refuses_keyless(config: Optional[dict[str, Any]], api_key: Optional[str],
+                    adapter_config: Optional[dict[str, Any]]) -> bool:
+    """
+    Whether a request must be refused under capabilities.requires_api_key: it has no
+    API key, keys are enabled (so it came through api_keys.allow_default), and the
+    adapter serving it sets the flag. Checked on the adapter the key resolves to and
+    again on the adapter a skill routes to, since that one actually serves the request.
+    """
+    if api_key:
+        return False
+    keys_enabled = is_true_value(((config or {}).get('api_keys') or {}).get('enabled', True))
+    return keys_enabled and adapter_requires_api_key(adapter_config)
+
+
+def uses_deprecated_voice_key_alias(adapter_config: Optional[dict[str, Any]]) -> bool:
+    """
+    Whether a /ws/voice adapter still relies on requires_api_key_validation: true
+    to refuse keyless callers. The voice route honors that for one release, with
+    its old meaning (keyless refused whether or not keys are enabled), and warns at
+    startup; requires_api_key replaces it.
+    """
+    config = adapter_config or {}
+    capabilities = config.get('capabilities') or {}
+    return (
+        config.get('type') in REALTIME_STS_ADAPTER_TYPES
+        and is_true_value(capabilities.get('requires_api_key_validation', False))
+    )
+
 
 class RetrievalBehavior(Enum):
     """Defines how an adapter retrieves context"""
@@ -80,6 +132,7 @@ class AdapterCapabilities:
     supports_file_ids: bool = False  # Can filter by file_ids
     supports_session_tracking: bool = False  # Needs session_id
     requires_api_key_validation: bool = False  # Needs api_key for ownership validation
+    requires_api_key: bool = False  # Refuse keyless callers in the api_keys.allow_default lane
     # Tri-state override of auth.require_authenticated_user for this adapter only.
     # True/False wins over the global flag; None (unset) defers to it.
     requires_authenticated_user: Optional[bool] = None
@@ -218,6 +271,7 @@ class AdapterCapabilities:
             supports_file_ids=capabilities_config.get('supports_file_ids', False),
             supports_session_tracking=capabilities_config.get('supports_session_tracking', False),
             requires_api_key_validation=capabilities_config.get('requires_api_key_validation', False),
+            requires_api_key=adapter_requires_api_key(config),
             requires_authenticated_user=capabilities_config.get('requires_authenticated_user'),
             requires_encryption=capabilities_config.get('requires_encryption', False),
             supports_threading=capabilities_config.get('supports_threading', False),

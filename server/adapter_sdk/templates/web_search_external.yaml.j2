@@ -28,3 +28,6 @@ adapters:
       retrieval_behavior: "none"
       formatting_style: "standard"
       requires_api_key_validation: false
+{%- if requires_api_key %}
+      requires_api_key: true
+{%- endif %}

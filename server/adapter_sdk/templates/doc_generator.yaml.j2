@@ -32,6 +32,9 @@ adapters:
       supports_file_ids: false
       supports_session_tracking: true
       requires_api_key_validation: false
+{%- if requires_api_key %}
+      requires_api_key: true
+{%- endif %}
       optional_parameters:
         - "session_id"
 

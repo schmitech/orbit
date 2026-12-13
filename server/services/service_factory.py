@@ -592,6 +592,7 @@ class ServiceFactory:
             base_adapter_manager = adapter_manager.base_adapter_manager if hasattr(adapter_manager, 'base_adapter_manager') else adapter_manager
             available_adapters = base_adapter_manager.get_available_adapters()
             logger.debug(f"Available adapters: {available_adapters}")
+            self._warn_deprecated_voice_key_alias(base_adapter_manager, available_adapters)
             
             # Preload all adapters in parallel to prevent sequential blocking
             if available_adapters:
@@ -612,6 +613,25 @@ class ServiceFactory:
             logger.error(f"Failed to initialize Dynamic Adapter Manager: {e!s}")
             raise
     
+    @staticmethod
+    def _warn_deprecated_voice_key_alias(adapter_manager, adapter_names) -> None:
+        """
+        Name each realtime voice adapter that still refuses keyless callers through
+        requires_api_key_validation: true. The voice route honors it for one more
+        release only; capabilities.requires_api_key replaces it.
+        """
+        from adapters.capabilities import uses_deprecated_voice_key_alias
+
+        for name in adapter_names or []:
+            if uses_deprecated_voice_key_alias(adapter_manager.get_adapter_config(name)):
+                logger.warning(
+                    "Adapter '%s': using capabilities.requires_api_key_validation: true to refuse keyless "
+                    "/ws/voice callers is deprecated and stops working in the next release. Set "
+                    "capabilities.requires_api_key: true instead (it refuses keyless callers under "
+                    "api_keys.allow_default; requires_api_key_validation only passes the key to retrievers).",
+                    name,
+                )
+
     async def _shutdown_fault_tolerance_services(self, app: FastAPI) -> None:
         """Shutdown fault tolerance services."""
         try:

@@ -131,6 +131,14 @@ def _q_enabled() -> Question:
     return Question("enabled", "Enabled?", type="bool", default=True)
 
 
+def _q_requires_api_key() -> Question:
+    return Question(
+        "requires_api_key", "Refuse keyless callers (api_keys.allow_default)?", type="bool", default=False,
+        help="Sets capabilities.requires_api_key: callers must present an API key even when "
+             "api_keys.allow_default is on. No effect when API keys are disabled.",
+    )
+
+
 def _q_skill_name(default: Optional[str] = None) -> Question:
     return Question("skill_name", "Skill name (clients send this in skill=)", default=default,
                     max_length=64)
@@ -202,6 +210,7 @@ DOC_GENERATOR = AdapterSpec(
         Question("rewrite_model", "Rewrite model", default="gpt-5.4-mini"),
         Question("storage_backend", "Storage backend", default="filesystem"),
         Question("storage_root", "Storage root", default="./uploads", max_length=500),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -255,6 +264,7 @@ MEDIA_GENERATOR = AdapterSpec(
         Question("rewrite_model", "Rewrite model", default="gpt-5.4-mini"),
         Question("storage_backend", "Storage backend", default="filesystem"),
         Question("storage_root", "Storage root", default="./uploads", max_length=500),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -312,6 +322,7 @@ MULTIMODAL = AdapterSpec(
         Question("supported_types", "Supported file MIME types (blank = loader defaults)", type="list",
                  default=[], max_length=100, max_items=50,
                  help="Only emitted when audio transcription is enabled, e.g. \"audio/wav, audio/mpeg\"."),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -344,6 +355,7 @@ PASSTHROUGH = AdapterSpec(
                  options_source="mcp_servers", multi=True,
                  empty_message="No MCP servers are enabled for opportunistic tool calling — see config/mcp_clients.yaml.",
                  help="Leave empty to allow all servers enabled for opportunistic calling."),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -370,6 +382,7 @@ FETCH = AdapterSpec(
                  min_value=1, max_value=600),
         Question("fetch_user_agent", "User agent", default="Mozilla/5.0 (compatible; OrbitBot/1.0)",
                  max_length=256),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -397,6 +410,7 @@ MCP_AGENT = AdapterSpec(
                  options_source="mcp_servers_all", multi=True,
                  empty_message="No MCP servers are enabled — see config/mcp_clients.yaml.",
                  help="Leave empty to allow all enabled servers."),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -425,6 +439,7 @@ WEB_SEARCH_NATIVE = AdapterSpec(
         _q_routing_examples(default=["search the web for", "look this up online",
                                      "what's the latest news on", "find current information about",
                                      "google this"]),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )
@@ -479,6 +494,7 @@ WEB_SEARCH_EXTERNAL = AdapterSpec(
         Question("api_key", "API key (env ref, e.g. ${BRAVE_SEARCH_API_KEY})", default=None),
         Question("query_url", "Instance URL (SearXNG only)", default=None, max_length=500),
         Question("search_engine_id", "Search engine id (Google PSE only)", default=None),
+        _q_requires_api_key(),
         _q_enabled(),
     ],
 )

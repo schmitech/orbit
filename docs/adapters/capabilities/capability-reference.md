@@ -10,7 +10,8 @@
 | `formatting_style` | enum | `"standard"` | `"standard"` (with citations/confidence), `"clean"` (no citations), or `"custom"` (adapter provides formatting) |
 | `supports_file_ids` | bool | `false` | Whether the adapter can filter results by file IDs |
 | `supports_session_tracking` | bool | `false` | Whether the adapter tracks and uses session IDs |
-| `requires_api_key_validation` | bool | `false` | Whether API key validation is required for ownership checks |
+| `requires_api_key_validation` | bool | `false` | Pass the caller's API key to the retriever (file/QA adapters scope documents by key). Does not control access. On realtime voice adapters it is also read, for one release only, as the deprecated form of `requires_api_key` (keyless voice refused whether or not keys are enabled), with a startup warning |
+| `requires_api_key` | bool | `false` | Never serve this adapter to keyless callers through `api_keys.allow_default`: HTTP chat, autocomplete, threads and feedback answer 401, and `/ws/voice` refuses the connection. Also applies when a skill (requested or auto-detected) routes a keyless request to this adapter. No effect when `api_keys.enabled` is `false` (there are no keys to present then) |
 | `supports_threading` | bool | `false` | Whether the adapter supports conversation threading on cached datasets — see [Conversation Threading](#conversation-threading-supports_threading) |
 | `supports_language_filtering` | bool | `false` | Whether the adapter can filter/boost results by detected query language |
 | `skip_when_no_files` | bool | `false` | For conditional retrieval: skip when `file_ids` is empty |

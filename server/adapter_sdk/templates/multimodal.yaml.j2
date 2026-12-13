@@ -26,6 +26,9 @@ adapters:
       supports_file_ids: {{ supports_file_ids | lower }}
       supports_session_tracking: true
       requires_api_key_validation: {{ requires_api_key_validation | lower }}
+{%- if requires_api_key %}
+      requires_api_key: true
+{%- endif %}
       requires_encryption: {{ requires_encryption | lower }}
       skip_when_no_files: {{ skip_when_no_files | lower }}
       auto_skill_routing: {{ auto_skill_routing | lower }}

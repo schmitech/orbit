@@ -23,7 +23,7 @@ TEXT_ADAPTER = "default-text-adapter"
 VALID_KEY = "orbit_valid_key"
 
 
-def _adapter_configs(voice_requires_key=False):
+def _adapter_configs(voice_requires_key=False, voice_caps=None):
     return {
         VOICE_ADAPTER: {
             "type": "openai_realtime",
@@ -31,6 +31,7 @@ def _adapter_configs(voice_requires_key=False):
             "capabilities": {
                 "supports_realtime_audio": True,
                 "requires_api_key_validation": voice_requires_key,
+                **(voice_caps or {}),
             },
         },
         TEXT_ADAPTER: {"type": "passthrough", "enabled": True, "capabilities": {}},
@@ -86,9 +87,9 @@ def fake_handler(monkeypatch):
     return FakeHandler
 
 
-def _client(api_keys=None, with_service=True, voice_requires_key=False, authorize=None):
+def _client(api_keys=None, with_service=True, voice_requires_key=False, authorize=None, voice_caps=None):
     config = {"sound": {"enabled": False}, "api_keys": api_keys or {}}
-    configs = _adapter_configs(voice_requires_key)
+    configs = _adapter_configs(voice_requires_key, voice_caps)
     adapter_manager = MagicMock()
     adapter_manager.get_adapter_config.side_effect = configs.get
     adapter_manager.get_all_adapter_names.return_value = list(configs)
@@ -186,6 +187,64 @@ def test_requires_api_key_validation_closes_allow_default_lane():
     assert denial.status_code == 401
     assert denial.json()["message"] == "API key required for this adapter"
     assert FakeHandler.instances == []
+
+
+# --- capabilities.requires_api_key (§3) and the deprecated alias ---------------
+
+REQUIRES_KEY = {"requires_api_key": True}
+
+
+def test_requires_api_key_refuses_keyless_under_allow_default():
+    client, _ = _client(api_keys={"allow_default": True}, voice_caps=REQUIRES_KEY)
+
+    denial = _connect_denied(client, URL)
+
+    assert denial.status_code == 401
+    assert denial.json()["message"] == "API key required for this adapter"
+    assert FakeHandler.instances == []
+
+
+@pytest.mark.parametrize("with_service", [True, False])
+def test_requires_api_key_has_no_effect_with_keys_disabled(with_service):
+    client, _ = _client(api_keys={"enabled": False}, with_service=with_service, voice_caps=REQUIRES_KEY)
+
+    assert _connect_ok(client, URL) == {"type": "ready", "adapter": VOICE_ADAPTER}
+
+
+@pytest.mark.parametrize("api_keys", [{"allow_default": True}, {"enabled": False}])
+def test_requires_api_key_accepts_keyed_callers(api_keys):
+    client, _ = _client(api_keys=api_keys, voice_caps=REQUIRES_KEY)
+
+    assert _connect_ok(client, URL + f"&api_key={VALID_KEY}") == {"type": "ready", "adapter": VOICE_ADAPTER}
+
+
+@pytest.mark.parametrize("with_service", [True, False])
+def test_deprecated_alias_still_refuses_keyless_with_keys_disabled(with_service):
+    """requires_api_key_validation: true keeps its old voice meaning for one
+    release: keyless refused in both modes (see the allow_default case above)."""
+    client, _ = _client(api_keys={"enabled": False}, with_service=with_service, voice_requires_key=True)
+
+    assert _connect_denied(client, URL).status_code == 401
+    assert FakeHandler.instances == []
+
+
+def test_deprecated_alias_is_warned_at_startup(caplog):
+    from services.service_factory import ServiceFactory
+
+    configs = {
+        **_adapter_configs(voice_requires_key=True),
+        "new-style-voice": {"type": "gemini_live", "capabilities": {"requires_api_key": True}},
+        "file-retriever": {"type": "retriever", "capabilities": {"requires_api_key_validation": True}},
+    }
+    manager = MagicMock()
+    manager.get_adapter_config.side_effect = configs.get
+
+    with caplog.at_level("WARNING", logger="services.service_factory"):
+        ServiceFactory._warn_deprecated_voice_key_alias(manager, list(configs))
+
+    warned = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(warned) == 1
+    assert f"'{VOICE_ADAPTER}'" in warned[0]
 
 
 def test_auto_route_without_key_is_denied_even_under_allow_default():

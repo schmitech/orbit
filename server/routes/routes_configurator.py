@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from bson import ObjectId
 from pydantic import BaseModel, ConfigDict, Field
 
+from adapters.capabilities import ApiKeyRequiredError, refuses_keyless
 from utils import is_true_value
 from utils.text_utils import hash_api_key
 from services.chat_history_service import ChatHistoryUnavailableError, SessionOwnershipError
@@ -421,6 +422,12 @@ class RouteConfigurator:
                     if adapter_manager and adapter_name else None
                 )
                 _enforce_identity(adapter_config)
+                # capabilities.requires_api_key: this adapter is never served through
+                # the keyless allow_default lane; no effect with api_keys.enabled: false.
+                # A skill can route the request to another adapter later; that one is
+                # checked again (RequestContextBuilder.build_context, autocomplete).
+                if refuses_keyless(config, api_key, adapter_config):
+                    raise HTTPException(status_code=401, detail=str(ApiKeyRequiredError()))
                 return adapter_name, system_prompt_id
             except HTTPException as e:
                 # Allow health check without API key if configured
@@ -865,6 +872,18 @@ class RouteConfigurator:
                     skill_adapter = adapter_manager.get_skill_adapter(skill)
                     if skill_adapter:
                         adapter_name = skill_adapter
+                        # The skill's adapter serves the suggestions: apply its
+                        # requires_api_key too (the key's adapter was checked already).
+                        # Read the key as get_api_key does: in strict mode the bearer
+                        # header is a user token, never an API key.
+                        app_config = request.app.state.config
+                        strict = is_true_value(app_config.get('auth', {}).get('require_authenticated_user', False))
+                        if refuses_keyless(
+                            app_config,
+                            resolve_api_key(request, app_config, allow_bearer_fallback=not strict),
+                            adapter_manager.get_adapter_config(skill_adapter),
+                        ):
+                            raise HTTPException(status_code=401, detail=str(ApiKeyRequiredError()))
 
             try:
                 suggestions = await autocomplete_service.get_suggestions(
@@ -935,6 +954,12 @@ class RouteConfigurator:
             )
 
         app.add_exception_handler(ChatHistoryUnavailableError, _chat_history_unavailable)
+
+        # A skill routed a keyless request to an adapter with requires_api_key.
+        async def _api_key_required(request: Request, exc: ApiKeyRequiredError) -> JSONResponse:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+        app.add_exception_handler(ApiKeyRequiredError, _api_key_required)
 
     def _configure_thread_endpoints(self, app: FastAPI) -> None:
         """Configure thread management endpoints."""

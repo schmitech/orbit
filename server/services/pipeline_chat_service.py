@@ -15,6 +15,7 @@ from typing import Any, Optional
 from bson import ObjectId
 from fastapi import HTTPException
 
+from adapters.capabilities import ApiKeyRequiredError
 from inference.pipeline_factory import PipelineFactory
 from utils.text_utils import hash_api_key
 
@@ -431,8 +432,14 @@ class PipelineChatService:
         system_prompt_id: Optional[ObjectId] = None,
         requested_model: Optional[str] = None,
         skill: Optional[str] = None,
+        keyed: bool = False,
     ) -> str:
-        """Build a deterministic cache key for query burst deduplication."""
+        """
+        Build a deterministic cache key for query burst deduplication. Keyed and
+        keyless requests never share an entry: the cache is read before skill
+        routing, so a keyless request must not receive a reply produced by a skill
+        adapter that refuses keyless callers (capabilities.requires_api_key).
+        """
         key_data = json.dumps({
             'msg': message.strip().lower(),
             'adapter': adapter_name,
@@ -441,6 +448,7 @@ class PipelineChatService:
             'pid': str(system_prompt_id) if system_prompt_id else '',
             'model': requested_model or '',
             'skill': skill or '',
+            'keyed': keyed,
         }, sort_keys=True)
         return f"qcache:{hashlib.sha256(key_data.encode()).hexdigest()[:32]}"
 
@@ -887,7 +895,7 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input:
                 cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill
+                    requested_model, skill, keyed=bool(api_key),
                 )
                 cached = await self._get_cached_response(cache_key)
                 if cached:
@@ -961,6 +969,8 @@ class PipelineChatService:
                     skill=skill,
                     skill_auto_detected=skill_auto_detected,
                 )
+            except ApiKeyRequiredError:
+                raise  # a skill routed a keyless request to a requires_api_key adapter: 401
             except ValueError as e:
                 # Invalid client-supplied input (e.g. requested_model not in
                 # allowed_models) — a normal validation failure, not a server fault.
@@ -1062,6 +1072,8 @@ class PipelineChatService:
 
             return final_result
 
+        except ApiKeyRequiredError:
+            raise
         except Exception as e:
             logger.error(f"Error processing chat with pipeline: {e}", exc_info=True)
             return {"error": str(e)}
@@ -1114,7 +1126,7 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input:
                 stream_cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill
+                    requested_model, skill, keyed=bool(api_key),
                 )
                 cached = await self._get_cached_response(stream_cache_key)
                 if cached:

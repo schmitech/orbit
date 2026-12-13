@@ -30,11 +30,14 @@ from routes.auth_helpers import (
     resolve_authenticated_user,
     resolve_authenticated_user_ws,
 )
+from adapters.capabilities import (
+    REALTIME_STS_ADAPTER_TYPES,
+    refuses_keyless,
+    uses_deprecated_voice_key_alias,
+)
 from utils import is_true_value
 
 logger = logging.getLogger(__name__)
-
-REALTIME_STS_ADAPTER_TYPES = ('openai_realtime', 'openai_realtime_translation', 'gemini_live')
 
 router = APIRouter()
 
@@ -287,10 +290,13 @@ async def _handle_voice_websocket(
             user_id = str(user_id).strip() if user_id else user_id
 
         # The key itself was validated in _resolve_voice_adapter_from_api_key.
-        # requires_api_key_validation additionally closes the keyless
-        # api_keys.allow_default lane for this adapter.
-        requires_auth = adapter_config.get('capabilities', {}).get('requires_api_key_validation', False)
-        if requires_auth and not api_key:
+        # capabilities.requires_api_key closes the keyless api_keys.allow_default
+        # lane for this adapter (no effect with api_keys.enabled: false). The
+        # deprecated requires_api_key_validation: true keeps its old meaning for
+        # one release: keyless refused in both modes (warned at startup).
+        if refuses_keyless(config, api_key, adapter_config) or (
+            not api_key and uses_deprecated_voice_key_alias(adapter_config)
+        ):
             raise HTTPException(
                 status_code=401,
                 detail="API key required for this adapter"
