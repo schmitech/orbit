@@ -54,6 +54,9 @@ _AUDITED_PREFIXES = ("/admin/", "/auth/")
 _SKIP_PATHS = frozenset({
     "/admin/render-markdown",  # markdown preview; no state, no secrets
     "/admin/skills/validate",  # field validation only; does not persist a skill
+    # Ownership-change previews: read-only; the apply step is audited.
+    "/admin/chat-sessions/release-ownership/preview",
+    "/admin/chat-sessions/resolve-denied/preview",
 })
 
 
@@ -103,6 +106,13 @@ _CONTEXT_ONLY_SUMMARY_FIELDS: dict[tuple[str, str], tuple[str, ...]] = {
     # *request*, not the resolved outcome (e.g. a default lifetime applied
     # when the caller supplied neither).
     ("POST", "/admin/api-keys/{api_key_id}/renew"): ("previous_expires_at", "previous_expiration_policy", "expiration_policy"),
+    # Session ownership changes: the handler publishes what actually changed
+    # (each session's former owner and the inherited ranges), which the request
+    # does not carry - for --all-keyed it does not even name the sessions.
+    # The apply request carries only a signed preview token, so the handler
+    # publishes the verified history choice and outcome, every session included.
+    ("POST", "/admin/chat-sessions/release-ownership"): ("history", "new_owner", "sessions_changed", "changes", "failed"),
+    ("POST", "/admin/chat-sessions/resolve-denied"): ("history", "new_owner", "sessions_changed", "changes", "failed"),
 }
 
 _ROUTE_MAP: list[tuple[str, str, str, str, str, str | None, Any]] = [
@@ -205,6 +215,10 @@ _ROUTE_MAP: list[tuple[str, str, str, str, str, str | None, Any]] = [
     ("POST",   "/admin/api-keys/{api_key_id}/deactivate",           "admin.api_key.deactivate", "UPDATE", "api_key", "path:api_key_id",     ()),
     ("DELETE", "/admin/api-keys/{api_key_id}",                      "admin.api_key.delete",     "DELETE", "api_key", "path:api_key_id",     ()),
     ("POST",   "/admin/api-keys/{api_key_id}/prompt",               "admin.api_key.attach_prompt", "UPDATE", "api_key", "path:api_key_id",  ("prompt_id",)),
+
+    # ---- Chat session ownership (who, when, old/new owner, history choice, inherited ranges) ----
+    ("POST",   "/admin/chat-sessions/release-ownership",            "admin.chat_session.release_ownership", "UPDATE", "chat_session", "context", ()),
+    ("POST",   "/admin/chat-sessions/resolve-denied",               "admin.chat_session.resolve_denied",    "UPDATE", "chat_session", "context", ()),
 
     # ---- Quotas ----
     ("PUT",    "/admin/api-keys/{api_key_id}/quota",                "admin.quota.update",       "UPDATE", "api_key", "path:api_key_id",     ("daily_limit", "monthly_limit", "throttle_enabled")),

@@ -146,6 +146,20 @@ Some upgrades need a one-off migration, run against the database with every ORBI
 
 Until it has run, an upgraded server answers 503 on chat-history routes (chat requests that send no session id are served without history). If the command reports *Migration incomplete*, nothing was marked as done: fix the database problem and run it again; it resumes. SQLite and Postgres databases created before v2.3 cannot be migrated in place and must be recreated. See [the cutover procedure](roadmap/session-ownership-keyless-lanes.md#backfill-and-cutover).
 
+
+### Chat Session Ownership (Admin)
+
+Each chat session belongs to the API key that started it (or to keyless callers). An admin can change that, for example after turning API keys off, or to settle a session the v2.3 migration marked `denied` because several keys wrote to it:
+
+```bash
+# Let keyless callers use a session (or every keyed session with --all-keyed)
+./bin/orbit.sh sessions release-ownership --session SESSION_ID --with-history
+# Give a denied session one owner
+./bin/orbit.sh sessions resolve-denied --session SESSION_ID --owner keyless --without-history
+```
+
+`--with-history` or `--without-history` is required: with history the new owner can read the earlier messages, without them they stay stored but hidden. Each command shows what becomes visible to whom and asks before applying (`--yes` skips the question and is required in scripts). Changes are recorded in the admin audit log.
+
 ---
 
 ## Admin Panel

@@ -565,6 +565,57 @@ class ApiService:
         response.raise_for_status()
         return response.json()
     
+    # Chat session ownership
+    def _post_ownership_change(self, endpoint: str, data: dict[str, Any]) -> dict[str, Any]:
+        headers = self._get_auth_headers()
+        headers["Content-Type"] = "application/json"
+        response = self.api_client.post(endpoint, headers=headers, json_data=data)
+        if response.status_code in (400, 403, 409, 422, 503):
+            # The server explains why (wrong current owner, invalid owner, history unavailable).
+            try:
+                detail = response.json().get('detail')
+            except ValueError:
+                detail = response.text
+            if isinstance(detail, dict) and 'failed' in detail:
+                # A partly applied bulk change: say what changed and what was refused.
+                lines = [detail.get('message', 'Partly applied')]
+                lines += [f"  changed: {sid}" for sid in detail.get('changed', [])]
+                lines += [f"  refused: {f['session_id']}: {f['error']}" for f in detail['failed']]
+                detail = "\n".join(lines)
+            raise OrbitError(detail if isinstance(detail, str) else str(detail))
+        response.raise_for_status()
+        return response.json()
+
+    @handle_api_errors(operation_name="Preview session ownership release")
+    def preview_release_session_ownership(
+        self, history: str, session_id: str | None = None, all_keyed: bool = False
+    ) -> dict[str, Any]:
+        """Preview making keyed chat sessions keyless; the result carries the preview_token."""
+        return self._post_ownership_change("/admin/chat-sessions/release-ownership/preview", {
+            "session_id": session_id, "all_keyed": all_keyed, "history": history,
+        })
+
+    @handle_api_errors(operation_name="Release session ownership")
+    def release_session_ownership(self, preview_token: str) -> dict[str, Any]:
+        """Apply a previewed release (POST /admin/chat-sessions/release-ownership)."""
+        return self._post_ownership_change(
+            "/admin/chat-sessions/release-ownership", {"preview_token": preview_token}
+        )
+
+    @handle_api_errors(operation_name="Preview denied session resolution")
+    def preview_resolve_denied_session(self, session_id: str, owner: str, history: str) -> dict[str, Any]:
+        """Preview giving a denied chat session one owner; the result carries the preview_token."""
+        return self._post_ownership_change("/admin/chat-sessions/resolve-denied/preview", {
+            "session_id": session_id, "owner": owner, "history": history,
+        })
+
+    @handle_api_errors(operation_name="Resolve denied session")
+    def resolve_denied_session(self, preview_token: str) -> dict[str, Any]:
+        """Apply a previewed resolution (POST /admin/chat-sessions/resolve-denied)."""
+        return self._post_ownership_change(
+            "/admin/chat-sessions/resolve-denied", {"preview_token": preview_token}
+        )
+
     # Admin operations
     @handle_api_errors(operation_name="Reload adapters", custom_errors={
         404: "Adapter not found or is disabled in configuration",

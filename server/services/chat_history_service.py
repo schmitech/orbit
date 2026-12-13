@@ -54,6 +54,10 @@ class SessionOwnershipError(Exception):
     """Raised when an API key operates on a session owned by a different key."""
 
 
+class OwnershipChangeError(Exception):
+    """An admin ownership change was refused (wrong current owner, bad new owner)."""
+
+
 class ChatHistoryUnavailableError(Exception):
     """
     Chat history may not be served yet: the session-owner migration has not run, or
@@ -2132,6 +2136,139 @@ class ChatHistoryService:
             {"$inc": {"epoch": 1}, "$set": {"seq": 0, "inherited": [], "changed_at": datetime.now(UTC)}},
         )
         return bool(bumped)
+
+    # ------------------------------------------------------------------
+    # Admin ownership changes (orbit sessions release-ownership / resolve-denied)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_keyed_owner(owner: Optional[str]) -> bool:
+        return bool(owner) and (owner.startswith("key:") or owner.startswith("legacy:"))
+
+    async def keyed_session_ids(self) -> list[str]:
+        """Every session owned by an API key (key:<hash> or backfilled legacy:<masked>)."""
+        self._require_available()
+        records = await self.database_service.find_many(
+            self.owners_collection_name, {}, projection=["session_id", "owner"], limit=None
+        )
+        return sorted(r["session_id"] for r in records if self._is_keyed_owner(r.get("owner")))
+
+    def _check_ownership_change(
+        self, session: str, record: Optional[dict[str, Any]], action: str, new_owner: str
+    ) -> None:
+        if not record:
+            raise OwnershipChangeError(f"Session {session} has no owner record")
+        if action == "release" and not self._is_keyed_owner(record.get("owner")):
+            raise OwnershipChangeError(
+                f"Session {session} is not owned by an API key (owner: {record.get('owner')}); "
+                "only keyed sessions can be released (use resolve-denied for a denied session)"
+            )
+        if action == "resolve":
+            if record.get("owner") != OWNER_DENIED:
+                raise OwnershipChangeError(f"Session {session} is not denied (owner: {record.get('owner')})")
+            if new_owner != OWNER_KEYLESS and not (
+                new_owner.startswith("key:") and len(new_owner) == 68
+                and all(c in "0123456789abcdef" for c in new_owner[4:])
+            ):
+                raise OwnershipChangeError("The new owner must be keyless or key:<64 hex characters>")
+
+    async def preview_ownership_change(
+        self, session_id: str, action: str, new_owner: str, with_history: bool
+    ) -> dict[str, Any]:
+        """
+        What an ownership change of session_id would make visible, without changing
+        anything: the messages the current owner sees now (they become visible to the
+        new owner with history, and invisible to everyone without), and the number
+        of distinct writers among them (a denied session can hold several). Messages
+        are counted as history reads show them: one per message, its current version.
+
+        The preview carries the owner and epoch it describes; applying the change
+        with them as expected_owner/expected_epoch refuses a session that changed
+        since. Raises OwnershipChangeError if the change is not allowed.
+        """
+        record = await self._get_owner_record(session_id)
+        self._check_ownership_change(session_id, record, action, new_owner)
+        rows = self._latest_versions(await self.database_service.find_many(
+            self.collection_name,
+            self._visibility_filter(record),
+            projection=[*_VERSION_STUB_FIELDS, "api_key_hash", "api_key"],
+            limit=None,
+        ))
+        writers = {row.get("api_key_hash") or row.get("api_key") or "keyless" for row in rows}
+        return {
+            "session_id": session_id,
+            "old_owner": record["owner"],
+            "epoch": record["epoch"],
+            "new_owner": new_owner,
+            "messages": len(rows),
+            "writers": len(writers),
+            "visible_to_new_owner": len(rows) if with_history else 0,
+        }
+
+    async def change_session_owner(
+        self, session_id: str, action: str, new_owner: str, with_history: bool, changed_by: str,
+        expected_owner: Optional[str] = None, expected_epoch: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """
+        Give session_id a new owner, starting a new epoch (an admin action).
+
+        One conditional update on the owner record, matched on the owner, epoch and
+        seq read just before: once it lands the former owner can no longer reserve,
+        so it can neither add nor change anything the new owner sees. Retried when a
+        write moved seq in between. with_history inherits everything the former
+        owner could see (its inherited ranges plus {epoch, seq}), including writes it
+        had reserved whose rows arrive later; without history the old rows stay
+        stored but invisible. expected_owner/expected_epoch (from the preview) refuse
+        a session whose owner or epoch changed since: the admin approved what the
+        preview showed, not what the session became. Raises OwnershipChangeError if
+        not allowed, or if the record kept changing.
+        """
+        for _ in range(5):
+            record = await self._get_owner_record(session_id)
+            self._check_ownership_change(session_id, record, action, new_owner)
+            if (expected_owner is not None and record["owner"] != expected_owner) or (
+                expected_epoch is not None and int(record["epoch"]) != int(expected_epoch)
+            ):
+                raise OwnershipChangeError(
+                    f"Session {session_id} changed since the preview (owner {record['owner']}, "
+                    f"epoch {record['epoch']}); preview again"
+                )
+            inherited = (
+                [*(record.get("inherited") or []), {"epoch": record["epoch"], "max_seq": record["seq"]}]
+                if with_history else []
+            )
+            changed = await self.database_service.find_one_and_update(
+                self.owners_collection_name,
+                {
+                    "session_id": session_id,
+                    "owner": record["owner"],
+                    "epoch": record["epoch"],
+                    "seq": record["seq"],
+                },
+                {"$set": {
+                    "owner": new_owner,
+                    "epoch": int(record["epoch"]) + 1,
+                    "seq": 0,
+                    "inherited": inherited,
+                    "source": action,
+                    "changed_at": datetime.now(UTC),
+                    "changed_by": changed_by,
+                }},
+            )
+            if changed:
+                logger.info(
+                    "Session %s ownership changed by %s (%s): %s -> %s, history %s, inherited %s",
+                    session_id, changed_by, action, record["owner"], new_owner,
+                    "kept" if with_history else "hidden", inherited,
+                )
+                return {
+                    "session_id": session_id,
+                    "old_owner": record["owner"],
+                    "new_owner": new_owner,
+                    "history": "with" if with_history else "without",
+                    "inherited": inherited,
+                }
+        raise OwnershipChangeError(f"Session {session_id} kept changing; try again")
 
     async def _delete_rows_through_epoch(self, session_id: str, epoch: int) -> int:
         """

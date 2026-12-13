@@ -20,12 +20,11 @@ bypass. This item tracks them.
 
 ## Status (2026-12-13)
 
-§1 is being implemented in five stages, each reviewed before the next. Stages
-1–4 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stage 5 is
-pending. §2 and §3 have not started. Since stage 4, an upgraded server refuses
-chat history (503) until pre-v2.3 history has owner records, so a release no
-longer depends on operators remembering the migration; stage 5 is still needed
-to resolve `denied` sessions and to release ownership.
+§1 was implemented in five stages, each reviewed before the next. All five
+are done (unreleased, in `[UNRELEASED]` of the CHANGELOG). §2 and §3 have not
+started. An upgraded server refuses chat history (503) until pre-v2.3 history
+has owner records, so a release does not depend on operators remembering the
+migration.
 
 | Stage | Scope | Status |
 |-------|-------|--------|
@@ -33,7 +32,7 @@ to resolve `denied` sessions and to release ownership.
 | 2 | Ownership enforced at fetch time: access rules for keyed and keyless callers, visibility predicate, versions | **Done** |
 | 3 | Mutations: copy-on-write edits, epoch-bump deletes, version-aware trimming/retention, message-visibility checks on feedback and thread creation | **Done** |
 | 4 | Backfill migration (`orbit migrate session-owners`), completion marker and 503 gate, post-cutover legacy-write detection, `allow_default` + issued keys startup warning | **Done** |
-| 5 | Admin commands `release-ownership` / `resolve-denied`, audited | Pending |
+| 5 | Admin commands `release-ownership` / `resolve-denied`, audited | **Done** |
 
 ### Done in stage 1
 
@@ -242,6 +241,59 @@ to resolve `denied` sessions and to release ownership.
   the old-schema refusal, backfill end to end, dry run, resume, skipped
   sessions, second run, post-cutover legacy writes, the runner's `--yes`
   rule, the CLI command, the warning).
+
+### Done in stage 5
+
+- **Service.** `ChatHistoryService.change_session_owner()` applies an
+  ownership change as one conditional `find_one_and_update` matched on the
+  owner, epoch and seq just read, retried (up to 5 times) when a write moved
+  `seq`. `preview_ownership_change()` reports, per session, the messages the
+  current owner sees, how many distinct writers wrote them, and how many become
+  visible to the new owner. `keyed_session_ids()` lists `key:`/`legacy:`
+  sessions for `--all-keyed`. Refusals raise `OwnershipChangeError`.
+- **API.** Two steps per command, admin only (`require_admin`: the change
+  can expose a transcript). `POST /admin/chat-sessions/release-ownership/preview`
+  (`session_id` or `all_keyed`) and `.../resolve-denied/preview` (`session_id`,
+  `owner`) take a required `history` (`with`/`without`, no default; 422
+  otherwise) and return the preview plus a `preview_token`. `POST
+  /admin/chat-sessions/release-ownership` and `.../resolve-denied` take only
+  that token. A refused change is 409.
+- **Audit.** The apply routes are in the `AdminAuditMiddleware` route map.
+  The handler publishes the verified history choice, the new owner, and every
+  session changed (former owner, inherited ranges) and refused, with no cap;
+  the actor comes from the admin login. Previews change nothing and are not
+  audited, like other read-only admin calls.
+- **CLI.** `orbit sessions release-ownership (--session ID | --all-keyed)
+  (--with-history | --without-history) [--yes]` and `orbit sessions
+  resolve-denied --session ID --owner key:<hash>|keyless (--with-history |
+  --without-history) [--yes]`. argparse refuses a missing or double target or
+  history choice before any request. The command previews (table and totals),
+  then asks; without a terminal and without `--yes` it stops after the
+  preview.
+- **Review fixes (stage 5).**
+  - *Apply only what was previewed, for every caller.* The preview returns a
+    `preview_token`: an HMAC-signed payload of the operation, new owner,
+    history choice, exact targets (each session's owner and epoch), the admin
+    and an expiry (15 minutes). The signing key is generated once and kept in
+    `system_state` (`chat_session_ownership_preview_secret`), shared by all
+    workers. Applying takes only the token, so targets cannot be supplied
+    directly: a changed token is 400, another operation's token 400, another
+    admin's 403, an expired one 409. `change_session_owner(expected_owner=,
+    expected_epoch=)` refuses a target whose owner or epoch changed since, so a
+    keyed session created during the review is not released and one resolved
+    or deleted meanwhile is refused.
+  - *Partial results are audited.* Every target is attempted; the audit entry
+    lists every session changed and refused (`failed`), uncapped, and the
+    response is 409 with both lists.
+  - *Preview counts messages.* Versions are resolved (`_latest_versions()`)
+    before counting, so an edited message counts once, as reads show it.
+  - *Every target is shown.* The CLI lists all previewed sessions before asking.
+- Tests: `tests/test_services/test_session_ownership_admin.py` (release with
+  and without history, in-flight write across a release both ways, paused
+  delete across a release, retry when `seq` moves, refused releases, legacy
+  release, resolve denied both ways with preview, input validation, the
+  configuration transition cycle at service level, the API with dry run,
+  `--all-keyed`, 422 and 409, the audit record, and the CLI rules).
 
 ### Decisions taken during implementation
 

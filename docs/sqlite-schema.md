@@ -563,7 +563,7 @@ CREATE TABLE IF NOT EXISTS chat_session_owners (
 - `inherited` (TEXT): JSON-encoded list of `{"epoch": N, "max_seq": M}` ranges from earlier epochs whose rows the current owner may see. `[]` for a fresh claim
 - `source` (TEXT): How the record was last set: `claim`, `backfill`, `release` or `resolve`
 - `changed_at` (TEXT): ISO timestamp of the last ownership change
-- `changed_by` (TEXT): Admin who made the last ownership change; `NULL` for claims
+- `changed_by` (TEXT): Admin who made the last ownership change (`orbit migrate session-owners` for a backfill); `NULL` for claims
 
 **Indexes:** `session_id` is `UNIQUE` (`ChatHistoryService` also creates `idx_chat_session_owners_session_id` UNIQUE, which MongoDB needs for the same guarantee)
 
@@ -571,6 +571,13 @@ CREATE TABLE IF NOT EXISTS chat_session_owners (
 - No record and no `chat_history` rows: the write inserts the record (`epoch = 1`, `seq = 0`) with the caller as owner. If a concurrent write claimed first, the insert hits the unique constraint and the caller is judged against the winner's record
 - No record but `chat_history` rows exist: the record is read again first, since a concurrent first write may have claimed the session and written its row in between; if one now exists, the caller is judged against it. Otherwise the session is **refused for every caller** (fail closed) and logged — such a session is never claimable
 - A claim stands even if the message insert after it fails: the session is owned and empty, and only its owner can write the first turn
+
+**Ownership changes** (`ChatHistoryService.change_session_owner()`, admin only: `POST /admin/chat-sessions/release-ownership` and `/resolve-denied`, CLI `orbit sessions release-ownership` / `resolve-denied`):
+- One atomic update matched on the `owner`, `epoch` and `seq` just read (retried if a write moved `seq`): sets the new `owner`, `epoch + 1`, `seq = 0`, `source` (`release` / `resolve`), `changed_at`, `changed_by`. Once it lands the former owner can no longer reserve
+- With history, `inherited` becomes the previous ranges plus `{epoch, max_seq: seq}`, so the new owner sees everything the former owner saw (for a backfilled `denied` session: `{0, 0}`, every pre-v2.3 row). Without history it is `[]`: old rows stay stored but invisible
+- Release applies to `key:` and `legacy:` owners only, and sets `keyless`; resolve applies to `denied` only, and sets `keyless` or `key:<hash>`
+- Changes apply only to sessions previewed first: the preview returns a signed `preview_token` (operation, new owner, history choice, each session's `owner` and `epoch`, the admin, a 15-minute expiry), the apply request carries only that token, and a session whose owner or epoch changed since is refused. The signing key is the `system_state` row `chat_session_ownership_preview_secret`, created on first use
+- Recorded in `audit_admin_logs` (`admin.chat_session.release_ownership` / `resolve_denied`): actor, history choice, new owner, and per session the former owner and inherited ranges for every session changed, and the sessions refused, if any
 
 ---
 
@@ -960,9 +967,9 @@ CREATE TABLE IF NOT EXISTS system_state (
 ```
 
 **Fields:**
-- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py), `chat_session_owners_migrated` (session_owner_migration.py: chat history may be served; `value_text` holds the cutover time)
+- `id` (TEXT, PK): Row key. Rows: `server_paused` (pause_state.py), `api_key_pepper_fingerprint:<collection>` (api_key_service.py), `chat_session_owners_migrated` (session_owner_migration.py: chat history may be served; `value_text` holds the cutover time), `chat_session_ownership_preview_secret` (routes/admin/chat_history.py: key signing ownership-change previews; `value_text` holds 32 random bytes as hex)
 - `value` (INTEGER): Boolean value for `server_paused` (1=true, 0=false). `NULL` for other rows.
-- `value_text` (TEXT): String value for rows that aren't a boolean flag: the pepper fingerprint (first 16 hex chars of its SHA-256), used to detect pepper rotation across restarts, never the raw pepper itself; or the session-owner cutover time (ISO 8601). `NULL` for `server_paused`. Separate from `value` because the Postgres backend's `value` column is a strict `INTEGER` and rejects a hex string — see `docs/postgres-schema.md#system_state`.
+- `value_text` (TEXT): String value for rows that aren't a boolean flag: the pepper fingerprint (first 16 hex chars of its SHA-256), used to detect pepper rotation across restarts, never the raw pepper itself; the session-owner cutover time (ISO 8601); or the preview signing key. `NULL` for `server_paused`. Separate from `value` because the Postgres backend's `value` column is a strict `INTEGER` and rejects a hex string — see `docs/postgres-schema.md#system_state`.
 
 **Indexes:** none — the single-row PK lookup by `id` doesn't need one.
 

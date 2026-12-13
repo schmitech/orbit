@@ -63,6 +63,7 @@ from bin.orbit.commands.config import (
 )
 from bin.orbit.commands.admin import AdminReloadAdaptersCommand, AdminReloadTemplatesCommand
 from bin.orbit.commands.migrate import MigrateSessionOwnersCommand
+from bin.orbit.commands.sessions import SessionReleaseOwnershipCommand, SessionResolveDeniedCommand
 from bin.orbit.commands.quota import (
     QuotaGetCommand, QuotaSetCommand, QuotaResetCommand, QuotaReportCommand
 )
@@ -274,7 +275,21 @@ Report issues at: https://github.com/schmitech/orbit/issues
         # Offline database migrations
         self._add_migrate_commands(subparsers)
 
+        # Chat session ownership
+        self._add_sessions_commands(subparsers)
+
         return parser
+
+    def _add_sessions_commands(self, subparsers):
+        """Add chat-session ownership commands (admin, via the server API)."""
+        sessions_parser = subparsers.add_parser('sessions', help='Manage chat session ownership (admin)')
+        sessions_subparsers = sessions_parser.add_subparsers(
+            dest='sessions_command', help='Session ownership operations', required=True)
+        for cmd_cls in (SessionReleaseOwnershipCommand, SessionResolveDeniedCommand):
+            cmd = cmd_cls(self._get_api_service(), self.formatter)
+            sub = sessions_subparsers.add_parser(cmd.name, help=cmd.description)
+            cmd.add_arguments(sub)
+            sub.set_defaults(func=lambda args, cmd=cmd, cli=self: cli._update_command_services(cmd, args) or cmd.execute(args))
 
     def _add_migrate_commands(self, subparsers):
         """Add offline migration commands (run against the database, servers stopped)."""
