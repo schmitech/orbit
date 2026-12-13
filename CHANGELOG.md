@@ -2,8 +2,6 @@
 
 ## [2.3.0] - 2026-12-13
 
-> Session ownership and the keyless-lane fixes (§1–§3 of the [plan](docs/roadmap/complete/session-ownership-keyless-lanes.md)) are complete.
-
 ### Security
 - **Keyless callers can no longer read or write keyed chat sessions**: each session now has an owner record, and every read, write, edit and delete is checked against it, on chat, voice, A2A, threads and feedback. A change in ownership also cancels deletes and edits that were in progress. **Breaking:** keyless requests get 403 on sessions created with a key.
 - Edits are stored as new versions (message ids unchanged). A delete also removes the conversation's threads and generation memory, and feedback requires the message to be visible to the caller.
