@@ -43,7 +43,9 @@ class VideoGenerationStep(PipelineStep):
 
         prompt = context.message
         rewrite_sink: dict = {}
-        memory = await get_generation_memory(self.container, context.adapter_name, context.session_id)
+        memory = await get_generation_memory(
+            self.container, context.adapter_name, context.session_id, context.api_key
+        )
         logger.debug(
             "Video generation context: context_messages=%d, formatted_context_len=%d, has_memory=%s",
             len(context.context_messages),
@@ -87,6 +89,7 @@ class VideoGenerationStep(PipelineStep):
             await store_generation_memory(
                 self.container, context.adapter_name, context.session_id,
                 {"prompt": context.video_revised_prompt},
+                api_key=context.api_key,
             )
         except Exception as e:
             logger.error(f"Video generation failed: {e}", exc_info=True)

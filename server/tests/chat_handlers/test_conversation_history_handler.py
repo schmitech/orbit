@@ -91,7 +91,8 @@ class TestConversationHistoryHandler:
         assert context[0]['role'] == 'user'
         assert context[1]['role'] == 'assistant'
         mock_chat_history_service.get_context_messages.assert_awaited_once_with(
-            'session123', adapter_name='test_adapter', runtime_param_overrides=None, runtime_provider=None
+            'session123', adapter_name='test_adapter', runtime_param_overrides=None, runtime_provider=None,
+            api_key=None,
         )
 
     @pytest.mark.asyncio

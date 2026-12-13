@@ -365,7 +365,26 @@ def get_rewrite_prompt_config(container, kind: str) -> dict[str, Any]:
     return config.get('rewriters', {}).get(kind, {}) or {}
 
 
-async def get_generation_memory(container, adapter_name: str, session_id: Optional[str]) -> Optional[dict[str, Any]]:
+async def _generation_memory_thread_id(
+    container, adapter_name: str, session_id: str, api_key: Optional[str]
+) -> Optional[str]:
+    """The ThreadDatasetService thread id holding this caller's generation memory,
+    or None if the caller may not access the session. With chat history, memory is
+    scoped to the session's owner and epoch (see
+    ChatHistoryService.generation_memory_scope), so a delete or ownership change
+    makes it unreachable at once."""
+    history = container.get('chat_history_service') if container.has('chat_history_service') else None
+    if history is None or not getattr(history, 'enabled', False):
+        return generation_memory_key(adapter_name, session_id)
+    scope = await history.generation_memory_scope(session_id, api_key)
+    if scope is None:
+        return None
+    return generation_memory_key(adapter_name, session_id, scope)
+
+
+async def get_generation_memory(
+    container, adapter_name: str, session_id: Optional[str], api_key: Optional[str] = None
+) -> Optional[dict[str, Any]]:
     """Return the last stored generation memory (effective prompt/spec) for this
     adapter+session, so a follow-up like "add another dog" can be merged with
     what was actually generated last turn instead of re-running the rewrite LLM
@@ -382,10 +401,13 @@ async def get_generation_memory(container, adapter_name: str, session_id: Option
     if not dataset_service or not getattr(dataset_service, 'enabled', False):
         return None
     try:
+        thread_id = await _generation_memory_thread_id(container, adapter_name, session_id, api_key)
+        if thread_id is None:
+            return None
         # store_dataset() transforms thread_id -> dataset_key internally (cache-key
         # prefixing / db-key formatting) before storing; get_dataset() expects that
         # already-transformed key, so recompute the same deterministic transform here.
-        dataset_key = dataset_service._generate_dataset_key(generation_memory_key(adapter_name, session_id))
+        dataset_key = dataset_service._generate_dataset_key(thread_id)
         result = await dataset_service.get_dataset(dataset_key)
         return result[0] if result else None
     except Exception as e:  # noqa: BLE001 - best-effort generation-memory cache read, must degrade to no memory
@@ -745,7 +767,8 @@ def record_media_generation_usage(
 
 
 async def store_generation_memory(
-    container, adapter_name: str, session_id: Optional[str], memory: dict[str, Any]
+    container, adapter_name: str, session_id: Optional[str], memory: dict[str, Any],
+    api_key: Optional[str] = None,
 ) -> None:
     """Store this turn's effective generation prompt/spec for future follow-ups."""
     if not session_id or not adapter_name or not container.has('thread_dataset_service'):
@@ -754,8 +777,11 @@ async def store_generation_memory(
     if not dataset_service or not getattr(dataset_service, 'enabled', False):
         return
     try:
+        thread_id = await _generation_memory_thread_id(container, adapter_name, session_id, api_key)
+        if thread_id is None:
+            return
         await dataset_service.store_dataset(
-            thread_id=generation_memory_key(adapter_name, session_id),
+            thread_id=thread_id,
             query_context=memory,
             raw_results=[],
         )

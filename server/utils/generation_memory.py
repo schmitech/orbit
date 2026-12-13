@@ -13,5 +13,10 @@ drift apart.
 GENERATION_ADAPTER_TYPES = frozenset({'image_generation', 'video_generation', 'document_generation'})
 
 
-def generation_memory_key(adapter_name: str, session_id: str) -> str:
-    return f"genmem:{adapter_name}:{session_id}"
+def generation_memory_key(adapter_name: str, session_id: str, scope: str | None = None) -> str:
+    """Key of one adapter's generation memory in a session. scope is the session's
+    owner/epoch scope (ChatHistoryService.generation_memory_scope); None, without a
+    chat history service, gives the unscoped key."""
+    if scope is None:
+        return f"genmem:{adapter_name}:{session_id}"
+    return f"genmem:{adapter_name}:{session_id}:{scope}"

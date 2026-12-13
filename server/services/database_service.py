@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 # Collections whose list-valued fields the SQL backends store as JSON text.
 JSON_LIST_FIELDS: dict[str, tuple[str, ...]] = {
     'chat_session_owners': ('inherited',),
+    'chat_history': ('edit_keys',),
 }
 
 
@@ -407,6 +408,7 @@ class DatabaseService(ABC):
         content_field: str,
         budget: int,
         chars_per_token_estimate: int,
+        first_version_field: Optional[str] = None,
     ) -> dict[str, int]:
         """
         Delete a session's oldest messages once their accumulated token
@@ -419,7 +421,9 @@ class DatabaseService(ABC):
         `max(1, len(content_field) // chars_per_token_estimate)`, matching
         `_estimate_token_count()`'s exact semantics including Unicode
         codepoint length) until `budget` is exceeded, then deletes that
-        message and everything older.
+        message and everything older, including every message sharing its
+        timestamp (all versions of one message share their timestamp, so a
+        message's versions are always deleted together).
 
         Args:
             collection_name: Name of the collection/table
@@ -430,6 +434,13 @@ class DatabaseService(ABC):
                 this are deleted
             chars_per_token_estimate: Characters-per-token ratio for
                 estimating legacy rows with no stored token count
+            first_version_field: Optional field that is null on a message's
+                first version and names it on its later versions. Backends whose
+                delete is not one atomic statement delete first versions before
+                later ones, so a concurrent reader never sees a message's later
+                versions gone while its first version remains (see
+                ChatHistoryService._load_current). The SQL backends delete in one
+                statement and ignore it.
 
         Returns:
             `{"deleted_count": int, "tokens_removed": int}` — reflecting

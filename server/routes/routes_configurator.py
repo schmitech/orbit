@@ -1016,11 +1016,28 @@ class RouteConfigurator:
             # falls through to the parent-session check for threads without one.
             api_key = self._resolve_api_key(request)
 
+            chat_history_service = getattr(request.app.state, 'chat_history_service', None)
+
+            async def _require_parent_visible() -> None:
+                # A thread lives only as long as the message it was created from is
+                # visible: once that message is deleted or hidden by an ownership
+                # change the thread is gone, even before cleanup removes it.
+                if chat_history_service is None or not getattr(chat_history_service, 'enabled', False):
+                    return
+                try:
+                    visible = await chat_history_service.thread_parent_visible(thread_info, api_key)
+                except Exception as e:  # noqa: BLE001 - route handler must not crash; deny access on unexpected check failure
+                    logger.error("Parent visibility check failed for thread %s: %s", thread_id, e)
+                    raise HTTPException(status_code=403, detail="Access denied")
+                if not visible:
+                    raise HTTPException(status_code=404, detail="Thread not found or expired")
+
             owner_hash = thread_info.get('owner_api_key_hash')
             if owner_hash:
                 if owner_hash != hash_api_key(api_key):
                     logger.warning("Denied thread access for thread %s", thread_id)
                     raise HTTPException(status_code=403, detail="Access denied")
+                await _require_parent_visible()
                 return thread_info
 
             # Threads created before owner_api_key_hash existed carry no binding, so
@@ -1029,7 +1046,6 @@ class RouteConfigurator:
             # prevents the parent check from running is a denial, not a pass. Absent
             # history service, a missing parent id, or a lookup that raises all mean
             # ownership could not be established.
-            chat_history_service = getattr(request.app.state, 'chat_history_service', None)
             parent_session_id = thread_info.get('parent_session_id')
             if not chat_history_service or not parent_session_id:
                 logger.warning(
@@ -1055,6 +1071,7 @@ class RouteConfigurator:
                 )
                 raise HTTPException(status_code=403, detail="Access denied")
 
+            await _require_parent_visible()
             return thread_info
 
         @app.get("/api/threads/{thread_id}", operation_id="get_thread")
@@ -1132,6 +1149,23 @@ class RouteConfigurator:
                 raise HTTPException(status_code=400, detail="feedback_type must be 'up' or 'down'")
 
             await authorize_feedback_session(request, request_body.session_id)
+
+            # Owning the session is not enough: the message must be one the caller
+            # can see there (or in one of its threads), under the same rules as reads.
+            chat_history_service = getattr(request.app.state, 'chat_history_service', None)
+            if chat_history_service is not None and getattr(chat_history_service, 'enabled', False):
+                try:
+                    visible = await chat_history_service.feedback_message_visible(
+                        request_body.session_id, request_body.message_id, self._resolve_api_key(request)
+                    )
+                except SessionOwnershipError:
+                    # Ownership changed between the check above and the lookup.
+                    raise HTTPException(status_code=403, detail="Access denied")
+                except Exception:
+                    logger.exception("Failed to check feedback message visibility")
+                    raise HTTPException(status_code=503, detail="Session authorization is not available")
+                if not visible:
+                    raise HTTPException(status_code=404, detail="Message not found")
 
             try:
                 result = await feedback_service.submit_feedback(

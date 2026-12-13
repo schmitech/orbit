@@ -64,7 +64,9 @@ class DocumentGenerationStep(PipelineStep):
         fmt = self._resolve_format(context)
         logger.debug("Document generation: format=%s, adapter=%s", fmt, context.adapter_name)
 
-        memory = await get_generation_memory(self.container, context.adapter_name, context.session_id)
+        memory = await get_generation_memory(
+            self.container, context.adapter_name, context.session_id, context.api_key
+        )
         if self._references_unavailable_file(context, memory):
             context.set_error(
                 "I don't have access to the file or data you're referring to — either it "
@@ -101,6 +103,7 @@ class DocumentGenerationStep(PipelineStep):
         context.response = context.document_revised_prompt
         await store_generation_memory(
             self.container, context.adapter_name, context.session_id, {"spec": spec},
+            api_key=context.api_key,
         )
         logger.info("Document generated: format=%s, size=%d bytes", fmt, len(document_bytes))
         return context

@@ -653,3 +653,603 @@ async def test_winning_version_with_the_oldest_timestamp_is_found_in_a_large_ses
 async def _contents_all(history, session_id, api_key):
     messages = await history.get_conversation_history(session_id, limit=1000, api_key=api_key)
     return [m['content'] for m in messages]
+
+
+# --- Stage 3: mutations of existing history -----------------------------------
+
+async def _turn(history, session_id, api_key, user="q", assistant="a", **kwargs):
+    return await history.add_conversation_turn(
+        session_id=session_id, user_message=user, assistant_response=assistant, api_key=api_key, **kwargs
+    )
+
+
+def _release_with_history(record):
+    """Simulate `release-ownership --with-history` (stage 5) on an owner record."""
+    return {
+        'owner': 'keyless', 'epoch': record['epoch'] + 1, 'seq': 0,
+        'inherited': [*(record.get('inherited') or []), {'epoch': record['epoch'], 'max_seq': record['seq']}],
+    }
+
+
+def _api_key_service():
+    service = AsyncMock()
+    service.validate_api_key.return_value = (True, "adapter", None)
+    return service
+
+
+async def test_edit_is_copy_on_write_and_keeps_message_ids(services):
+    history, db = services
+    user_id, assistant_id = await _turn(history, "s1", KEY_A, "colors?", "red")
+
+    edited = await _turn(history, "s1", KEY_A, "fruits?", "apple", regenerate_of_message_id=assistant_id)
+
+    assert edited == (str(user_id), str(assistant_id))
+    messages = await history.get_conversation_history("s1", api_key=KEY_A)
+    assert [(m['message_id'], m['content']) for m in messages] == [(user_id, "fruits?"), (assistant_id, "apple")]
+    # The originals are still stored; the new versions share their timestamps.
+    rows = await _rows(db, "s1")
+    assert [r['content'] for r in rows] == ["colors?", "red", "fruits?", "apple"]
+    by_key = {}
+    for row in rows:
+        by_key.setdefault(str(row.get('message_key') or row['_id']), set()).add(row['timestamp'])
+    assert all(len(stamps) == 1 for stamps in by_key.values())
+
+
+async def test_regenerating_identical_content_twice_stores_two_versions(services):
+    """Versions never collide on the (session_id, message_hash) dedup index."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A)
+    for _ in range(2):
+        await _turn(history, "s1", KEY_A, regenerate_of_message_id=assistant_id)
+
+    assert len(await _rows(db, "s1")) == 6
+    assert await _contents(history, "s1", KEY_A) == ["q", "a"]
+
+
+async def test_any_version_id_resolves_to_the_current_version(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, assistant="v1")
+    await _turn(history, "s1", KEY_A, assistant="v2", regenerate_of_message_id=assistant_id)
+    version_id = next(r['_id'] for r in await _rows(db, "s1") if r['content'] == "v2")
+    await _turn(history, "s1", KEY_A, assistant="v3", regenerate_of_message_id=version_id)
+
+    for message_id in (assistant_id, version_id):
+        message = await history.get_visible_message("s1", message_id, KEY_A)
+        assert (message['_id'], message['content']) == (assistant_id, "v3")
+
+
+async def test_keyless_edit_of_keyed_session_is_refused(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A)
+
+    with pytest.raises(SessionOwnershipError):
+        await _turn(history, "s1", None, assistant="hijack", regenerate_of_message_id=assistant_id)
+    assert len(await _rows(db, "s1")) == 2
+
+
+async def test_edit_paused_before_reserving_is_refused_after_release(services):
+    """Release vs. paused edit: an edit authorized before a release, reserving after
+    it, stores nothing; the new owner still sees the original content."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "original")
+    reserve = history._reserve_seq
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause_then_reserve(*args, **kwargs):
+        paused.set()
+        await resume.wait()
+        return await reserve(*args, **kwargs)
+
+    history._reserve_seq = pause_then_reserve
+    edit = asyncio.create_task(_turn(history, "s1", KEY_A, "q", "edited", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    await _set_owner(db, "s1", **_release_with_history(await _owner(db, "s1")))
+    resume.set()
+
+    with pytest.raises(SessionOwnershipError):
+        await edit
+    history._reserve_seq = reserve
+    assert len(await _rows(db, "s1")) == 2
+    assert await _contents(history, "s1", None) == ["q", "original"]
+
+
+async def test_edit_reserved_before_release_stays_below_the_new_owners_edit(services):
+    """Variant: an edit that reserved before the release lands in the old epoch,
+    both halves together. It is visible under --with-history, and the new owner's
+    later edit wins."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "original")
+    reserve = history._reserve_seq
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def reserve_then_pause(*args, **kwargs):
+        reserved = await reserve(*args, **kwargs)
+        if not paused.is_set():
+            paused.set()
+            await resume.wait()
+        return reserved
+
+    history._reserve_seq = reserve_then_pause
+    edit = asyncio.create_task(_turn(history, "s1", KEY_A, "q2", "A's edit", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    await _set_owner(db, "s1", **_release_with_history(await _owner(db, "s1")))
+    resume.set()
+    await edit
+    history._reserve_seq = reserve
+    assert await _contents(history, "s1", None) == ["q2", "A's edit"]
+
+    await _turn(history, "s1", None, "q3", "new owner's edit", regenerate_of_message_id=assistant_id)
+    assert await _contents(history, "s1", None) == ["q3", "new owner's edit"]
+
+
+async def test_delete_paused_before_epoch_bump_removes_nothing_after_release(services):
+    history, db = services
+    await _turn(history, "s1", KEY_A)
+    await db.insert_one('conversation_threads', {
+        'parent_message_id': 'm', 'parent_session_id': 's1', 'thread_session_id': 's1-thread',
+        'adapter_name': 'adapter', 'query_context': '{}', 'dataset_key': 'k',
+        'created_at': datetime.now(UTC), 'expires_at': datetime.now(UTC),
+    })
+    start = history._start_new_epoch
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause_then_bump(*args):
+        paused.set()
+        await resume.wait()
+        return await start(*args)
+
+    history._start_new_epoch = pause_then_bump
+    delete = asyncio.create_task(
+        history.clear_conversation_history("s1", KEY_A, api_key_service=_api_key_service())
+    )
+    await paused.wait()
+    await _set_owner(db, "s1", **_release_with_history(await _owner(db, "s1")))
+    resume.set()
+
+    result = await delete
+    assert result['success'] is False and result['error'] == "Access denied"
+    assert len(await _rows(db, "s1")) == 2
+    assert len(await db.find_many('conversation_threads', {'parent_session_id': 's1'})) == 1
+    assert await _contents(history, "s1", None) == ["q", "a"]
+
+
+async def test_delete_hides_history_before_physical_cleanup(services):
+    history, db = services
+    await _turn(history, "s1", KEY_A, "old q", "old a")
+    cleanup = history._delete_rows_through_epoch
+
+    async def no_cleanup_yet(*args):
+        return 0
+
+    history._delete_rows_through_epoch = no_cleanup_yet
+    result = await history.clear_conversation_history("s1", KEY_A, api_key_service=_api_key_service())
+    assert result['success'] is True
+    assert len(await _rows(db, "s1")) == 2  # still stored, already invisible
+    assert await _contents(history, "s1", KEY_A) == []
+
+    # The owner keeps using the session id in the new epoch.
+    await _turn(history, "s1", KEY_A, "new q", "new a")
+    assert await _contents(history, "s1", KEY_A) == ["new q", "new a"]
+    assert await history.authorize_session("s1", KEY_B) is False
+
+    # Physical cleanup removes the old epoch only.
+    history._delete_rows_through_epoch = cleanup
+    assert await cleanup("s1", 1) == 2
+    assert await _contents(history, "s1", KEY_A) == ["new q", "new a"]
+
+
+async def test_delete_by_other_key_is_refused(services):
+    history, db = services
+    await _turn(history, "s1", KEY_A)
+
+    result = await history.clear_conversation_history("s1", KEY_B, api_key_service=_api_key_service())
+    assert result['error'] == "Access denied"
+    assert (await _owner(db, "s1"))['epoch'] == 1
+    assert len(await _rows(db, "s1")) == 2
+
+
+async def test_clear_session_history_starts_a_new_epoch(services):
+    history, db = services
+    await _turn(history, "s1", KEY_A)
+
+    assert await history.clear_session_history("s1") is True
+    owner = await _owner(db, "s1")
+    assert (owner['owner'], owner['epoch'], owner['seq']) == (f"key:{hash_api_key(KEY_A)}", 2, 0)
+    assert await _rows(db, "s1") == []
+
+
+async def test_trimming_removes_all_versions_of_a_message_together(services):
+    history, db = services
+    await _turn(history, "s1", KEY_A, "q1", "a1")
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q2", "a2")
+    await _turn(history, "s1", KEY_A, "q3", "a3")
+    for i in range(3):
+        await _turn(history, "s1", KEY_A, "q2", f"a2 v{i + 2}", regenerate_of_message_id=assistant_id)
+    for row in await _rows(db, "s1"):
+        await db.update_one('chat_history', {'_id': row['_id']}, {'$set': {'token_count': 10}})
+
+    # q3 and a3 fit; the budget runs out inside a2's versions.
+    await db.delete_messages_beyond_token_budget(
+        'chat_history', {'session_id': 's1'}, token_field='token_count', content_field='content',
+        budget=35, chars_per_token_estimate=4,
+    )
+
+    assert await _contents(history, "s1", KEY_A) == ["q3", "a3"]
+    assert not [r for r in await _rows(db, "s1") if r['content'].startswith("a2")]
+
+
+async def test_retention_expires_all_versions_of_a_message_together(services, monkeypatch):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "old q", "old a")
+    await _turn(history, "s1", KEY_A, "old q", "old a v2", regenerate_of_message_id=assistant_id)
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    for row in await _rows(db, "s1"):
+        await db.update_one('chat_history', {'_id': row['_id']}, {'$set': {'timestamp': old}})
+    await _turn(history, "s1", KEY_A, "new q", "new a")
+
+    async def stop(_seconds):
+        raise asyncio.CancelledError
+
+    history.retention_days = 30
+    monkeypatch.setattr("services.chat_history_service.asyncio.sleep", stop)
+    await history._cleanup_old_conversations()
+
+    assert [r['content'] for r in await _rows(db, "s1")] == ["new q", "new a"]
+
+
+async def test_feedback_message_visible_in_session_or_its_threads(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A)
+    _, thread_reply_id = await _turn(history, "s1-thread", KEY_A)
+    _, foreign_id = await _turn(history, "s2", KEY_B)
+    await db.insert_one('conversation_threads', {
+        'parent_message_id': str(assistant_id), 'parent_session_id': 's1', 'thread_session_id': 's1-thread',
+        'adapter_name': 'adapter', 'query_context': '{}', 'dataset_key': 'k',
+        'created_at': datetime.now(UTC), 'expires_at': datetime.now(UTC),
+    })
+
+    assert await history.feedback_message_visible("s1", assistant_id, KEY_A) is True
+    assert await history.feedback_message_visible("s1", thread_reply_id, KEY_A) is True
+    assert await history.feedback_message_visible("s1", foreign_id, KEY_A) is False
+    with pytest.raises(SessionOwnershipError):
+        await history.feedback_message_visible("s1", assistant_id, KEY_B)
+
+
+# --- Stage 3 review fixes ------------------------------------------------------
+
+async def _add_thread(db, session_id, parent_message_id, thread_session_id):
+    return await db.insert_one('conversation_threads', {
+        'parent_message_id': str(parent_message_id), 'parent_session_id': session_id,
+        'thread_session_id': thread_session_id, 'adapter_name': 'adapter', 'query_context': '{}',
+        'dataset_key': f'k-{thread_session_id}', 'created_at': datetime.now(UTC), 'expires_at': datetime.now(UTC),
+    })
+
+
+def _pause_before(obj, name):
+    """Replace obj.name with a version that pauses once before running it."""
+    original = getattr(obj, name)
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def wrapper(*args, **kwargs):
+        if not paused.is_set():
+            paused.set()
+            await resume.wait()
+        return await original(*args, **kwargs)
+
+    setattr(obj, name, wrapper)
+    return paused, resume
+
+
+async def test_delete_spares_threads_created_after_the_epoch_bump(services):
+    history, db = services
+    _, old_message = await _turn(history, "s1", KEY_A, "old q", "old a")
+    await _add_thread(db, "s1", old_message, "s1-old-thread")
+    paused, resume = _pause_before(history, "_message_ids_through_epoch")
+
+    delete = asyncio.create_task(history.clear_conversation_history("s1", KEY_A, api_key_service=_api_key_service()))
+    await paused.wait()
+    # Between the bump and the cleanup, the owner keeps going in the new epoch.
+    _, new_message = await _turn(history, "s1", KEY_A, "new q", "new a")
+    await _add_thread(db, "s1", new_message, "s1-new-thread")
+    resume.set()
+    assert (await delete)['success'] is True
+
+    threads = await db.find_many('conversation_threads', {'parent_session_id': 's1'})
+    assert [t['thread_session_id'] for t in threads] == ["s1-new-thread"]
+    assert await _contents(history, "s1", KEY_A) == ["new q", "new a"]
+
+
+async def test_thread_of_a_deleted_message_is_dead_before_cleanup(services):
+    history, _ = services
+    _, message = await _turn(history, "s1", KEY_A)
+    thread = {'parent_session_id': 's1', 'parent_message_id': str(message)}
+    assert await history.thread_parent_visible(thread, KEY_A) is True
+    assert await history.thread_parent_visible(thread, KEY_B) is False
+
+    async def no_cleanup_yet(*args, **kwargs):
+        return 0, {"threads_deleted": 0, "datasets_deleted": 0, "thread_messages_deleted": 0, "files_deleted": 0}
+
+    history._delete_bumped_session = no_cleanup_yet
+    assert (await history.clear_conversation_history("s1", KEY_A, api_key_service=_api_key_service()))['success']
+    assert await history.thread_parent_visible(thread, KEY_A) is False
+
+
+async def test_delete_of_a_session_without_owner_record_skips_the_cascade(services):
+    history, db = services
+    await _add_thread(db, "never-written", "m", "t")
+
+    result = await history.clear_conversation_history("never-written", KEY_A, api_key_service=_api_key_service())
+    assert result['success'] is True and result['deleted_threads'] == 0
+    assert len(await db.find_many('conversation_threads', {'parent_session_id': 'never-written'})) == 1
+
+
+class _MemoryContainer:
+    def __init__(self, **services):
+        self._services = services
+
+    def has(self, name):
+        return name in self._services
+
+    def get(self, name):
+        return self._services.get(name)
+
+
+async def test_generation_memory_is_scoped_to_owner_and_epoch(services):
+    from inference.pipeline.steps._utils import get_generation_memory, store_generation_memory
+
+    history, _ = services
+    history.config['adapters'] = [{'name': 'img', 'type': 'image_generation'}]
+    container = _MemoryContainer(thread_dataset_service=history.thread_dataset_service, chat_history_service=history)
+
+    # Memory stored before the first write (no record yet) is found after the claim.
+    await store_generation_memory(container, "img", "s1", {"prompt": "a dog"}, api_key=KEY_A)
+    await _turn(history, "s1", KEY_A)
+    assert await get_generation_memory(container, "img", "s1", KEY_A) == {"prompt": "a dog"}
+    # Other callers can neither read nor write it.
+    assert await get_generation_memory(container, "img", "s1", KEY_B) is None
+    assert await get_generation_memory(container, "img", "s1", None) is None
+
+    paused, resume = _pause_before(history, "_message_ids_through_epoch")
+    delete = asyncio.create_task(history.clear_conversation_history("s1", KEY_A, api_key_service=_api_key_service()))
+    await paused.wait()
+    # After the bump the old memory is already unreachable; new memory survives cleanup.
+    assert await get_generation_memory(container, "img", "s1", KEY_A) is None
+    await store_generation_memory(container, "img", "s1", {"prompt": "a cat"}, api_key=KEY_A)
+    resume.set()
+    assert (await delete)['success'] is True
+
+    assert await get_generation_memory(container, "img", "s1", KEY_A) == {"prompt": "a cat"}
+    old_key = history.thread_dataset_service._generate_dataset_key(
+        f"genmem:img:s1:{history._memory_scope(f'key:{hash_api_key(KEY_A)}', 1)}"
+    )
+    assert await history.thread_dataset_service.get_dataset(old_key) is None
+
+
+def _pause_on_insert(db, matches):
+    """Pause db.insert_one once, before inserting the first document matching matches()."""
+    original = db.insert_one
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def insert_one(collection, document, *args, **kwargs):
+        if collection == 'chat_history' and not paused.is_set() and matches(document):
+            paused.set()
+            await resume.wait()
+        return await original(collection, document, *args, **kwargs)
+
+    db.insert_one = insert_one
+    return paused, resume
+
+
+async def test_edit_and_regenerate_commits_both_halves_across_a_release(services):
+    """Both versions are reserved together, so a release landing between their
+    inserts neither refuses the edit nor splits it: under --with-history the new
+    owner sees the edited prompt with its reply."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    paused, resume = _pause_on_insert(db, lambda doc: doc.get('content') == "edited a")
+
+    edit = asyncio.create_task(_turn(history, "s1", KEY_A, "edited q", "edited a", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    await _set_owner(db, "s1", **_release_with_history(await _owner(db, "s1")))
+    resume.set()
+    await edit
+
+    assert await _contents(history, "s1", None) == ["edited q", "edited a"]
+
+
+async def test_concurrent_edits_never_mix_prompt_and_reply(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    paused, resume = _pause_on_insert(db, lambda doc: doc.get('content') == "R1 q")
+
+    first = asyncio.create_task(_turn(history, "s1", KEY_A, "R1 q", "R1 a", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    await _turn(history, "s1", KEY_A, "R2 q", "R2 a", regenerate_of_message_id=assistant_id)
+    resume.set()
+    await first
+
+    # R1 reserved first, so R2 wins both halves whatever the insert order.
+    assert await _contents(history, "s1", KEY_A) == ["R2 q", "R2 a"]
+
+
+async def test_edit_cannot_recreate_a_message_removed_by_cleanup(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "old q", "old a")
+    original = db.insert_one
+    trimmed = False
+
+    async def trim_then_insert(collection, document, *args, **kwargs):
+        nonlocal trimmed
+        if collection == 'chat_history' and document.get('message_key') and not trimmed:
+            trimmed = True
+            await db.delete_many('chat_history', {'session_id': 's1', 'message_key': None})
+        return await original(collection, document, *args, **kwargs)
+
+    db.insert_one = trim_then_insert
+    _, new_assistant_id = await _turn(
+        history, "s1", KEY_A, "edited q", "edited a", regenerate_of_message_id=assistant_id
+    )
+    db.insert_one = original
+
+    # No version of the removed message survives; the edit became a new turn.
+    assert str(new_assistant_id) != str(assistant_id)
+    assert not [r for r in await _rows(db, "s1") if r.get('message_key')]
+    assert await _contents(history, "s1", KEY_A) == ["edited q", "edited a"]
+    assert await history.get_visible_message("s1", assistant_id, KEY_A) is None
+
+
+async def test_current_version_never_returns_a_superseded_version(services):
+    """If cleanup removes the newest version between the snapshot and the row load,
+    the message is gone: the superseded original is not returned instead."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "v1")
+    await _turn(history, "s1", KEY_A, "q", "v2", regenerate_of_message_id=assistant_id)
+    original = db.find_many
+
+    async def find_many(collection, query, *args, **kwargs):
+        rows = await original(collection, query, *args, **kwargs)
+        if 'role' in (kwargs.get('projection') or []):
+            await db.delete_many('chat_history', {'session_id': 's1', 'content': 'v2'})
+        return rows
+
+    db.find_many = find_many
+    assert await history.get_visible_message("s1", assistant_id, KEY_A) is None
+
+
+# --- Stage 3 review fixes, round 2 ---------------------------------------------
+
+async def test_a_half_inserted_edit_shows_neither_half(services):
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    paused, resume = _pause_on_insert(db, lambda doc: doc.get('content') == "edited a")
+
+    edit = asyncio.create_task(_turn(history, "s1", KEY_A, "edited q", "edited a", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    # The prompt version is stored, the reply version not yet: readers see the old turn.
+    assert [r['content'] for r in await _rows(db, "s1")][-1] == "edited q"
+    assert await _contents(history, "s1", KEY_A) == ["q", "a"]
+    context, _ = await history.get_context_messages("s1", api_key=KEY_A)
+    assert [m['content'] for m in context] == ["q", "a"]
+    resume.set()
+    await edit
+
+    assert await _contents(history, "s1", KEY_A) == ["edited q", "edited a"]
+
+
+async def test_an_edit_left_half_done_by_a_dead_worker_stays_invisible(services):
+    history, db = services
+    user_id, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    record = await history._get_owner_record("s1")
+    epoch, seq = await history._reserve_seq("s1", record, KEY_A, count=2)
+    user_row = next(r for r in await _rows(db, "s1") if r['content'] == "q")
+    await db.insert_one('chat_history', {
+        'session_id': 's1', 'role': 'user', 'content': 'orphaned half', 'timestamp': user_row['timestamp'],
+        'owner_epoch': epoch, 'owner_seq': seq - 1, 'message_key': str(user_id),
+        'edit_id': f"{epoch}:{seq}", 'edit_keys': [str(user_id), str(assistant_id)],
+    })
+
+    assert await _contents(history, "s1", KEY_A) == ["q", "a"]
+    assert (await history.get_visible_message("s1", user_id, KEY_A))['content'] == "q"
+
+
+async def test_a_version_of_a_removed_message_is_never_visible(services):
+    """An edit racing a trim may store its version after the message is gone: it
+    is invisible from the moment it lands, not only once the edit removes it."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    _ = await _turn(history, "s1", KEY_A, "q2", "a2")
+    paused, resume = _pause_before(history.database_service, "count_strict")
+
+    edit = asyncio.create_task(_turn(history, "s1", KEY_A, "q", "a edited", regenerate_of_message_id=assistant_id))
+    await paused.wait()
+    # Cleanup removed the first turn before the edit's own check ran.
+    await db.delete_many('chat_history', {'session_id': 's1', 'content': 'q'})
+    await db.delete_many('chat_history', {'session_id': 's1', 'content': 'a'})
+    assert await _contents(history, "s1", KEY_A) == ["q2", "a2"]
+    assert await history.get_visible_message("s1", assistant_id, KEY_A) is None
+    resume.set()
+    await edit
+
+
+def _stale_stub_scan(db, keep):
+    """Make stub scans (projected reads) return only the stubs keep() accepts,
+    as a cursor without snapshot isolation may when rows are deleted under it."""
+    original = db.find_many
+
+    async def find_many(collection, query, *args, **kwargs):
+        rows = await original(collection, query, *args, **kwargs)
+        if kwargs.get('projection'):
+            rows = [row for row in rows if keep(row)]
+        return rows
+
+    db.find_many = find_many
+
+
+@pytest.mark.parametrize("versions", [1, 2])
+async def test_a_stale_scan_never_returns_superseded_text(services, versions):
+    """Cleanup deletes a message's first version before its later versions. A scan
+    that missed the newest version (deleted under it) chose an older one; the
+    final load finds the first version already gone, so the message reads as
+    removed instead of showing superseded text."""
+    history, db = services
+    _, assistant_id = await _turn(history, "s1", KEY_A, "q", "v1")
+    for i in range(versions):
+        await _turn(history, "s1", KEY_A, "q", f"v{i + 2}", regenerate_of_message_id=assistant_id)
+    newest = f"v{versions + 1}"
+    rows = await _rows(db, "s1")
+    newest_id = next(r['_id'] for r in rows if r['content'] == newest)
+
+    # Retention is midway: first versions are gone, later versions not yet.
+    await db.delete_many('chat_history', {'session_id': 's1', 'message_key': None})
+    _stale_stub_scan(db, lambda row: str(row['_id']) != str(newest_id))
+
+    assert await history.get_visible_message("s1", assistant_id, KEY_A) is None
+    assert await _contents(history, "s1", KEY_A) == []
+
+
+async def test_retention_deletes_first_versions_before_later_ones(services):
+    history, db = services
+    original = db.delete_many
+    calls = []
+
+    async def delete_many(collection, query, *args, **kwargs):
+        calls.append(query)
+        return await original(collection, query, *args, **kwargs)
+
+    db.delete_many = delete_many
+    await history._delete_first_versions_first({'session_id': 's1'})
+    assert calls == [{'session_id': 's1', 'message_key': None}, {'session_id': 's1'}]
+
+
+async def test_a_stale_scan_keeps_a_completed_edit_whose_prompt_was_removed(services):
+    """Retention removed the prompt (first version, then its edited version) while
+    the reply survived the cutoff. A scan without snapshot isolation captured the
+    prompt's first version but missed its edited version: the reply's edit then
+    looks unfinished. The final load finds the prompt gone, so the edit counts and
+    the reply shows its edited text, never the superseded one."""
+    history, db = services
+    user_id, assistant_id = await _turn(history, "s1", KEY_A, "q", "a")
+    await _turn(history, "s1", KEY_A, "edited q", "edited a", regenerate_of_message_id=assistant_id)
+    rows = await _rows(db, "s1")
+    edited_prompt = next(r['_id'] for r in rows if r['content'] == "edited q")
+    original_find_many = db.find_many
+    stale = await original_find_many(
+        'chat_history', {'session_id': 's1'}, limit=None, projection=['message_key', 'edit_id', 'edit_keys',
+                                                                      'owner_epoch', 'owner_seq', 'timestamp', 'role']
+    )
+
+    # Retention, first versions first: the prompt and then its edited version.
+    await db.delete_many('chat_history', {'_id': user_id})
+    await db.delete_many('chat_history', {'_id': edited_prompt})
+
+    async def find_many(collection, query, *args, **kwargs):
+        if kwargs.get('projection'):
+            # The scan saw the prompt's first version, then missed its edited version.
+            return [dict(row) for row in stale if str(row['_id']) != str(edited_prompt)]
+        return await original_find_many(collection, query, *args, **kwargs)
+
+    db.find_many = find_many
+    assert await _contents(history, "s1", KEY_A) == ["edited a"]
+    assert (await history.get_visible_message("s1", assistant_id, KEY_A))['content'] == "edited a"
+    context, _ = await history.get_context_messages("s1", api_key=KEY_A)
+    assert [m['content'] for m in context] == ["edited a"]

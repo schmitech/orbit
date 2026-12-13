@@ -18,11 +18,11 @@ bypass. This item tracks them.
 2. **Shipped realtime adapters don't opt out of the keyless lane.**
 3. **`requires_api_key_validation` now carries two unrelated meanings.**
 
-## Status (2026-12-12)
+## Status (2026-12-13)
 
 §1 is being implemented in five stages, each reviewed before the next. Stages
-1–2 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stages 3–5 are
-pending. §2 and §3 have not started. **Do not release stages 1–2 on their
+1–3 are done (unreleased, in `[UNRELEASED]` of the CHANGELOG); stages 4–5 are
+pending. §2 and §3 have not started. **Do not release stages 1–3 on their
 own:** existing sessions have no owner record until the stage 4 migration, so
 they are refused for every caller (fail closed).
 
@@ -30,7 +30,7 @@ they are refused for every caller (fail closed).
 |-------|-------|--------|
 | 1 | Owner records, atomic first-owner claim, write reservation and row stamping | **Done** |
 | 2 | Ownership enforced at fetch time: access rules for keyed and keyless callers, visibility predicate, versions | **Done** |
-| 3 | Mutations: copy-on-write edits, epoch-bump deletes, version-aware trimming/retention, message-visibility checks on feedback and thread creation | Pending |
+| 3 | Mutations: copy-on-write edits, epoch-bump deletes, version-aware trimming/retention, message-visibility checks on feedback and thread creation | **Done** |
 | 4 | Backfill migration (`orbit migrate session-owners`), completion marker and 503 gate, post-cutover legacy-write detection, `allow_default` + issued keys startup warning | Pending |
 | 5 | Admin commands `release-ownership` / `resolve-denied`, audited | Pending |
 
@@ -87,6 +87,96 @@ they are refused for every caller (fail closed).
   invisibility, release with/without history and legacy reads (simulated by
   editing the owner record until stage 5), versions vs. limits and budgets.
 
+### Done in stage 3
+
+- **Copy-on-write edits.** `add_conversation_turn(...,
+  regenerate_of_message_id=...)` authorizes against the owner record, finds
+  the message's current visible version, and stores each new text as a new
+  row (`_store_version()`): same `message_key` and original timestamp,
+  reserved and stamped like an insert, `message_hash` unique per reservation
+  (`version:<key>:<epoch>:<seq>`) so versions never hit the
+  `(session_id, message_hash)` dedup index. The in-place
+  `_replace_message_content()` and its `replace_*_message()` wrappers are
+  removed. A keyless or foreign edit raises `SessionOwnershipError` instead of
+  silently falling back to an insert.
+- **Deletes are epoch bumps.** `clear_conversation_history()` applies the
+  access rules, then `_start_new_epoch()`:
+  `find_one_and_update({session_id, owner, epoch: E}, {$inc: {epoch: 1},
+  $set: {seq: 0, inherited: []}})`. Only if it matched are rows stamped at or
+  before `E` (and unstamped rows) removed, then the cascade runs; rows the
+  owner writes in the new epoch meanwhile survive. `clear_session_history()`
+  (no caller) bumps whichever owner holds the record. The row-based
+  `_api_key_owns_session()` is removed.
+- **Trimming and retention.** All versions of a message share its timestamp,
+  and `delete_messages_beyond_token_budget()` now cuts by timestamp alone
+  (`timestamp <= boundary`) on all three backends, so a message's versions are
+  always trimmed together (before, ties were broken by id, which is random on
+  SQL backends). Retention already cuts by timestamp.
+- **Message references.** `get_visible_message()` resolves any id of a
+  message (its logical id or a version's id) to the current visible version,
+  returned under the logical id; history and context also return versions
+  under their logical ids. `POST /api/feedback` requires the message to be
+  visible to the caller in the session or one of its threads
+  (`feedback_message_visible()`), else 404.
+- Tests: paused edit before/after reserving across a release, paused delete
+  across a release (rows and threads untouched), delete visibility before
+  physical cleanup, delete by another key, trimming and retention with
+  versions, identical-content versions, version-id resolution, feedback
+  visibility (service and route).
+
+**Review fixes (stage 3):**
+
+- **Delete cascade scoped to the epoch bump.** Threads and generation memory
+  carry no stamps, so they are tied to what is stamped: a thread belongs to
+  the message it was created from and is usable only while that message is
+  visible (`thread_parent_visible()`, checked by the thread routes and the
+  chat pipeline; 404 otherwise). After the bump the delete collects the ids of
+  the rows it covered and removes only threads whose parent message is among
+  them. Generation memory is keyed by the session's owner and epoch
+  (`generation_memory_scope()`), so the bump makes it unreachable and cleanup
+  removes only the old scope's key. A delete of a session without an owner
+  record no longer runs the cascade.
+- **Edits commit as one turn.** One reservation (`_reserve_seq(count=2)`)
+  covers the prompt and reply versions (`_store_edit()`): a release between
+  their inserts neither refuses nor splits the edit, and of two concurrent
+  edits one wins both halves.
+- **Edits cannot recreate trimmed messages.** After inserting, `_store_edit()`
+  checks every versioned row still exists; if cleanup removed one, the new
+  versions are deleted again and the edit falls back to a new turn. Any
+  cleanup after the check removes the versions with the message (same
+  timestamp, same epoch).
+- **Consistent version resolution.** `_current_version()` resolves the
+  reference and the newest version from one read of the session's visible
+  stubs, then loads that version by its own id: a concurrent cleanup can make
+  the message disappear (None), never return a superseded version.
+
+**Review fixes, round 2 (stage 3):**
+
+- **Edits appear whole.** Version rows carry `edit_id` and `edit_keys` (new
+  `chat_history` columns). `_latest_versions()` counts a version only if every
+  message of its edit has its version of that edit among the read rows (or is
+  itself gone), so a read between an edit's inserts, or after a worker died
+  mid-edit, shows the previous prompt and reply.
+- **Versions never recreate a removed message.** A version counts only if its
+  message's first version is among the read rows. An edit racing a trim is
+  invisible from the moment it lands; the post-insert check in `_store_edit()`
+  now only tidies up and falls back to a new turn.
+- **MongoDB scans without snapshot isolation.** Retention
+  (`_delete_first_versions_first()`) and MongoDB trimming
+  (`first_version_field`) delete every message's first version before its
+  later versions, and reads load the chosen rows together with their first
+  versions (`_load_current()`), dropping a version whose first version is
+  gone. A scan that missed a newer version deleted under it therefore finds
+  the message removed, never shows superseded text. Covered by tests that
+  simulate the stale scan on SQLite; not reproduced on a live MongoDB.
+- **Paired message removed under a stale scan (round 3).** Retention can
+  remove an edited prompt (first version, then its version) while the reply
+  survives the cutoff; a scan that captured the prompt but missed its version
+  rejected the reply's completed edit. `_latest_versions()` now keeps such
+  blocked newer versions (`_blocked_newer`, with the messages that blocked
+  them), and `_load_current()` loads them with the blockers' first versions in
+  the same final read: if a blocker is gone, the newer version wins.
+
 ### Decisions taken during implementation
 
 - **Open question (below): `allow_default` + issued keys → startup warning.**
@@ -106,17 +196,29 @@ they are refused for every caller (fail closed).
 - **First versions carry no `message_key`**: a row's logical message is
   `message_key`, or its own id. No id is generated before insert, and
   pre-upgrade rows need no key.
-- **Stage 3 must keep a version's original timestamp** when inserting edit
-  rows, so history order is unchanged (versions are already resolved by
-  stamp, not timestamp, so correctness does not depend on it).
-
-### Left open by stages 1–2 (stage 3)
-
-- `clear_conversation_history()` still uses the row-based
-  `_api_key_owns_session()` check and skips it for keyless callers.
-- `_replace_message_content()` still updates rows in place.
-- `get_visible_message()` does not yet reject a superseded version, and
-  `/api/feedback` does not check message visibility.
+- **Versions keep the original timestamp**, so history order is unchanged
+  and trimming/retention, which cut by timestamp, remove a message's versions
+  together.
+- **Message ids stay stable across edits.** Clients keep addressing a message
+  by the id it was first stored under (regenerate, feedback, threads), as
+  with in-place edits, so reads present versions under their logical id. A
+  superseded version's id is therefore *resolved to the current version*
+  rather than rejected: no reference ever reaches superseded content.
+- **Feedback on thread replies.** OrbitChat sends feedback on a thread reply
+  under the parent session id, while the reply is stored under the thread's
+  session, so the message check also looks in the session's threads.
+- **Trimming counts superseded versions.** The budget walk still sums every
+  stored row, so a heavily edited session is trimmed somewhat earlier than its
+  visible content alone would require. Conservative, not a leak.
+- **Deletes still require an API key** (unchanged route behaviour); a keyless
+  owner of a keyless session cannot delete it.
+- **Generation memory under the old unscoped key is not migrated.** With chat
+  history, memory is read only under the owner/epoch-scoped key, so the first
+  generation follow-up after upgrading starts without memory. Deletes still
+  remove the unscoped key.
+- **No multi-row transactions needed.** Edit atomicity and the
+  no-recreation rule are enforced on read, so they hold on every backend and
+  across worker crashes: see "Review fixes, round 2" above.
 
 ## 1. Keyless access to keyed sessions
 

@@ -221,3 +221,39 @@ class TestKeylessCaller:
         assert client.get("/api/threads/t1").status_code == 200
         assert client.delete("/api/threads/t1").status_code == 200
         assert svc.deleted == ['t1']
+
+
+class _ParentVisibilityHistory(FakeChatHistoryService):
+    """An enabled history service that also answers the parent-message check."""
+    enabled = True
+
+    def __init__(self, parent_visible=True, error=None):
+        super().__init__()
+        self._parent_visible = parent_visible
+        self._error = error
+
+    async def thread_parent_visible(self, thread_info, api_key):
+        if self._error:
+            raise self._error
+        return self._parent_visible
+
+
+class TestParentMessageVisibility:
+    """A thread lives only as long as the message it was created from is visible."""
+
+    def test_live_parent_allows_access(self):
+        app, _ = _build_app(_bound_thread(), _ParentVisibilityHistory(parent_visible=True))
+        assert TestClient(app).get("/api/threads/t1", headers={"X-API-Key": KEY_A}).status_code == 200
+
+    def test_deleted_parent_makes_thread_not_found(self):
+        app, thread_service = _build_app(_bound_thread(), _ParentVisibilityHistory(parent_visible=False))
+        client = TestClient(app)
+        assert client.get("/api/threads/t1", headers={"X-API-Key": KEY_A}).status_code == 404
+        assert client.delete("/api/threads/t1", headers={"X-API-Key": KEY_A}).status_code == 404
+        assert thread_service.deleted == []
+
+    def test_check_failure_denies(self):
+        app, _ = _build_app(_bound_thread(), _ParentVisibilityHistory(error=RuntimeError("db down")))
+        r = TestClient(app).get("/api/threads/t1", headers={"X-API-Key": KEY_A})
+        assert r.status_code == 403
+        assert "db down" not in r.text

@@ -45,7 +45,9 @@ class ImageGenerationStep(PipelineStep):
         # previous turn's generation prompt (for follow-up refinements) if available.
         prompt = context.message
         rewrite_sink: dict = {}
-        memory = await get_generation_memory(self.container, context.adapter_name, context.session_id)
+        memory = await get_generation_memory(
+            self.container, context.adapter_name, context.session_id, context.api_key
+        )
         logger.debug(
             "Image generation context: context_messages=%d, formatted_context_len=%d, has_memory=%s",
             len(context.context_messages),
@@ -92,6 +94,7 @@ class ImageGenerationStep(PipelineStep):
             await store_generation_memory(
                 self.container, context.adapter_name, context.session_id,
                 {"prompt": context.image_revised_prompt},
+                api_key=context.api_key,
             )
         except Exception as e:
             logger.error(f"Image generation failed: {e}", exc_info=True)

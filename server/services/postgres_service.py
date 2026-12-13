@@ -292,7 +292,9 @@ class PostgresService(DatabaseService):
                     token_count INTEGER,
                     owner_epoch INTEGER,
                     owner_seq INTEGER,
-                    message_key TEXT
+                    message_key TEXT,
+                    edit_id TEXT,
+                    edit_keys TEXT
                 )
             ''',
             'chat_session_owners': '''
@@ -1576,6 +1578,7 @@ class PostgresService(DatabaseService):
         content_field: str,
         budget: int,
         chars_per_token_estimate: int,
+        first_version_field: Optional[str] = None,
     ) -> dict[str, int]:
         if not self._initialized:
             await self.initialize()
@@ -1616,11 +1619,14 @@ class PostgresService(DatabaseService):
                 if not boundary:
                     return {"deleted_count": 0, "tokens_removed": 0}
 
+                # Cut by timestamp alone: every row sharing the boundary's timestamp
+                # goes with it. All versions of one message share its timestamp, so
+                # they are trimmed together and an older version can never outlive
+                # the newest.
                 b_ts = boundary["timestamp"]
-                b_id = boundary["id"]
 
-                delete_predicate = '(timestamp < %s OR (timestamp = %s AND id <= %s))'
-                delete_params = (b_ts, b_ts, b_id)
+                delete_predicate = 'timestamp <= %s'
+                delete_params = (b_ts,)
 
                 # DELETE ... RETURNING computes and deletes in one atomic
                 # statement — deleted_count/tokens_removed are derived only

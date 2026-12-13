@@ -699,8 +699,8 @@ async def test_append_to_foreign_session_is_refused(chat_history_services):
 
   # The session is untouched, so it still has exactly one owner.
   assert len(await db.find_many('chat_history', {'session_id': session_a})) == 2
-  assert await chat_history._api_key_owns_session(session_a, key_a) is True
-  assert await chat_history._api_key_owns_session(session_a, key_b) is False
+  assert await chat_history.authorize_session(session_a, key_a) is True
+  assert await chat_history.authorize_session(session_a, key_b) is False
 
 
 @pytest.mark.asyncio
@@ -918,9 +918,13 @@ async def test_thread_owner_hash_binds_thread_to_parent_owner(chat_history_servi
     def __init__(self, container):
       self.container = container
 
+  _, parent_message_id = await services['chat_history'].add_conversation_turn(
+    session_id='parent-sess-1', user_message='q', assistant_response='a', api_key=key_a
+  )
   thread_info = {
     'thread_session_id': 'thread-sess-1',
     'parent_session_id': 'parent-sess-1',
+    'parent_message_id': str(parent_message_id),
     'owner_api_key_hash': hash_api_key(key_a),
   }
 
@@ -940,6 +944,14 @@ async def test_thread_owner_hash_binds_thread_to_parent_owner(chat_history_servi
       session_id='parent-sess-1', api_key=key_b, thread_id='t1'
     )
   assert exc.value.status_code == 403
+
+  # Once the parent message is deleted, the thread is gone for its owner too.
+  assert await services['chat_history'].clear_session_history('parent-sess-1') is True
+  with pytest.raises(HTTPException) as exc:
+    await svc.authorize_session_access(
+      session_id='parent-sess-1', api_key=key_a, thread_id='t1'
+    )
+  assert exc.value.status_code == 404
 
 
 @pytest.mark.asyncio

@@ -676,6 +676,7 @@ class MongoDBService(DatabaseService):
         content_field: str,
         budget: int,
         chars_per_token_estimate: int,
+        first_version_field: Optional[str] = None,
     ) -> dict[str, int]:
         if not self._initialized:
             await self.initialize()
@@ -728,15 +729,12 @@ class MongoDBService(DatabaseService):
                 return {"deleted_count": 0, "tokens_removed": 0}
 
             boundary = boundary_docs[0]
+            # Cut by timestamp alone: every document sharing the boundary's timestamp
+            # goes with it. All versions of one message share its timestamp, so they
+            # are trimmed together and an older version can never outlive the newest.
             b_ts = boundary["timestamp"]
-            b_id = boundary["_id"]
 
-            delete_predicate = {
-                "$or": [
-                    {"timestamp": {"$lt": b_ts}},
-                    {"timestamp": b_ts, "_id": {"$lte": b_id}},
-                ]
-            }
+            delete_predicate = {"timestamp": {"$lte": b_ts}}
             delete_query = {"$and": [converted_filter, delete_predicate]}
 
             tally_pipeline = [
@@ -752,8 +750,16 @@ class MongoDBService(DatabaseService):
                 # different set of rows than deleted_count.
                 tally_docs = await collection.aggregate(tally_pipeline, session=session).to_list(length=1)
                 tokens_removed = int(tally_docs[0]["total_tokens"]) if tally_docs else 0
+                deleted_count = 0
+                # First versions before later versions (see first_version_field).
+                if first_version_field:
+                    first = await collection.delete_many(
+                        {"$and": [delete_query, {first_version_field: None}]}, session=session
+                    )
+                    deleted_count += first.deleted_count
                 result = await collection.delete_many(delete_query, session=session)
-                return {"deleted_count": result.deleted_count, "tokens_removed": tokens_removed}
+                deleted_count += result.deleted_count
+                return {"deleted_count": deleted_count, "tokens_removed": tokens_removed}
 
             try:
                 return await self.execute_transaction(_tally_and_delete)
@@ -779,8 +785,16 @@ class MongoDBService(DatabaseService):
                 deleted_count = 0
                 tokens_removed = 0
                 projection = {token_field: 1, content_field: 1}
+                # First versions before later versions (see first_version_field).
+                walk_queries = [delete_query]
+                if first_version_field:
+                    walk_queries.insert(0, {"$and": [delete_query, {first_version_field: None}]})
                 while True:
-                    doc = await collection.find_one_and_delete(delete_query, projection=projection)
+                    doc = None
+                    for walk_query in walk_queries:
+                        doc = await collection.find_one_and_delete(walk_query, projection=projection)
+                        if doc is not None:
+                            break
                     if doc is None:
                         break
                     token_count = doc.get(token_field)

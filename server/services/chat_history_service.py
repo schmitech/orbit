@@ -79,7 +79,7 @@ def caller_owner_values(api_key: Optional[str]) -> tuple[str, ...]:
 
 # Reads select the newest visible version of each logical message before applying
 # any limit, from lightweight stubs of every visible row of the session.
-_VERSION_STUB_FIELDS = ["message_key", "owner_epoch", "owner_seq", "timestamp"]
+_VERSION_STUB_FIELDS = ["message_key", "owner_epoch", "owner_seq", "timestamp", "edit_id", "edit_keys"]
 
 
 def _as_utc(value: Any) -> Any:
@@ -490,7 +490,7 @@ class ChatHistoryService:
                 "api_key"
             )
 
-            # Create index for session ownership checks (see _api_key_owns_session)
+            # Create index for audit lookups of a session's writers by key fingerprint
             await self.database_service.create_index(
                 self.collection_name,
                 [("session_id", 1), ("api_key_hash", 1)]
@@ -919,10 +919,27 @@ class ChatHistoryService:
     @staticmethod
     def _latest_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
-        Keep, per logical message, only its newest visible version, in input order.
+        Keep, per logical message, only its newest usable version, in input order.
 
-        A row's logical message is its message_key, or its own id for a first
-        version. Newest means highest (owner_epoch, owner_seq).
+        rows must be every visible row (or stub) of the session from one read. A
+        row's logical message is its message_key, or its own id for a first version.
+        Newest means highest (owner_epoch, owner_seq). A version row is usable only
+        if, in the same rows:
+
+        - its message's first version is present: once trimming, retention or a
+          delete removed the message, a version can never bring it back, even one
+          inserted by an edit racing that cleanup (or left behind by a worker that
+          died mid-edit);
+        - every other message of its edit (an edit+regenerate versions the prompt
+          and the reply together) has its version of that edit present, unless that
+          message itself is gone: a half-inserted edit shows neither half.
+
+        A newer version rejected only because some other message of its edit looked
+        present without its version is not final: on a read without snapshot
+        isolation (MongoDB), that message may have been removed while the read ran.
+        Such versions are kept on the chosen row under "_blocked_newer" (newest
+        first, each with the message keys that blocked it), for _load_current() to
+        settle against a later read.
         """
         def stamp(row: dict[str, Any]) -> tuple[int, int]:
             return (
@@ -930,13 +947,50 @@ class ChatHistoryService:
                 row["owner_seq"] if row.get("owner_seq") is not None else -1,
             )
 
-        newest: dict[str, dict[str, Any]] = {}
+        first_versions = {str(row["_id"]) for row in rows if not row.get("message_key")}
+        edits: dict[str, set[str]] = {}
         for row in rows:
-            key = str(row.get("message_key") or row.get("_id"))
-            if key not in newest or stamp(row) > stamp(newest[key]):
-                newest[key] = row
-        kept = {id(row) for row in newest.values()}
-        return [row for row in rows if id(row) in kept]
+            if row.get("edit_id") and row.get("message_key"):
+                edits.setdefault(str(row["edit_id"]), set()).add(str(row["message_key"]))
+
+        def blockers(row: dict[str, Any]) -> Optional[set[str]]:
+            """None if row can never count; else the other messages of its edit whose
+            version is missing while their first version is present (empty: usable)."""
+            if not row.get("message_key"):
+                return set()
+            if str(row["message_key"]) not in first_versions:
+                return None
+            if not row.get("edit_id"):
+                return set()
+            present = edits.get(str(row["edit_id"]), set())
+            return {
+                str(key) for key in (row.get("edit_keys") or [])
+                if str(key) not in present and str(key) in first_versions
+            }
+
+        candidates: dict[str, list[tuple[dict[str, Any], set[str]]]] = {}
+        for row in rows:
+            row_blockers = blockers(row)
+            if row_blockers is not None:
+                key = str(row.get("message_key") or row.get("_id"))
+                candidates.setdefault(key, []).append((row, row_blockers))
+
+        kept: dict[int, list[tuple[dict[str, Any], set[str]]]] = {}
+        for versions in candidates.values():
+            versions.sort(key=lambda version: stamp(version[0]), reverse=True)
+            blocked_newer: list[tuple[dict[str, Any], set[str]]] = []
+            for row, row_blockers in versions:
+                if not row_blockers:
+                    kept[id(row)] = blocked_newer
+                    break
+                blocked_newer.append((row, row_blockers))
+        result = []
+        for row in rows:
+            if id(row) in kept:
+                if kept[id(row)]:
+                    row["_blocked_newer"] = kept[id(row)]
+                result.append(row)
+        return result
 
     async def _latest_visible_stubs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         """
@@ -958,33 +1012,166 @@ class ChatHistoryService:
         )
         return self._latest_versions(stubs)
 
-    async def _fetch_rows(self, stubs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Full rows for stubs, in the stubs' order."""
+    @staticmethod
+    def _as_logical_message(row: dict[str, Any]) -> dict[str, Any]:
+        """
+        Present a stored version under its logical message id.
+
+        Edits are stored as new rows (copy-on-write), but clients keep addressing a
+        message by the id it was first stored under (regenerate, feedback, threads),
+        as they did when edits updated rows in place. So a version row is returned
+        with _id set to its message_key.
+        """
+        if row.get("message_key"):
+            row["_id"] = row["message_key"]
+        return row
+
+    async def _load_current(self, stubs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """
+        Full rows for stubs chosen by _latest_versions(), keyed by stub id, settled
+        against one final read.
+
+        That read loads, in one query, each chosen row, the newer versions that were
+        rejected only because another message of their edit looked unfinished, every
+        candidate's first version, and the first versions of the messages that
+        blocked them. Per message, the newest candidate wins whose row and first
+        version are still stored and whose blocking messages are gone; a message
+        whose first version is gone is dropped (it was removed).
+
+        Cleanup deletes a message's first version before any of its versions
+        (see _delete_first_versions_first). So when a read without snapshot isolation
+        (MongoDB) missed a version that was being deleted under it, that version's
+        first version is already gone at this final read: if it was the message's
+        newest version, the message reads as removed; if it was the other half of a
+        completed edit, the edit counts after all. The read never returns superseded
+        text in either case.
+        """
         if not stubs:
-            return []
+            return {}
+        ids: dict[str, Any] = {}
+        for stub in stubs:
+            for candidate, blocking in [*stub.get("_blocked_newer", []), (stub, set())]:
+                ids.setdefault(str(candidate["_id"]), candidate["_id"])
+                if candidate.get("message_key"):
+                    ids.setdefault(str(candidate["message_key"]), candidate["message_key"])
+                for key in blocking:
+                    ids.setdefault(key, key)
         rows = await self.database_service.find_many(
-            self.collection_name,
-            {"_id": {"$in": [stub["_id"] for stub in stubs]}},
-            limit=len(stubs),
+            self.collection_name, {"_id": {"$in": list(ids.values())}}, limit=len(ids)
         )
         by_id = {str(row["_id"]): row for row in rows}
-        return [by_id[str(stub["_id"])] for stub in stubs if str(stub["_id"]) in by_id]
+
+        loaded: dict[str, dict[str, Any]] = {}
+        for stub in stubs:
+            for candidate, blocking in [*stub.get("_blocked_newer", []), (stub, set())]:
+                candidate_id = str(candidate["_id"])
+                first_version = str(candidate.get("message_key") or candidate_id)
+                if (
+                    candidate_id in by_id
+                    and first_version in by_id
+                    and not any(key in by_id for key in blocking)
+                ):
+                    loaded[str(stub["_id"])] = by_id[candidate_id]
+                    break
+        return loaded
+
+    async def _fetch_rows(self, stubs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Full rows for stubs, in the stubs' order, under their logical message ids."""
+        loaded = await self._load_current(stubs)
+        return [
+            self._as_logical_message(loaded[str(stub["_id"])])
+            for stub in stubs if str(stub["_id"]) in loaded
+        ]
+
+    async def _current_version(
+        self, query: dict[str, Any], message_id: str, role: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
+        """
+        The newest visible version of the logical message message_id names, or None.
+
+        message_id may be the message's logical id or the id of any of its versions;
+        the row it names must itself be visible under query (a visibility filter).
+        A superseded version therefore always resolves to the current content.
+        Returns the stored row, with its own _id (not the logical one).
+
+        The reference and the message's versions are resolved from one read of the
+        session's visible stubs, so cleanup running concurrently cannot make this
+        return a superseded version: the newest version is then loaded by its own
+        id, and if cleanup removed it meanwhile the message no longer exists (None).
+        """
+        stubs = await self.database_service.find_many(
+            self.collection_name, query, limit=None, projection=[*_VERSION_STUB_FIELDS, "role"]
+        )
+        ref = next((stub for stub in stubs if str(stub["_id"]) == str(message_id)), None)
+        if ref is None or (role and ref.get("role") != role):
+            return None
+        key = str(ref.get("message_key") or ref["_id"])
+        newest = [
+            stub for stub in self._latest_versions(stubs)
+            if str(stub.get("message_key") or stub["_id"]) == key
+        ]
+        if not newest:
+            return None
+        return (await self._load_current(newest)).get(str(newest[0]["_id"]))
 
     async def get_visible_message(
         self, session_id: str, message_id: str, api_key: Optional[str]
     ) -> Optional[dict[str, Any]]:
         """
-        Return one stored message of session_id if this caller may see it, else None.
+        Return the current version of one stored message of session_id, under its
+        logical id, if this caller may see it; else None.
 
         Raises SessionOwnershipError when the caller may not access the session at all.
         """
         query = await self._visible_rows_query(session_id, api_key)
         if query is None:
             return None
-        rows = await self.database_service.find_many(
-            self.collection_name, {**query, "_id": message_id}, limit=1
+        row = await self._current_version(query, message_id)
+        return self._as_logical_message(row) if row else None
+
+    async def thread_parent_visible(self, thread_info: dict[str, Any], api_key: Optional[str]) -> bool:
+        """
+        Whether a thread's parent message is still visible to this caller.
+
+        A thread belongs to the message it was created from: once that message is
+        deleted (an epoch bump) or hidden by an ownership change, the thread, its
+        dataset and its own session are dead, even before the delete's cleanup has
+        physically removed them. Raises on storage failure.
+        """
+        parent_session_id = thread_info.get("parent_session_id")
+        parent_message_id = thread_info.get("parent_message_id")
+        if not parent_session_id or not parent_message_id:
+            return False
+        try:
+            return bool(await self.get_visible_message(parent_session_id, str(parent_message_id), api_key))
+        except SessionOwnershipError:
+            return False
+
+    async def feedback_message_visible(
+        self, session_id: str, message_id: str, api_key: Optional[str]
+    ) -> bool:
+        """
+        Whether message_id is visible to this caller in session_id or in one of its
+        threads (clients send feedback on a thread reply under the parent session id,
+        while the reply is stored under the thread's own session).
+
+        Raises SessionOwnershipError when the caller may not access session_id.
+        """
+        if await self.get_visible_message(session_id, message_id, api_key):
+            return True
+        threads = await self.database_service.find_many(
+            "conversation_threads", {"parent_session_id": session_id}, limit=None
         )
-        return rows[0] if rows else None
+        for thread in threads:
+            thread_session_id = thread.get("thread_session_id")
+            if not thread_session_id:
+                continue
+            try:
+                if await self.get_visible_message(thread_session_id, message_id, api_key):
+                    return True
+            except SessionOwnershipError:
+                continue
+        return False
 
     async def _claim_session(self, session_id: str, api_key: Optional[str]) -> dict[str, Any]:
         """
@@ -1026,10 +1213,12 @@ class ChatHistoryService:
         return record
 
     async def _reserve_seq(
-        self, session_id: str, record: dict[str, Any], api_key: Optional[str]
+        self, session_id: str, record: dict[str, Any], api_key: Optional[str], count: int = 1
     ) -> tuple[int, int]:
         """
-        Reserve the next sequence number for a write by the session's owner.
+        Reserve the next sequence number (or the next count of them, as one
+        commit point for several rows) for a write by the session's owner. Returns
+        the epoch and the last sequence number reserved.
 
         One atomic conditional increment on the owner record, conditioned on the
         owner the caller was authorized as and the epoch it observed. It returns the
@@ -1046,100 +1235,130 @@ class ChatHistoryService:
         reserved = await self.database_service.find_one_and_update(
             self.owners_collection_name,
             {"session_id": session_id, "owner": owner, "epoch": record.get("epoch")},
-            {"$inc": {"seq": 1}},
+            {"$inc": {"seq": count}},
         )
         if not reserved:
             raise self._ownership_denied(session_id, api_key)
         return int(reserved["epoch"]), int(reserved["seq"])
 
-    async def _replace_message_content(
-        self, session_id: str, message_id: str, role: str, content: str
+    async def _store_edit(
+        self,
+        session_id: str,
+        record: dict[str, Any],
+        edits: list[tuple[dict[str, Any], str]],
+        api_key: Optional[str],
     ) -> bool:
         """
-        Overwrite an existing message's content in place (used for regenerate/edit,
-        so re-sending a turn updates the original row instead of appending a new one).
+        Store each (current, content) pair as a new version of current's logical
+        message (copy-on-write), as one commit.
 
-        Confirms the message exists (scoped to session_id and role) before writing, so
-        the "found" result doesn't depend on update_one's modified-count semantics — a
-        same-value $set can report zero rows modified even though the row was matched,
-        which would otherwise be misread as "not found" and trigger a duplicate insert.
-        Deliberately leaves the original timestamp untouched: bumping it to "now" would
-        move a non-final turn's row to the end of session-ordered history, corrupting
-        conversation order on the next reload or context build.
+        Edits never touch a stored row: each new text is inserted as a new row with
+        the same message_key, and reads pick the newest visible version. One
+        reservation covers every version of the edit (an edit+regenerate's prompt
+        and reply), so they commit together: an ownership change refuses all of them
+        or none, and of two concurrent edits one wins both halves. An edit from a
+        caller that is no longer the owner cannot reserve and stores nothing; one
+        reserved before an ownership change stays in the old epoch, below anything
+        the new owner writes.
+
+        A version keeps its message's original timestamp, so the message keeps its
+        place and all its versions share one timestamp: trimming and retention, which
+        cut by timestamp, remove them together. Reads never show an edit before all
+        its versions are stored, nor a version whose message was removed (see
+        _latest_versions). If cleanup removed an edited message after it was read,
+        the edit reports it as gone (False) and removes its versions again, so the
+        caller can store the turn anew; that removal only tidies up, since such
+        versions are never visible.
 
         Args:
-            session_id: Session the message must belong to — prevents a caller-supplied
-                message_id from overwriting a message in a different session
-            message_id: The database id of the message to overwrite
-            role: Expected role of the message ("user" or "assistant"), used as a filter
-                so an id never overwrites a message of the wrong role
-            content: The new message text
+            session_id: Session the messages belong to
+            record: Owner record the caller was authorized under (see _session_access)
+            edits: (current version as found under that record, new text) pairs
+            api_key: The caller's API key, None for a keyless caller
 
         Returns:
-            True if a matching message was found (and updated)
+            True if every version was stored; False if an edited message was removed
+            meanwhile (nothing is stored then)
         """
-        if not self.enabled or not message_id:
-            return False
+        owner_epoch, last_seq = await self._reserve_seq(session_id, record, api_key, count=len(edits))
+        # Reads show an edit only once all its versions are present (see
+        # _latest_versions), so no reader ever sees half of it.
+        edit_id = f"{owner_epoch}:{last_seq}"
+        edit_keys = [str(current.get("message_key") or current["_id"]) for current, _ in edits]
+        inserted: list[Any] = []
         try:
-            query = {"_id": message_id, "session_id": session_id, "role": role}
-            existing = await self.database_service.find_one(self.collection_name, query)
-            if not existing:
-                logger.warning(
-                    f"{role} message_id={message_id} not found in session {session_id}; "
-                    f"cannot replace in place"
-                )
-                return False
-
-            await self.database_service.update_one(
-                self.collection_name,
-                query,
-                {"$set": {
+            for offset, (current, content) in enumerate(edits):
+                owner_seq = last_seq - len(edits) + 1 + offset
+                message_key = str(current.get("message_key") or current["_id"])
+                version_doc = {
+                    "session_id": session_id,
+                    "role": current["role"],
                     "content": content,
+                    "timestamp": current["timestamp"],
                     "token_count": self._estimate_token_count(content),
-                }}
+                    "owner_epoch": owner_epoch,
+                    "owner_seq": owner_seq,
+                    "message_key": message_key,
+                    "edit_id": edit_id,
+                    "edit_keys": edit_keys,
+                    # Unique per reservation, so versions never collide on the
+                    # (session_id, message_hash) dedup index, even with identical content.
+                    "message_hash": f"version:{message_key}:{owner_epoch}:{owner_seq}",
+                }
+                if current.get("user_id"):
+                    version_doc["user_id"] = current["user_id"]
+                if current.get("metadata") and self.store_metadata:
+                    version_doc["metadata"] = current["metadata"]
+                if api_key:
+                    version_doc["api_key"] = mask_api_key(api_key, show_last=True, num_chars=6)
+                    version_doc["api_key_hash"] = hash_api_key(api_key)
+                version_id = await self.database_service.insert_one(self.collection_name, version_doc)
+                if not version_id:
+                    raise DatabaseOperationError(f"Could not store a version in session {session_id}")
+                inserted.append(version_id)
+
+            still_stored = await self.database_service.count_strict(
+                self.collection_name, {"_id": {"$in": [current["_id"] for current, _ in edits]}}
             )
-            return True
-        except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
-            logger.error(f"Error replacing {role} message {message_id}: {e!s}")
-            return False
+            if still_stored != len(edits):
+                raise LookupError("edited message removed by cleanup")
+        except BaseException as exc:
+            for version_id in inserted:
+                await self.database_service.delete_many(self.collection_name, {"_id": version_id})
+            if isinstance(exc, LookupError):
+                logger.debug("Edit in session %s dropped: the message was removed meanwhile", session_id)
+                return False
+            raise
 
-    async def replace_assistant_message(self, session_id: str, message_id: str, content: str) -> bool:
-        """Overwrite an existing assistant message's content in place (regenerate)."""
-        return await self._replace_message_content(session_id, message_id, "assistant", content)
+        self._active_sessions[session_id] = datetime.now(UTC)
+        for version_id, (_, content) in zip(inserted, edits, strict=True):
+            estimated_token_count = self._estimate_token_count(content)
+            self._session_token_counts[session_id] = \
+                self._session_token_counts.get(session_id, 0) + estimated_token_count
+            if self._tokenization_queue is not None:
+                try:
+                    self._tokenization_queue.put_nowait((version_id, content))
+                except asyncio.QueueFull:
+                    logger.warning(f"Tokenization queue full, skipping token calculation for message {version_id}")
+        return True
 
-    async def replace_user_message(self, session_id: str, message_id: str, content: str) -> bool:
-        """Overwrite an existing user message's content in place (edit)."""
-        return await self._replace_message_content(session_id, message_id, "user", content)
-
-    async def _find_preceding_user_message_id(
-        self, session_id: str, assistant_message_id: str
-    ) -> Optional[str]:
+    async def _preceding_user_message(
+        self, query: dict[str, Any], assistant: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
         """
-        Find the id of the user message that immediately precedes a given assistant
-        message in a session, so an edit+regenerate can update that user turn's text
-        in place without the client having to separately track its database id.
+        The current version of the visible user message immediately preceding an
+        assistant message, so an edit+regenerate can version that user turn too
+        without the client tracking its id.
         """
-        try:
-            assistant_msg = await self.database_service.find_one(
-                self.collection_name,
-                {"_id": assistant_message_id, "session_id": session_id, "role": "assistant"}
-            )
-            if not assistant_msg:
-                return None
-
-            candidates = await self.database_service.find_many(
-                self.collection_name,
-                {"session_id": session_id, "timestamp": {"$lte": assistant_msg["timestamp"]}},
-                sort=[("timestamp", -1)],
-                limit=5,
-            )
-            for msg in candidates:
-                if msg.get("role") == "user" and str(msg.get("_id")) != assistant_message_id:
-                    return str(msg["_id"])
+        rows = await self.database_service.find_many(
+            self.collection_name,
+            {**query, "role": "user", "timestamp": {"$lte": assistant["timestamp"]}},
+            sort=[("timestamp", -1)],
+            limit=1,
+        )
+        if not rows:
             return None
-        except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
-            logger.error(f"Error finding preceding user message for {assistant_message_id}: {e!s}")
-            return None
+        return await self._current_version(query, str(rows[0]["_id"]), "user")
 
     async def add_conversation_turn(
         self,
@@ -1159,11 +1378,11 @@ class ChatHistoryService:
         Add a complete conversation turn (user message + assistant response).
 
         If regenerate_of_message_id is provided (regenerate, or edit+regenerate),
-        overwrite that existing assistant message's content in place — and also
-        overwrite its paired user message's content, so an edited prompt replaces the
-        original turn rather than appearing as a second, duplicate turn. Falls back to
-        a normal insert if the referenced assistant message can't be found (e.g.
-        stale/cleared history).
+        store a new version of that assistant message — and of its paired user
+        message, so an edited prompt replaces the original turn rather than appearing
+        as a second, duplicate turn (see _store_edit). Both keep their message ids.
+        Falls back to a normal insert if the referenced assistant message is not
+        visible in this session (e.g. stale/cleared history).
 
         Args:
             session_id: Session identifier
@@ -1173,7 +1392,7 @@ class ChatHistoryService:
             api_key: Optional API key
             metadata: Optional metadata to store
             regenerate_of_message_id: Optional id of an existing assistant message to
-                overwrite in place, instead of storing a new turn
+                store a new version of, instead of storing a new turn
             adapter_name: Optional adapter name, used to resolve a per-adapter token
                 budget (context_window/max_tokens override) for cleanup
             runtime_param_overrides: Optional per-request overrides from a runtime-
@@ -1190,18 +1409,29 @@ class ChatHistoryService:
             return None, None
 
         if regenerate_of_message_id:
-            if await self.replace_assistant_message(session_id, regenerate_of_message_id, assistant_response):
-                preceding_user_id = await self._find_preceding_user_message_id(
-                    session_id, regenerate_of_message_id
-                )
-                if preceding_user_id:
-                    await self.replace_user_message(session_id, preceding_user_id, user_message)
-                await self._cleanup_excess_messages(
-                    session_id, adapter_name, runtime_param_overrides, runtime_provider
-                )
-                return preceding_user_id, regenerate_of_message_id
-            # Assistant message not found in this session — fall through to a normal
-            # insert below (also guards against a cross-session/forged message id).
+            # Authorize against the owner record first: a caller that may not access
+            # the session is refused (SessionOwnershipError), not silently given a new
+            # turn. The edit reserves under this same record, so an ownership change
+            # or delete landing in between refuses it.
+            record = await self._session_access(session_id, api_key)
+            if record:
+                query = self._visibility_filter(record)
+                assistant = await self._current_version(query, regenerate_of_message_id, "assistant")
+                user = await self._preceding_user_message(query, assistant) if assistant else None
+                edits = [(user, user_message)] if user else []
+                if assistant and await self._store_edit(
+                    session_id, record, [*edits, (assistant, assistant_response)], api_key
+                ):
+                    await self._cleanup_excess_messages(
+                        session_id, adapter_name, runtime_param_overrides, runtime_provider
+                    )
+                    return (
+                        str(user.get("message_key") or user["_id"]) if user else None,
+                        str(assistant.get("message_key") or assistant["_id"]),
+                    )
+            # Assistant message not visible in this session (or removed by cleanup
+            # while being edited) — fall through to a normal insert below (also guards
+            # against a cross-session/forged message id).
 
         # Add user message (no idempotency key — dedup via content-based message_hash)
         user_msg_id = await self.add_message(
@@ -1329,6 +1559,7 @@ class ChatHistoryService:
                     content_field="content",
                     budget=token_budget,
                     chars_per_token_estimate=CHARS_PER_TOKEN_ESTIMATE,
+                    first_version_field="message_key",
                 )
                 actual_deleted = result.get("deleted_count", 0)
                 tokens_removed = result.get("tokens_removed", 0)
@@ -1514,10 +1745,39 @@ class ChatHistoryService:
             logger.error(f"Error getting user sessions: {e!s}")
             return []
     
-    async def _delete_generation_memory(self, session_id: str) -> int:
+    @staticmethod
+    def _memory_scope(owner: str, epoch: int) -> str:
+        """Generation-memory scope for one owner and epoch (see generation_memory_scope)."""
+        return f"{hashlib.sha256(owner.encode()).hexdigest()[:16]}:{int(epoch)}"
+
+    async def generation_memory_scope(self, session_id: str, api_key: Optional[str]) -> Optional[str]:
+        """
+        The scope this caller's generation memory for session_id is stored under, or
+        None if the caller may not access the session.
+
+        Generation memory (follow-up prompts of image/video/document generation, see
+        inference/pipeline/steps/_utils.py) is keyed by the session's owner and epoch,
+        like the rows it summarizes: a delete (epoch bump) or an ownership change
+        makes it unreachable at once, and memory written afterwards lives under a new
+        key that the delete's cleanup never touches. A session nobody has claimed yet
+        is scoped to the caller at epoch 1, the epoch its first write will claim.
+        Raises on storage failure.
+        """
+        try:
+            record = await self._session_access(session_id, api_key)
+        except SessionOwnershipError:
+            return None
+        if record:
+            return self._memory_scope(record["owner"], record["epoch"])
+        return self._memory_scope(claim_owner_value(api_key), 1)
+
+    async def _delete_generation_memory(
+        self, session_id: str, scopes: tuple[Optional[str], ...] = (None,)
+    ) -> int:
         """Delete generation-memory rows (see inference/pipeline/steps/_utils.py) for
-        every configured generation adapter under the given session id. Returns the
-        number of rows actually deleted."""
+        every configured generation adapter under the given session id, in each of
+        scopes (None: the unscoped key, used without a chat history service). Returns
+        the number of rows actually deleted."""
         if not self.thread_dataset_service or not session_id:
             return 0
 
@@ -1529,10 +1789,10 @@ class ChatHistoryService:
             and adapter.get('name')
         }
 
-        async def _delete_for_adapter(adapter_name: str) -> bool:
+        async def _delete_for_adapter(adapter_name: str, scope: Optional[str]) -> bool:
             try:
                 dataset_key = self.thread_dataset_service._generate_dataset_key(
-                    generation_memory_key(adapter_name, session_id)
+                    generation_memory_key(adapter_name, session_id, scope)
                 )
                 return await self.thread_dataset_service.delete_dataset(dataset_key)
             except Exception as e:  # noqa: BLE001 - best-effort cleanup of one item must not abort cleanup of the rest
@@ -1542,20 +1802,35 @@ class ChatHistoryService:
                 )
                 return False
 
-        results = await asyncio.gather(*(_delete_for_adapter(name) for name in generation_adapter_names))
+        results = await asyncio.gather(*(
+            _delete_for_adapter(name, scope) for name in generation_adapter_names for scope in scopes
+        ))
         return sum(1 for r in results if r)
 
     async def _cascade_delete_session(
         self,
         session_id: str,
+        deleted_message_ids: set[str],
+        memory_scopes: tuple[Optional[str], ...],
         api_key: Optional[str] = None,
         delete_files: bool = False
     ) -> dict[str, int]:
         """
         Delete threads, datasets, thread messages, and optionally files for a session.
 
+        Only data covered by the delete is removed. A thread belongs to the message it
+        was created from, and is usable only while that message is visible (see
+        thread_parent_visible), so the threads removed are those whose parent message
+        is in deleted_message_ids; a thread created on a message written after the
+        delete's epoch bump is left alone. Generation memory is removed only in
+        memory_scopes (see generation_memory_scope); memory written under the new
+        epoch has another key.
+
         Args:
             session_id: Session identifier
+            deleted_message_ids: Ids (logical and stored) of the messages the delete
+                made invisible
+            memory_scopes: Generation-memory scopes the delete made unreachable
             api_key: API key (required if delete_files=True)
             delete_files: Whether to also delete uploaded files from vector stores
 
@@ -1579,13 +1854,15 @@ class ChatHistoryService:
         # thread_session_id (ContextRetrievalStep reassigns context.session_id to it
         # for thread follow-ups), not the parent session_id, so this same cleanup must
         # also run per-thread below once thread_session_id values are known.
-        result["datasets_deleted"] += await self._delete_generation_memory(session_id)
+        result["datasets_deleted"] += await self._delete_generation_memory(session_id, memory_scopes)
 
         try:
-            threads = await self.database_service.find_many(
-                "conversation_threads",
-                {"parent_session_id": session_id}
-            )
+            threads = [
+                thread for thread in await self.database_service.find_many(
+                    "conversation_threads", {"parent_session_id": session_id}, limit=None
+                )
+                if str(thread.get("parent_message_id")) in deleted_message_ids
+            ]
 
             if not threads:
                 return result
@@ -1660,13 +1937,19 @@ class ChatHistoryService:
                     # A generation skill (PDF, Image, ...) invoked while this thread was
                     # active stores its memory under thread_session_id, not the parent
                     # session_id handled above.
-                    result["datasets_deleted"] += await self._delete_generation_memory(thread_session_id)
+                    thread_record = await self._get_owner_record(thread_session_id)
+                    thread_scopes = (None,) if not thread_record else (
+                        None, self._memory_scope(thread_record["owner"], thread_record["epoch"])
+                    )
+                    result["datasets_deleted"] += await self._delete_generation_memory(
+                        thread_session_id, thread_scopes
+                    )
 
             # Delete thread records
-            result["threads_deleted"] = await self.database_service.delete_many(
-                "conversation_threads",
-                {"parent_session_id": session_id}
-            )
+            for thread in threads:
+                result["threads_deleted"] += await self.database_service.delete_many(
+                    "conversation_threads", {"_id": thread["_id"]}
+                )
 
             if result["threads_deleted"] > 0:
                 logger.debug(
@@ -1703,12 +1986,26 @@ class ChatHistoryService:
             return False
 
         try:
-            deleted_count = await self.database_service.delete_many(
-                self.collection_name,
-                {"session_id": session_id}
-            )
-
-            await self._cascade_delete_session(session_id)
+            # Not caller-initiated, so not conditioned on an owner: start a new epoch
+            # for whoever owns the session (retried if a write moves the record), then
+            # remove what that made invisible.
+            for _ in range(3):
+                record = await self._get_owner_record(session_id)
+                if not record:
+                    # No owner: only rows nobody can see (orphans) and unscoped
+                    # generation memory can exist.
+                    deleted_message_ids = await self._message_ids_through_epoch(session_id, None)
+                    deleted_count = await self.database_service.delete_many(
+                        self.collection_name, {"session_id": session_id}
+                    )
+                    await self._cascade_delete_session(session_id, deleted_message_ids, (None,))
+                    break
+                if await self._start_new_epoch(session_id, record):
+                    deleted_count, _ = await self._delete_bumped_session(session_id, record)
+                    break
+            else:
+                logger.error("Could not clear session %s: its owner record kept changing", session_id)
+                return False
 
             self._untrack_session(session_id)
 
@@ -1748,70 +2045,81 @@ class ChatHistoryService:
             logger.error("Ownership check failed for session %s: %s", session_id, str(e))
             return False
 
-    async def _api_key_owns_session(self, session_id: str, api_key: str) -> bool:
+    async def _start_new_epoch(self, session_id: str, record: dict[str, Any]) -> bool:
         """
-        Check whether api_key owns every message in session_id.
+        Start a new epoch under the same owner, making every stored row of the session
+        invisible at once (a delete's commit point).
 
-        Ownership is decided on chat_history.api_key_hash — a SHA-256 fingerprint of
-        the full key written by add_message(). The whole key contributes to it, so it
-        is a real authorization boundary rather than a guessable suffix comparison.
-
-        Ownership must hold for *all* rows, not any row. Matching a single row would
-        make this an allow-list: an attacker who gets one message into a victim's
-        session (see the guard in add_message) would thereby authorize deletion of the
-        whole session. A session whose rows disagree has no single owner and is
-        refused outright.
-
-        Rows written before api_key_hash existed carry only the masked api_key. Those
-        fall back to a masked comparison, which is weaker (a 6-character suffix) but
-        strictly better than no check. The fallback applies only when *no* row in the
-        session carries a hash — otherwise a key sharing the owner's 6-character
-        suffix could use it to sidestep the hash comparison entirely.
-
-        Empty sessions are allowed (nothing to protect). Non-empty sessions carrying no
-        owner marker at all are refused: they cannot be attributed to anyone, so no
-        caller can prove ownership of them.
+        One atomic conditional update, conditioned on the owner and epoch in record:
+        it matches nothing, and nothing is deleted, if an ownership change or another
+        delete landed since record was read. Writes that reserved under the old epoch
+        stay invisible whenever their rows arrive; the owner keeps using the session
+        id in the new epoch.
         """
-        try:
-            total = await self.database_service.count(
-                self.collection_name,
-                {"session_id": session_id}
-            )
-            if total == 0:
-                return True
+        bumped = await self.database_service.find_one_and_update(
+            self.owners_collection_name,
+            {"session_id": session_id, "owner": record.get("owner"), "epoch": record.get("epoch")},
+            {"$inc": {"epoch": 1}, "$set": {"seq": 0, "inherited": [], "changed_at": datetime.now(UTC)}},
+        )
+        return bool(bumped)
 
-            owned = await self.database_service.count(
-                self.collection_name,
-                {"session_id": session_id, "api_key_hash": hash_api_key(api_key)}
-            )
-            if owned == total:
-                return True
-            if owned > 0:
-                # Mixed ownership - no single key owns this session.
-                return False
+    async def _delete_rows_through_epoch(self, session_id: str, epoch: int) -> int:
+        """
+        Physically delete session_id's rows stamped at or before epoch, plus unstamped
+        rows. After _start_new_epoch() these are all invisible; rows the owner writes
+        in the new epoch meanwhile are left alone.
+        """
+        deleted = await self.database_service.delete_many(
+            self.collection_name, {"session_id": session_id, "owner_epoch": {"$lte": epoch}}
+        )
+        deleted += await self.database_service.delete_many(
+            self.collection_name, {"session_id": session_id, "owner_epoch": None}
+        )
+        return deleted
 
-            # No row carries the caller's hash. The masked fallback is only safe if
-            # the session is entirely un-backfilled; a single hashed row means the
-            # session is owned by some other key.
-            unhashed = await self.database_service.count(
-                self.collection_name,
-                {"session_id": session_id, "api_key_hash": None}
-            )
-            if unhashed != total:
-                return False
+    async def _message_ids_through_epoch(self, session_id: str, epoch: Optional[int]) -> set[str]:
+        """
+        Logical and stored ids of session_id's rows stamped at or before epoch, plus
+        unstamped rows (every row when epoch is None). After _start_new_epoch() this
+        set is fixed: no new row can be visible in those epochs.
+        """
+        queries = [{"session_id": session_id}] if epoch is None else [
+            {"session_id": session_id, "owner_epoch": {"$lte": epoch}},
+            {"session_id": session_id, "owner_epoch": None},
+        ]
+        ids: set[str] = set()
+        for query in queries:
+            for row in await self.database_service.find_many(
+                self.collection_name, query, limit=None, projection=["message_key"]
+            ):
+                ids.add(str(row["_id"]))
+                if row.get("message_key"):
+                    ids.add(str(row["message_key"]))
+        return ids
 
-            legacy_owned = await self.database_service.count(
-                self.collection_name,
-                {"session_id": session_id, "api_key": mask_api_key(api_key, show_last=True, num_chars=6)}
-            )
-            return legacy_owned == total
-
-        except Exception as e:  # noqa: BLE001 - database boundary (mongo/sqlite backend), must not crash caller on backend-specific errors
-            # Fail closed: an ownership check that cannot run must not grant deletion.
-            logger.error(
-                "Ownership check failed for session %s: %s", session_id, str(e)
-            )
-            return False
+    async def _delete_bumped_session(
+        self,
+        session_id: str,
+        record: dict[str, Any],
+        api_key: Optional[str] = None,
+        delete_files: bool = False,
+    ) -> tuple[int, dict[str, int]]:
+        """
+        After _start_new_epoch(session_id, record) succeeded: physically remove what
+        it made invisible (rows of the old epochs, then the threads created from them
+        and the old epoch's generation memory). Returns (rows deleted, cascade counts).
+        """
+        epoch = int(record["epoch"])
+        deleted_message_ids = await self._message_ids_through_epoch(session_id, epoch)
+        deleted_count = await self._delete_rows_through_epoch(session_id, epoch)
+        cascade_result = await self._cascade_delete_session(
+            session_id,
+            deleted_message_ids,
+            (None, self._memory_scope(record["owner"], epoch)),
+            api_key=api_key,
+            delete_files=delete_files,
+        )
+        return deleted_count, cascade_result
 
     async def clear_conversation_history(
         self,
@@ -1862,7 +2170,14 @@ class ChatHistoryService:
             # Validating the key only proves it is a live key, not that it owns this
             # session. Without this check any valid key can delete any other tenant's
             # session by guessing/replaying its session_id (cross-tenant IDOR).
-            if not await self._api_key_owns_session(session_id, api_key):
+            # The owner record decides; the delete itself is an epoch bump conditioned
+            # on the caller still being the owner, so a delete paused across an
+            # ownership change removes nothing.
+            try:
+                record = await self._session_access(session_id, api_key)
+                if record and not await self._start_new_epoch(session_id, record):
+                    raise self._ownership_denied(session_id, api_key)
+            except SessionOwnershipError:
                 logger.warning(
                     "Denied clear_conversation_history for session %s: key %s does not own the session",
                     session_id,
@@ -1870,14 +2185,18 @@ class ChatHistoryService:
                 )
                 return _fail("Access denied")
 
-            deleted_count = await self.database_service.delete_many(
-                self.collection_name,
-                {"session_id": session_id}
-            )
-
-            cascade_result = await self._cascade_delete_session(
-                session_id, api_key=api_key, delete_files=True
-            )
+            if record:
+                deleted_count, cascade_result = await self._delete_bumped_session(
+                    session_id, record, api_key=api_key, delete_files=True
+                )
+            else:
+                # New session: no owner and no rows, so nothing was bumped and there is
+                # nothing to delete.
+                deleted_count = 0
+                cascade_result = {
+                    "threads_deleted": 0, "datasets_deleted": 0,
+                    "thread_messages_deleted": 0, "files_deleted": 0,
+                }
 
             self._untrack_session(session_id)
 
@@ -2024,6 +2343,19 @@ class ChatHistoryService:
             adapter_name, runtime_param_overrides, runtime_provider
         )
 
+    async def _delete_first_versions_first(self, query: dict[str, Any]) -> int:
+        """
+        Delete the rows matching query, every message's first version before any of
+        its later versions. A delete_many that is not one snapshot (MongoDB) could
+        otherwise remove a message's newest version while its first version is still
+        stored, and a concurrent read would take the older text for current; in
+        this order such a read finds the first version gone (see _load_current).
+        """
+        deleted = await self.database_service.delete_many(
+            self.collection_name, {**query, "message_key": None}
+        )
+        return deleted + await self.database_service.delete_many(self.collection_name, query)
+
     async def _cleanup_old_conversations(self) -> None:
         """Background task to clean up old conversations"""
         while True:
@@ -2047,14 +2379,9 @@ class ChatHistoryService:
                     total_deleted = 0
                     for session_id in sessions_to_clean:
                         # Delete old messages for this session
-                        deleted = await self.database_service.delete_many(
-                            self.collection_name,
-                            {
-                                "session_id": session_id,
-                                "timestamp": {"$lt": cutoff_date}
-                            }
+                        total_deleted += await self._delete_first_versions_first(
+                            {"session_id": session_id, "timestamp": {"$lt": cutoff_date}}
                         )
-                        total_deleted += deleted
 
                         # Check if any messages remain for this session
                         remaining = await self.database_service.find_many(

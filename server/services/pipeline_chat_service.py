@@ -577,12 +577,20 @@ class PipelineChatService:
             if owner_hash != hash_api_key(api_key):
                 logger.warning("Denied thread access for thread %s", thread_id)
                 raise HTTPException(status_code=403, detail="Access denied")
-            return
+        else:
+            # Threads created before owner_api_key_hash existed carry no binding, so
+            # fall back to authorizing the sessions the read will actually touch.
+            await _require(thread_info.get('thread_session_id'))
+            await _require(thread_info.get('parent_session_id') or session_id)
 
-        # Threads created before owner_api_key_hash existed carry no binding, so fall
-        # back to authorizing the sessions the read will actually touch.
-        await _require(thread_info.get('thread_session_id'))
-        await _require(thread_info.get('parent_session_id') or session_id)
+        # A thread lives only as long as the message it was created from is visible:
+        # once that message is deleted or hidden by an ownership change, the thread,
+        # its dataset and its session are gone, even before cleanup removes them.
+        if getattr(chat_history_service, 'enabled', True) and not await chat_history_service.thread_parent_visible(
+            thread_info, api_key
+        ):
+            logger.warning("Denied thread %s: its parent message is no longer visible", thread_id)
+            raise HTTPException(status_code=404, detail="Thread not found or expired")
 
     async def _resolve_context_for_thread(
         self,

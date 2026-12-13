@@ -28,6 +28,8 @@ def feedback_app():
     feedback.submit_feedback.return_value = {**FEEDBACK, "action": "created"}
     history = AsyncMock()
     history.authorize_session.side_effect = lambda session, key: session == SESSION and key == KEY_A
+    history.enabled = True
+    history.feedback_message_visible.return_value = True
     app.state.chat_history_service = history
 
     async def get_feedback_service():
@@ -151,3 +153,40 @@ def test_empty_session_rejected(feedback_app):
     assert response.status_code == 422
     history.authorize_session.assert_not_awaited()
     feedback.submit_feedback.assert_not_awaited()
+
+
+def test_submit_checks_the_message_is_visible(feedback_app):
+    client, _feedback, history = feedback_app
+    assert send(client, "POST", KEY_A).status_code == 200
+    history.feedback_message_visible.assert_awaited_once_with(SESSION, FEEDBACK["message_id"], KEY_A)
+
+
+def test_submit_on_message_not_visible_is_404(feedback_app):
+    """Owning the session is not enough: a message the caller cannot see there
+    (another session's, or hidden by an ownership change) gets no feedback."""
+    client, feedback, history = feedback_app
+    history.feedback_message_visible.return_value = False
+    response = send(client, "POST", KEY_A)
+    assert response.status_code == 404
+    feedback.submit_feedback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error, status", [("ownership", 403), ("storage", 503)])
+def test_submit_message_check_failure_fails_closed(feedback_app, error, status):
+    from services.chat_history_service import SessionOwnershipError
+
+    client, feedback, history = feedback_app
+    history.feedback_message_visible.side_effect = (
+        SessionOwnershipError("changed owner") if error == "ownership" else RuntimeError("private database details")
+    )
+    response = send(client, "POST", KEY_A)
+    assert response.status_code == status
+    assert "private database details" not in response.text
+    feedback.submit_feedback.assert_not_awaited()
+
+
+def test_submit_skips_message_check_when_history_is_disabled(feedback_app):
+    client, _feedback, history = feedback_app
+    history.enabled = False
+    assert send(client, "POST", KEY_A).status_code == 200
+    history.feedback_message_visible.assert_not_awaited()
