@@ -598,8 +598,8 @@ class ContextRetrievalStep(PipelineStep):
 
         return formatted
 
+    @staticmethod
     def _format_clean(
-        self,
         documents: list,
         truncation_info: Optional[dict[str, int]] = None
     ) -> str:
@@ -632,10 +632,16 @@ class ContextRetrievalStep(PipelineStep):
         filenames = []
         for doc in documents:
             metadata = doc.get('metadata', {})
+            file_metadata = doc.get('file_metadata') or {}
+            # chunk_metadata stays a raw string when its JSON could not be decoded
+            chunk_metadata = file_metadata.get('chunk_metadata')
+            if not isinstance(chunk_metadata, dict):
+                chunk_metadata = {}
             # Check multiple possible locations for filename
             filename = (
                 metadata.get('filename') or
-                doc.get('file_metadata', {}).get('filename') or
+                file_metadata.get('filename') or
+                chunk_metadata.get('filename') or
                 metadata.get('source')
             )
             if filename and filename not in filenames:

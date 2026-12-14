@@ -13,6 +13,7 @@ from adapters.capabilities import (
     FormattingStyle
 )
 from ._utils import add_usage_component
+from .context_retrieval import ContextRetrievalStep
 
 logger = logging.getLogger(__name__)
 
@@ -365,8 +366,17 @@ class DocumentRerankingStep(PipelineStep):
         if not documents:
             return "No relevant information found."
 
-        # Use capabilities to determine formatting style
         use_clean = capabilities and capabilities.formatting_style == FormattingStyle.CLEAN
+
+        # Clean style with uploaded-file chunks: reuse the retrieval step's formatter so the
+        # "Content extracted from [filename]" label survives reranking. Gated on file
+        # provenance, since a CLEAN skill adapter can also receive non-file rows (e.g. cached
+        # intent-SQL results from a thread), which must not be labeled as uploads.
+        if use_clean and all(
+            doc.get('file_metadata') or (doc.get('metadata') or {}).get('file_id')
+            for doc in documents
+        ):
+            return ContextRetrievalStep._format_clean(documents)
 
         context = ""
         for i, doc in enumerate(documents):
