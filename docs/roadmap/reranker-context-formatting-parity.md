@@ -19,9 +19,9 @@ LLM in ways that have nothing to do with document order:
 2. **`custom_format_context` ignored.** `ContextRetrievalStep._format_context`
    defers to `capabilities.custom_format_context` when it is set. The reranker
    never calls it.
-3. **`context_max_tokens` cap bypassed.** The retrieval step trims context to
+3. **`context_max_tokens` budget bypassed.** The retrieval step trims context to
    the adapter's token budget (`_trim_to_token_budget`). The reranker
-   reformats without applying the cap, so reranked context can exceed it.
+   reformats without applying it, so reranked context can exceed it.
 4. **Truncation notice dropped.** The retrieval step adds a "Showing N of M
    results" notice from `truncation_info`. The reranker's formatter has no
    such input.
@@ -29,47 +29,136 @@ LLM in ways that have nothing to do with document order:
 ## Background
 
 This came up while fixing the missing file label on transcribed audio uploads
-(the LLM answered "I don't have any audio file"). That fix made the reranker
-reuse `ContextRetrievalStep._format_clean` for uploaded-file chunks only. The
-gate checks file provenance (`file_metadata` or `metadata.file_id`), so
-non-file rows aren't labeled as uploads. The gate is a narrow guard. It is
-not a fix for the parity problems listed above.
+(the LLM answered "I don't have any audio file"). That fix did two things:
+
+- It made the reranker reuse `ContextRetrievalStep._format_clean` for
+  uploaded-file chunks. The reranker checks file provenance first
+  (`file_metadata` or `metadata.file_id`), so non-file rows aren't labeled as
+  uploads.
+- It made the filename lookup tolerate a `chunk_metadata` that is still an
+  undecoded string.
+
+The fix solved the audio bug. It did not solve the parity problems listed
+above.
 
 ## Proposed change
 
-Let a single formatter own context formatting, and have the reranker
-delegate to it:
+### 1. Shared formatter
 
-- Move `_format_context`, `_format_clean`, `_format_standard`, and
-  `_trim_to_token_budget` from `ContextRetrievalStep` into a shared helper,
-  for example `inference/pipeline/steps/_context_formatting.py`. Both steps
-  call it.
-- In the reranker, resolve capabilities the same way the retrieval step does:
+Move `_format_context`, `_format_clean`, `_format_standard`,
+`_trim_to_token_budget` and `_get_truncation_info` from
+`ContextRetrievalStep` into a shared module, for example
+`inference/pipeline/steps/_context_formatting.py`. Both steps call it, and
+`DocumentRerankingStep._format_context` is deleted.
+
+### 2. Retrieval records the adapter it formatted with
+
+Choose the formatting adapter from the path retrieval actually took. A thread
+ID on its own doesn't settle it: when the cached dataset is missing or has
+expired, the thread path falls back to normal retrieval (`context_retrieval.py`
+~L270–273).
+
+- Add `context.formatting_adapter_name` to `ProcessingContext`.
+- Set it wherever retrieval formats context:
   - Thread path: `original_adapter_name or adapter_name`.
   - Normal path: the adapter returned by `_resolve_retrieval_adapter`.
+- The reranker reads it to look up capabilities. It falls back to
+  `context.adapter_name` only when the field is unset, for example when
+  retrieval did no formatting.
 
-  Simplest approach: have `ContextRetrievalStep` record the adapter it
-  formatted with on the context (for example, `context.formatting_adapter_name`),
-  and have the reranker read it.
-- Pass `truncation_info` through. Either recompute it from `retrieved_docs`
-  or store it on the context during retrieval.
-- Decide how the STANDARD header should show scores after reranking. Today
-  the retrieval formatter prints `confidence`; the reranker prints the
-  rerank `relevance`. Keep `relevance` when `doc['reranked']` is set.
-- Remove `DocumentRerankingStep._format_context` and the provenance gate.
-  Once the right adapter's capabilities are used, the gate is no longer
-  needed.
+### 3. Truncation metadata is captured before reranking
+
+`_get_truncation_info` reads only `docs[0]`, and reranking can move or drop
+that document. Intent-SQL also puts many rows into a single document and
+stores `result_count` and `total_available` in that document's metadata
+(`intent_sql_base.py` ~L969–971). Using `len(reranked_docs)` as "shown" would
+therefore turn "Showing 50 of 200" into "Showing 1 of 200".
+
+- Retrieval stores the computed `truncation_info` on the context, for
+  example as `context.truncation_info`, alongside the formatting adapter.
+- Define the fields:
+  - `total` is the source total from retrieval. Reranking and the token
+    budget never change it.
+  - `shown` is the sum of `result_count` (falling back to 1 per document) over
+    the documents that remain after reranking drops documents (`top_n`) and
+    after token-budget trimming.
+- The notice is shown only when `shown < total`. If reranking drops documents
+  without any source truncation, the notice should not appear. Decide whether
+  that case deserves its own wording or should stay silent, as it is today.
+
+### 4. Token budget: best-effort (decide and document)
+
+The existing behavior, which both steps will share, is best-effort:
+
+- Tokens are estimated as character count / 4.
+- At least one document is always kept, even if it alone exceeds the budget.
+- `custom_format_context` output is returned before the budget is applied,
+  so it is never capped.
+
+Decide between:
+
+- **Best-effort (recommended to start).** Keep the behavior above and
+  document `context_max_tokens` as a soft limit in the adapter config docs.
+- **Strict.** Define what happens to an oversized single document
+  (truncate the text? drop it and show a notice?) and to custom formatter
+  output (cap it after formatting?). Each needs its own tests. If strict
+  limits are wanted, do this as a follow-up rather than as part of the
+  parity work.
+
+### 5. Provenance check lives in the shared CLEAN formatter
+
+Choosing the right adapter fixes the threaded SQL case, but the upload header
+still claims something about where the documents came from. Today
+`_format_clean` adds it unconditionally. Move the provenance decision into the
+shared CLEAN formatter, so that both steps treat CLEAN non-file content the
+same way:
+
+- Add the `Content extracted from …` header only when every document has file
+  provenance (`file_metadata` or `metadata.file_id`).
+- Otherwise output clean content with no upload header.
+- Remove the separate check that currently sits in the reranker.
+
+### 6. Reranker: format before assigning
+
+Today the reranker assigns `context.retrieved_docs` first and formats
+afterward. If a `custom_format_context` raises at that point, the step's
+error handler keeps the new document order with the old formatted text.
+Instead:
+
+```python
+reranked_docs = self._apply_reranking_results(context.retrieved_docs, reranked_results)
+formatted = format_context(reranked_docs, capabilities, truncation_info)  # may raise
+context.retrieved_docs = reranked_docs
+context.formatted_context = formatted
+```
+
+On an exception, both fields keep their original, matching values.
 
 ## Tests
 
-- Threaded skill request: intent-SQL thread dataset, skill adapter with CLEAN
-  style, reranker enabled. The formatted context matches the original
-  adapter's format, and there is no upload label.
-- Adapter with `custom_format_context`: the custom output survives reranking.
-- Adapter with `context_max_tokens`: reranked context stays within budget.
-- Uploaded audio or PDF on a file/multimodal adapter: the
-  `Content extracted from [filename]` label survives reranking. This is a
-  regression test for the original bug, currently covered by
-  `tests/test_pipeline_steps/test_clean_context_file_label.py`.
-- Existing `tests/test_retrievers/test_reranker_integration.py` still passes,
-  or is updated to match the score-display decision above.
+- **Threaded skill:** intent-SQL thread dataset, CLEAN skill adapter,
+  reranker on. Formatted context uses the original adapter's style, with no
+  upload header.
+- **Thread fallback:** thread ID set but dataset expired. The formatting
+  adapter is the one normal retrieval resolved, not
+  `original_adapter_name`.
+- **Truncation notice:** an intent-SQL document with `result_count=50`,
+  `total_available=200`, reranked. The notice still reads "Showing 50 of
+  200". Also test: the truncated document isn't first after reranking, and
+  `top_n` drops documents.
+- **Custom formatter:** `custom_format_context` output survives reranking.
+  If the custom formatter raises, `retrieved_docs` and `formatted_context`
+  both keep their pre-rerank values.
+- **Token budget:** reranked context respects `context_max_tokens` under the
+  chosen semantics. Include an oversized single document and custom formatter
+  output.
+- **CLEAN provenance:** non-file CLEAN content gets no upload header, from
+  both the retrieval step and the reranker.
+- **Keep existing regressions:** the audio filename found in
+  `file_metadata.chunk_metadata`, and `chunk_metadata` that is an undecodable
+  string (both in
+  `tests/test_pipeline_steps/test_clean_context_file_label.py`).
+- `tests/test_retrievers/test_reranker_integration.py` still passes. Decide
+  which score the STANDARD header shows after reranking: the rerank
+  `relevance` when `doc['reranked']` is set, otherwise `confidence`. Update the
+  test to match that decision.
