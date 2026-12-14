@@ -98,6 +98,24 @@ therefore turn "Showing 50 of 200" into "Showing 1 of 200".
 - Add `bundled_row_count` wherever an intent retriever builds a bundled
   document, next to its existing `result_count`. `result_count` stays as-is
   for its current readers, for example `intent_domain_components.py` ~L62.
+- **Legacy thread caches.** Thread datasets store the raw retrieved
+  documents. A bundle cached before deployment has no `bundled_row_count`, so
+  it would show "1 of 200" until the cache expires. When the thread path in
+  `ContextRetrievalStep` loads a cached dataset, normalize it before
+  formatting:
+  - Normalize only documents that are known to be bundles: `metadata.source`
+    is one of `intent`, `intent_http`, `intent_agent`, `intent_agent_http`,
+    `metadata.template_id` is set, and `bundled_row_count` is absent.
+  - For those documents, copy an integer `metadata.result_count` into
+    `bundled_row_count`.
+  - Leave every other document alone. This includes intent error documents
+    (no `template_id`) and documents from the SQL and vector retrievers
+    (neither of the two markers), so the repeated batch count is never read.
+
+  Normalize documents fresh out of the cache, not ones passed in from the
+  caller. This can be removed once the longest thread-dataset TTL has passed
+  since the deploy. Note that removal date in a comment where the
+  normalization lives.
 - The notice is shown only when `shown < total`. If reranking drops documents
   without any source truncation, the notice should not appear. Decide whether
   that case deserves its own wording or should stay silent, as it is today.
@@ -166,6 +184,12 @@ On an exception, both fields keep their original, matching values.
   returns 10 of 40 documents, each with `result_count=10` and
   `total_available=40`, and reranking keeps 3. The notice reads "Showing 3 of
   40", not "Showing 30 of 40".
+- **Truncation notice, legacy thread cache:** a thread dataset holds a cached
+  intent-SQL bundle with `source="intent"`, a `template_id`,
+  `result_count=50` and `total_available=200`, and no `bundled_row_count`.
+  Load it through the thread path, then rerank. The notice still reads
+  "Showing 50 of 200". Companion case: cached SQL or vector documents with a
+  repeated `result_count` are not normalized and still count 1 each.
 - **Custom formatter:** `custom_format_context` output survives reranking.
   If the custom formatter raises, `retrieved_docs` and `formatted_context`
   both keep their pre-rerank values.
