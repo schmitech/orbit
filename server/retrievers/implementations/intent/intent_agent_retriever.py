@@ -1026,6 +1026,7 @@ JSON response:"""
                     "template_description": template_description,
                     "parameters_used": parameters,
                     "similarity": similarity,
+                    "bundled_row_count": 0,
                     "result_count": 0
                 },
                 "confidence": similarity
@@ -1057,6 +1058,7 @@ JSON response:"""
                 "tool_type": "query",
                 "parameters_used": parameters,
                 "similarity": similarity,
+                "bundled_row_count": result_count,
                 "result_count": result_count,
                 "results": results
             },

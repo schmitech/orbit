@@ -296,30 +296,34 @@ class TestDocumentRerankingStep:
         assert reranked_docs[1]['relevance'] == 0.7
 
     def test_format_context(self):
-        """Test formatting reranked documents into context string."""
-        step = DocumentRerankingStep(self.container)
+        """Reranked documents are formatted by the shared formatter with their rerank relevance."""
+        from inference.pipeline.steps._context_formatting import format_context
 
         docs = [
             {
                 'content': 'content1',
                 'metadata': {'source': 'source1'},
-                'relevance': 0.9
+                'confidence': 0.3,
+                'relevance': 0.9,
+                'reranked': True,
             },
             {
                 'content': 'content2',
                 'metadata': {'source': 'source2'},
-                'relevance': 0.7
+                'confidence': 0.4,
+                'relevance': 0.7,
+                'reranked': True,
             }
         ]
 
-        context = step._format_context(docs)
+        context = format_context(docs, None)
 
         assert 'source1' in context
         assert 'source2' in context
         assert 'content1' in context
         assert 'content2' in context
-        assert '0.90' in context  # relevance score
-        assert '0.70' in context
+        assert '(relevance: 0.90)' in context  # rerank score, not retrieval confidence
+        assert '(relevance: 0.70)' in context
 
     @pytest.mark.asyncio
     async def test_process_graceful_degradation(self):

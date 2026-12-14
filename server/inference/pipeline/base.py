@@ -101,6 +101,12 @@ class ProcessingContext:
     requested_skill: Optional[str] = None
     original_adapter_name: Optional[str] = None
 
+    # How ContextRetrievalStep formatted formatted_context (the adapter whose
+    # capabilities it used, and the source truncation info), so later steps
+    # such as reranking reformat the same way.
+    formatting_adapter_name: Optional[str] = None
+    truncation_info: Optional[dict[str, Any]] = None
+
     # Length of the cacheable (turn-invariant) prefix of the system message,
     # set by PromptInstructionBuilder.build_system_message(). Providers that
     # support prompt caching (SUPPORTS_PROMPT_CACHING) use this to place a

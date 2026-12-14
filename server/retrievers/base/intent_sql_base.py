@@ -966,6 +966,7 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
                     "parameters_used": parameters,
                     "formatted_data": formatted_data,
                     "similarity": similarity,
+                    "bundled_row_count": len(results),
                     "result_count": len(results),  # Actual count passed to LLM
                     "total_available": original_result_count,  # Total from SQL
                     "truncated": was_truncated,  # Truncation flag
@@ -1154,7 +1155,7 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
             self._store_followup_turn(session_id, originating_effective_query, template.get('id'), parameters)
             return self._format_execution_response(template, parameters, results, 1.0) or [{
                 "content": "Query executed successfully. Found 0 results.",
-                "metadata": {"source": "intent", "template_id": template.get('id'), "result_count": 0, "has_results": False},
+                "metadata": {"source": "intent", "template_id": template.get('id'), "result_count": 0, "bundled_row_count": 0, "has_results": False},
                 "confidence": 1.0,
             }]
 
@@ -1194,7 +1195,7 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
             self._store_followup_turn(session_id, originating_effective_query, template.get('id'), merged)
             return self._format_execution_response(template, merged, results, 1.0) or [{
                 "content": "Query executed successfully. Found 0 results.",
-                "metadata": {"source": "intent", "template_id": template.get('id'), "result_count": 0, "has_results": False},
+                "metadata": {"source": "intent", "template_id": template.get('id'), "result_count": 0, "bundled_row_count": 0, "has_results": False},
                 "confidence": 1.0,
             }]
 
@@ -1616,6 +1617,7 @@ JSON:"""
                     "template_id": template.get('id'),
                     "parameters_used": parameters,
                     "similarity": similarity,
+                    "bundled_row_count": 0,
                     "result_count": 0,
                     "total_available": 0,
                     "truncated": False,
@@ -1637,6 +1639,7 @@ JSON:"""
                 "parameters_used": parameters,
                 "results": results,
                 "similarity": similarity,
+                "bundled_row_count": len(results),
                 "result_count": len(results),  # Actual count passed to LLM
                 "total_available": original_count,  # Total from SQL
                 "truncated": was_truncated,  # Truncation flag

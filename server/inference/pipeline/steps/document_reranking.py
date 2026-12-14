@@ -8,12 +8,9 @@ Runs after context retrieval and before LLM inference.
 import logging
 from typing import Any, Optional
 from ..base import PipelineStep, ProcessingContext
-from adapters.capabilities import (
-    get_capability_registry,
-    FormattingStyle
-)
+from adapters.capabilities import get_capability_registry
+from ._context_formatting import format_context, recount_shown
 from ._utils import add_usage_component
-from .context_retrieval import ContextRetrievalStep
 
 logger = logging.getLogger(__name__)
 
@@ -186,15 +183,24 @@ class DocumentRerankingStep(PipelineStep):
                 top_scores,
             )
 
-            # Update context with reranked documents
-            context.retrieved_docs = self._apply_reranking_results(
+            reranked_docs = self._apply_reranking_results(
                 context.retrieved_docs,
                 reranked_results
             )
 
-            # Update formatted context using capabilities system
-            capabilities = self._capability_registry.get(context.adapter_name) if context.adapter_name else None
-            context.formatted_context = self._format_context(context.retrieved_docs, capabilities=capabilities)
+            # Reformat with the same adapter capabilities retrieval used (on a
+            # threaded skill request that is the original adapter, not the skill),
+            # keeping the source truncation total. Format before assigning so a
+            # failing custom formatter leaves docs and their formatted text matched.
+            formatting_adapter = context.formatting_adapter_name or context.adapter_name
+            capabilities = self._capability_registry.get(formatting_adapter) if formatting_adapter else None
+            formatted = format_context(
+                reranked_docs,
+                capabilities,
+                recount_shown(context.truncation_info, reranked_docs),
+            )
+            context.retrieved_docs = reranked_docs
+            context.formatted_context = formatted
 
             # Store reranking metadata
             if not getattr(context, 'metadata', None):
@@ -348,48 +354,3 @@ class DocumentRerankingStep(PipelineStep):
                 reranked_docs.append(doc)
 
         return reranked_docs
-
-    def _format_context(self, documents: list[dict[str, Any]], capabilities=None) -> str:
-        """
-        Format reranked documents into a context string.
-
-        Uses capabilities to determine formatting style instead of
-        hardcoded adapter name checks.
-
-        Args:
-            documents: List of reranked documents
-            capabilities: AdapterCapabilities instance (used to determine formatting style)
-
-        Returns:
-            Formatted context string
-        """
-        if not documents:
-            return "No relevant information found."
-
-        use_clean = capabilities and capabilities.formatting_style == FormattingStyle.CLEAN
-
-        # Clean style with uploaded-file chunks: reuse the retrieval step's formatter so the
-        # "Content extracted from [filename]" label survives reranking. Gated on file
-        # provenance, since a CLEAN skill adapter can also receive non-file rows (e.g. cached
-        # intent-SQL results from a thread), which must not be labeled as uploads.
-        if use_clean and all(
-            doc.get('file_metadata') or (doc.get('metadata') or {}).get('file_id')
-            for doc in documents
-        ):
-            return ContextRetrievalStep._format_clean(documents)
-
-        context = ""
-        for i, doc in enumerate(documents):
-            content = doc.get('content', '')
-
-            if use_clean:
-                # Clean format without source labels or relevance scores
-                context += f"{content}\n\n"
-            else:
-                # Standard format with markdown headers for other adapters
-                metadata = doc.get('metadata', {})
-                source = metadata.get('source', f"Document {i+1}")
-                relevance = doc.get('relevance', doc.get('confidence', 0.0))
-                context += f"## [{i+1}] {source} (relevance: {relevance:.2f})\n\n{content}\n\n"
-
-        return context.strip()

@@ -920,6 +920,7 @@ class IntentHTTPRetriever(IntentDomainComponentsMixin, BaseRetriever):
                             "parameters_used": parameters,
                             "formatted_data": formatted_data,
                             "similarity": similarity,
+                            "bundled_row_count": len(results),
                             "result_count": len(results),
                             "domain_aware": True,
                             "failed_templates": [{"template_id": tid, "error": err} for tid, err in failed_templates] if failed_templates else None

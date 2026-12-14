@@ -292,6 +292,7 @@ class IntentElasticsearchRetriever(IntentHTTPRetriever):
                     "template_id": template.get('id'),
                     "parameters_used": parameters,
                     "similarity": similarity,
+                    "bundled_row_count": 0,
                     "result_count": 0
                 },
                 "confidence": similarity
@@ -312,6 +313,7 @@ class IntentElasticsearchRetriever(IntentHTTPRetriever):
             "query_intent": template.get('description', ''),
             "parameters_used": parameters,
             "similarity": similarity,
+            "bundled_row_count": len(results),
             "result_count": len(results),
             "results": results
         }

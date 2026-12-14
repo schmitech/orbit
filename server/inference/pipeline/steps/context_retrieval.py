@@ -20,8 +20,8 @@ from ..base import PipelineStep, ProcessingContext
 from adapters.capabilities import (
     AdapterCapabilities,
     get_capability_registry,
-    FormattingStyle
 )
+from ._context_formatting import format_context, get_truncation_info, normalize_legacy_bundles
 from ._utils import add_usage_component, finalize_usage_components
 from .language_detection import UNKNOWN_LANGUAGE, normalize_language_code
 from .intent_query_rewrite import maybe_rewrite_followup_query
@@ -242,8 +242,8 @@ class ContextRetrievalStep(PipelineStep):
                 if dataset:
                     query_context, raw_results = dataset
                     # Convert raw results to retrieved_docs format
-                    docs = raw_results if isinstance(raw_results, list) else []
-                    
+                    docs = normalize_legacy_bundles(raw_results) if isinstance(raw_results, list) else []
+
                     # Update session_id to thread session_id for conversation history
                     thread_info = await thread_service.get_thread(context.thread_id)
                     if thread_info:
@@ -266,7 +266,8 @@ class ContextRetrievalStep(PipelineStep):
                         capabilities,
                         truncation_info
                     )
-                    
+                    self._record_formatting(context, formatting_adapter, truncation_info)
+
                     return context
                 else:
                     logger.warning(f"Thread {context.thread_id} dataset not found or expired, falling back to normal retrieval")
@@ -370,12 +371,11 @@ class ContextRetrievalStep(PipelineStep):
             truncation_info = self._get_truncation_info(docs)
 
             if truncation_info:
-                shown = truncation_info['shown']
-                total = truncation_info['total']
-                logger.debug(
-                    f"Retrieved {shown} documents "
-                    f"(truncated from {total} total)"
-                )
+                for source in truncation_info['sources']:
+                    logger.debug(
+                        f"Retrieved {source['shown']} results from {source['label'] or 'source'} "
+                        f"(truncated from {source['total']} total)"
+                    )
             else:
                 logger.debug(f"Retrieved {len(docs)} documents")
 
@@ -385,6 +385,7 @@ class ContextRetrievalStep(PipelineStep):
                 capabilities,
                 truncation_info
             )
+            self._record_formatting(context, retrieval_adapter_name, truncation_info)
 
         except Exception as e:  # noqa: BLE001 - pluggable retriever boundary; pipeline step must degrade to a set_error instead of crashing
             logger.error(f"Error during context retrieval: {e!s}")
@@ -524,236 +525,25 @@ class ContextRetrievalStep(PipelineStep):
 
         return boosted_docs
 
-    def _get_truncation_info(self, docs: list) -> Optional[dict[str, int]]:
-        """
-        Extract truncation information from retrieved documents.
-
-        Args:
-            docs: List of retrieved documents
-
-        Returns:
-            Dictionary with 'shown' and 'total' keys, or None
-        """
-        if not docs or len(docs) == 0:
-            return None
-
-        # Check first document for truncation metadata
-        first_doc_metadata = docs[0].get('metadata', {})
-
-        if first_doc_metadata.get('truncated', False):
-            return {
-                'shown': first_doc_metadata.get('result_count', len(docs)),
-                'total': first_doc_metadata.get('total_available', len(docs))
-            }
-
-        return None
+    def _get_truncation_info(self, docs: list) -> Optional[dict[str, Any]]:
+        """Truncation info ('shown'/'total') for retrieved documents, or None."""
+        return get_truncation_info(docs)
 
     def _format_context(
         self,
         documents: list,
         capabilities: Optional[AdapterCapabilities],
-        truncation_info: Optional[dict[str, int]] = None
+        truncation_info: Optional[dict[str, Any]] = None
     ) -> str:
-        """
-        Format retrieved documents into a context string.
+        """Format documents for the LLM (shared with DocumentRerankingStep)."""
+        return format_context(documents, capabilities, truncation_info)
 
-        Uses capabilities to determine formatting style instead of
-        hardcoded adapter name checks.
-
-        Args:
-            documents: List of retrieved documents
-            capabilities: Adapter capabilities
-            truncation_info: Dict with 'shown' and 'total' keys if results were truncated
-
-        Returns:
-            Formatted context string
-        """
-        if not documents:
-            return "No relevant information found."
-
-        # Determine formatting style from capabilities
-        if capabilities and capabilities.custom_format_context:
-            # Use custom formatting if provided
-            return capabilities.custom_format_context(
-                documents, truncation_info
-            )
-
-        formatting_style = (
-            capabilities.formatting_style
-            if capabilities
-            else FormattingStyle.STANDARD
-        )
-
-        if formatting_style == FormattingStyle.CLEAN:
-            formatted = self._format_clean(documents, truncation_info)
-        else:
-            formatted = self._format_standard(documents, truncation_info)
-
-        # Apply token cap if configured
-        max_tokens = capabilities.context_max_tokens if capabilities else None
-        if max_tokens and documents:
-            formatted = self._trim_to_token_budget(
-                formatted, documents, max_tokens, formatting_style, truncation_info
-            )
-
-        return formatted
-
-    @staticmethod
-    def _format_clean(
-        documents: list,
-        truncation_info: Optional[dict[str, int]] = None
-    ) -> str:
-        """
-        Format documents in clean style (no citations).
-
-        Used for file and multimodal adapters to prevent LLMs from
-        adding citation markers like 【Document 1】.
-
-        Args:
-            documents: List of documents
-            truncation_info: Truncation information
-
-        Returns:
-            Formatted context string
-        """
-        context = ""
-
-        # Add truncation notice at the beginning if applicable
-        if truncation_info:
-            shown = truncation_info.get('shown', len(documents))
-            total = truncation_info.get('total', len(documents))
-            if shown < total:
-                context += (
-                    f"NOTE: Showing {shown} of {total} total results from database. "
-                    "Results have been truncated.\n\n"
-                )
-
-        # Extract unique filenames from document metadata
-        filenames = []
-        for doc in documents:
-            metadata = doc.get('metadata', {})
-            file_metadata = doc.get('file_metadata') or {}
-            # chunk_metadata stays a raw string when its JSON could not be decoded
-            chunk_metadata = file_metadata.get('chunk_metadata')
-            if not isinstance(chunk_metadata, dict):
-                chunk_metadata = {}
-            # Check multiple possible locations for filename
-            filename = (
-                metadata.get('filename') or
-                file_metadata.get('filename') or
-                chunk_metadata.get('filename') or
-                metadata.get('source')
-            )
-            if filename and filename not in filenames:
-                filenames.append(filename)
-
-        # Build header with actual filename(s)
-        if filenames:
-            if len(filenames) == 1:
-                file_label = f"Content extracted from [{filenames[0]}]"
-                logger.debug(f"Formatting content for single file: {filenames[0]}")
-            else:
-                file_list = ", ".join(f"[{f}]" for f in filenames)
-                file_label = f"Content extracted from files: {file_list}"
-                logger.debug(f"Formatting content for multiple files: {filenames}")
-        else:
-            file_label = "Content extracted from uploaded file(s)"
-            logger.debug("No filename found in document metadata, using generic label")
-
-        for i, doc in enumerate(documents):
-            content = doc.get('content', '')
-
-            # Add context label for first chunk to help LLM understand this is document content
-            if i == 0:
-                context += f"## {file_label}:\n\n"
-
-            context += f"{content}\n\n"
-
-        return context.strip()
-
-    def _format_standard(
+    def _record_formatting(
         self,
-        documents: list,
-        truncation_info: Optional[dict[str, int]] = None
-    ) -> str:
-        """
-        Format documents in standard style (with citations).
-
-        Used for standard retriever adapters (QA, Intent, etc.).
-
-        Args:
-            documents: List of documents
-            truncation_info: Truncation information
-
-        Returns:
-            Formatted context string
-        """
-        context = ""
-
-        # Add truncation notice at the beginning if applicable
-        if truncation_info:
-            shown = truncation_info.get('shown', len(documents))
-            total = truncation_info.get('total', len(documents))
-            if shown < total:
-                context += (
-                    f"NOTE: Showing {shown} of {total} total results from database. "
-                    "Results have been truncated.\n\n"
-                )
-
-        for i, doc in enumerate(documents):
-            content = doc.get('content', '')
-            metadata = doc.get('metadata', {})
-            source = metadata.get('source', f"Document {i+1}")
-            confidence = doc.get('confidence', doc.get('relevance', 0.0))
-
-            context += (
-                f"## [{i+1}] {source} (confidence: {confidence:.2f})\n\n"
-                f"{content}\n\n"
-            )
-
-        return context.strip()
-
-    def _trim_to_token_budget(
-        self,
-        formatted: str,
-        documents: list,
-        max_tokens: int,
-        formatting_style: FormattingStyle,
-        truncation_info: Optional[dict[str, int]] = None
-    ) -> str:
-        """
-        Trim formatted context to fit within a token budget.
-
-        Drops lowest-confidence documents from the end until the
-        estimated token count is within budget, then reformats.
-
-        Args:
-            formatted: Already-formatted context string
-            documents: Original document list (sorted by confidence)
-            max_tokens: Token budget
-            formatting_style: Which format to use when reformatting
-            truncation_info: Truncation info to pass through
-
-        Returns:
-            Trimmed formatted context string
-        """
-        estimated_tokens = len(formatted) // 4
-        if estimated_tokens <= max_tokens:
-            return formatted
-
-        # Drop lowest-confidence docs from the end until under budget
-        trimmed_docs = list(documents)
-        while len(trimmed_docs) > 1 and len(formatted) // 4 > max_tokens:
-            trimmed_docs.pop()
-            if formatting_style == FormattingStyle.CLEAN:
-                formatted = self._format_clean(trimmed_docs, truncation_info)
-            else:
-                formatted = self._format_standard(trimmed_docs, truncation_info)
-
-        if len(trimmed_docs) < len(documents):
-            logger.debug(
-                "Trimmed context from %d to %d documents to fit token budget of %d",
-                len(documents), len(trimmed_docs), max_tokens
-            )
-
-        return formatted
+        context: ProcessingContext,
+        formatting_adapter_name: Optional[str],
+        truncation_info: Optional[dict[str, Any]],
+    ) -> None:
+        """Remember how context was formatted so reranking can reformat it the same way."""
+        context.formatting_adapter_name = formatting_adapter_name
+        context.truncation_info = truncation_info

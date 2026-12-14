@@ -422,6 +422,7 @@ class IntentGraphQLRetriever(IntentHTTPRetriever):
                     "template_id": template.get('id'),
                     "parameters_used": parameters,
                     "similarity": similarity,
+                    "bundled_row_count": 0,
                     "result_count": 0
                 },
                 "confidence": similarity
@@ -439,6 +440,7 @@ class IntentGraphQLRetriever(IntentHTTPRetriever):
             "operation_name": template.get('operation_name'),
             "parameters_used": parameters,
             "similarity": similarity,
+            "bundled_row_count": len(results) if isinstance(results, list) else 1,
             "result_count": len(results) if isinstance(results, list) else 1,
             "results": results
         }

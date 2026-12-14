@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 - **Uploaded audio files are recognized again in chat**: with reranking enabled, the transcript of an uploaded audio file reached the LLM without its filename label, so the model replied that no audio file was provided. The `Content extracted from [filename]` label now survives reranking, and the filename is read from chunk metadata.
+- **Reranking no longer changes how context is formatted**: reranked context now uses the same formatter, adapter and token budget as retrieval, so threaded skill requests keep the original adapter's format, custom formatters and `context_max_tokens` still apply, and truncation notices stay accurate ("Showing N of M"), counted per source for side-by-side composite results. The upload label is only added to uploaded-file content. [Plan](docs/roadmap/complete/reranker-context-formatting-parity.md)
 
 ## [2.3.0] - 2026-12-13
 
