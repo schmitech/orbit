@@ -98,9 +98,10 @@ therefore turn "Showing 50 of 200" into "Showing 1 of 200".
 - Add `bundled_row_count` wherever an intent retriever builds a bundled
   document, next to its existing `result_count`. `result_count` stays as-is
   for its current readers, for example `intent_domain_components.py` ~L62.
-- **Legacy thread caches.** Thread datasets store the raw retrieved
-  documents. A bundle cached before deployment has no `bundled_row_count`, so
-  it would show "1 of 200" until the cache expires. When the thread path in
+- **Compatibility for legacy bundles that carry truncation metadata.** Thread
+  datasets store the raw retrieved documents. An intent-SQL bundle cached
+  before deployment has `total_available` but no `bundled_row_count`, so it
+  would show "1 of 200" until the cache expires. When the thread path in
   `ContextRetrievalStep` loads a cached dataset, normalize it before
   formatting:
   - Normalize only documents that are known to be bundles: `metadata.source`
@@ -111,11 +112,23 @@ therefore turn "Showing 50 of 200" into "Showing 1 of 200".
   - Leave every other document alone. This includes intent error documents
     (no `template_id`) and documents from the SQL and vector retrievers
     (neither of the two markers), so the repeated batch count is never read.
+  - The allowlist is deliberately narrow. Other intent retrievers that
+    support threading also build bundles under their own source values, for
+    example `mongodb` (`intent_mongodb_retriever.py` ~L466) and
+    `elasticsearch` (`intent_elasticsearch_retriever.py` ~L310). They don't
+    write `total_available`, so their legacy bundles can never produce a
+    truncation notice, and counting them as 1 is harmless. Today only
+    `intent_sql_base.py` writes truncation metadata among the intent
+    retrievers. If another bundling retriever starts writing it, that
+    retriever sets `bundled_row_count` from the start and needs no shim.
 
   Normalize documents fresh out of the cache, not ones passed in from the
-  caller. This can be removed once the longest thread-dataset TTL has passed
-  since the deploy. Note that removal date in a comment where the
-  normalization lives.
+  caller. The shim can be removed once the longest configured thread-dataset
+  cache lifetime has passed since the last old-version writer stopped.
+  Measure from the end of the rollout, not from the first deploy: during a
+  rolling deploy or a mixed-version fleet, old workers keep writing bundles
+  without the new field. Record that condition, and the date it was met, in a
+  comment where the normalization lives.
 - The notice is shown only when `shown < total`. If reranking drops documents
   without any source truncation, the notice should not appear. Decide whether
   that case deserves its own wording or should stay silent, as it is today.
