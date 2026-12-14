@@ -61,8 +61,22 @@ Run with the project venv activated.
 
 Only upserts are performed. Records present in the destination but absent
 from the source are left untouched; pass --delete-missing to remove them.
+
+API key pepper
+--------------
+Only api_key_hash (HMAC-SHA256 of the raw key with the server's pepper) is
+stored, so copied keys validate only on a server running with the *same*
+effective pepper as the server that created them: ORBIT_API_KEY_PEPPER, else
+api_keys.hash_pepper in config, else an insecure built-in default (see
+docs/security/api-key-pepper-setup.md#how-it-works). The pepper is never stored
+in the database and is not copied. Each server records a fingerprint of its
+pepper in `system_state` at startup; this script compares the source and
+destination fingerprints and warns when they differ or when one is the insecure
+built-in default (meaning that server had neither setting).
 """
 import argparse
+import hashlib
+import json
 import os
 import sqlite3
 import sys
@@ -84,7 +98,11 @@ API_KEY_FIELDS = [
     "adapter_name", "system_prompt_id",
     "quota_daily_limit", "quota_monthly_limit",
     "quota_throttle_enabled", "quota_throttle_priority",
+    "allowed_user_ids", "allowed_emails",
+    "expires_at", "expiration_policy", "expiration_justification",
 ]
+# Stored as JSON text in SQLite/PostgreSQL, as arrays in MongoDB.
+API_KEY_LIST_FIELDS = ("allowed_user_ids", "allowed_emails")
 PROMPT_FIELDS = ["name", "prompt", "version", "created_at", "updated_at"]
 
 def key_identifier(doc: Dict[str, Any]) -> Optional[str]:
@@ -129,22 +147,54 @@ def build_postgres_config(postgres_db: Optional[str] = None) -> Dict[str, Any]:
 
 
 def to_sqlite_value(v: Any) -> Any:
-    """Normalize a value for SQLite binding (datetimes -> ISO string)."""
+    """Normalize a value for SQLite/PostgreSQL TEXT binding
+    (datetimes -> ISO string, lists -> JSON string)."""
     if isinstance(v, datetime):
         return v.isoformat()
+    if isinstance(v, list):
+        return json.dumps(v)
+    return v
+
+
+def to_mongo_datetime(v: Any) -> Any:
+    """Parse an ISO timestamp string into a UTC-aware datetime so MongoDB
+    stores a BSON date, as the server does; other values pass through."""
+    if isinstance(v, str):
+        try:
+            v = datetime.fromisoformat(v)
+        except ValueError:
+            return v
+    if isinstance(v, datetime):
+        return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+    return v
+
+
+def normalize_key_field(field: str, v: Any) -> Any:
+    """Decode a JSON-text allowlist column into a list so values from SQL and
+    MongoDB backends compare equal."""
+    if field in API_KEY_LIST_FIELDS and isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except json.JSONDecodeError:
+            return None
+    if field in API_KEY_LIST_FIELDS and not v:
+        return None
     return v
 
 
 def _as_datetime(v: Any) -> Optional[datetime]:
-    """Parse a value into a naive datetime if possible, else None."""
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None) if v.tzinfo else v
+    """Parse a value into a naive UTC datetime if possible, else None.
+
+    Aware values are converted to UTC before the offset is dropped, so
+    12:00+01:00 and 12:00+00:00 stay an hour apart. Naive values are taken as
+    UTC, as the server does (and as pymongo returns BSON dates)."""
     if isinstance(v, str):
         try:
-            parsed = datetime.fromisoformat(v)
-            return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
+            v = datetime.fromisoformat(v)
         except ValueError:
             return None
+    if isinstance(v, datetime):
+        return v.astimezone(timezone.utc).replace(tzinfo=None) if v.tzinfo else v
     return None
 
 
@@ -178,7 +228,7 @@ def sqlite_row_to_prompt(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def sqlite_row_to_api_key(row: sqlite3.Row) -> Dict[str, Any]:
-    doc = {f: row[f] for f in ["id", *API_KEY_FIELDS] if f in row.keys()}
+    doc = {f: normalize_key_field(f, row[f]) for f in ["id", *API_KEY_FIELDS] if f in row.keys()}
     # Normalize booleans for cross-backend comparison
     if doc.get("active") is not None:
         doc["active"] = bool(doc["active"])
@@ -199,6 +249,22 @@ def open_sqlite(path: Path) -> sqlite3.Connection:
 def get_sqlite_table_columns(conn: sqlite3.Connection, table: str) -> List[str]:
     cur = conn.execute(f"PRAGMA table_info({table})")
     return [row["name"] for row in cur.fetchall()]
+
+
+def require_current_sqlite_destination(conn: sqlite3.Connection, path: Path) -> None:
+    """Refuse to write into a SQLite database whose api_keys table predates
+    columns this script copies: the upsert would silently drop them (e.g. an
+    allowlist or expiry), broadening access. The server has no startup
+    migration for SQLite (docs/sqlite-schema.md), so the fix is to recreate."""
+    missing = [f for f in API_KEY_FIELDS if f not in set(get_sqlite_table_columns(conn, "api_keys"))]
+    if missing:
+        raise SystemExit(
+            f"Destination SQLite database {path} has an outdated api_keys table "
+            f"(missing columns: {', '.join(missing)}).\n"
+            "Recreate it: move it aside, start the server once to create a fresh database, then copy\n"
+            "keys and prompts into it with:\n"
+            "  python sync_auth_backends.py --direction sqlite-to-sqlite --source-db <old.db> --dest-db <new.db>"
+        )
 
 
 def read_sqlite_prompts(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
@@ -230,7 +296,7 @@ def postgres_row_to_prompt(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def postgres_row_to_api_key(row: Dict[str, Any]) -> Dict[str, Any]:
-    doc = {f: row.get(f) for f in ["id", *API_KEY_FIELDS] if f in row}
+    doc = {f: normalize_key_field(f, row.get(f)) for f in ["id", *API_KEY_FIELDS] if f in row}
     if doc.get("active") is not None:
         doc["active"] = bool(doc["active"])
     if doc.get("quota_throttle_enabled") is not None:
@@ -296,7 +362,11 @@ def sync_sqlite_to_mongo(conn: sqlite3.Connection, mdb, dry_run: bool, delete_mi
         key_id = key_identifier(k)
         if not key_id:
             continue
-        doc = {f: k.get(f) for f in API_KEY_FIELDS}
+        # Only fields the source has: a column missing from an older SQLite
+        # source must not overwrite (clear) the destination's value.
+        doc = {f: k[f] for f in API_KEY_FIELDS if f in k}
+        if "expires_at" in doc:
+            doc["expires_at"] = to_mongo_datetime(doc["expires_at"])
         # Re-resolve system_prompt_id through the prompt id map
         if k.get("system_prompt_id"):
             mapped = prompt_id_map.get(k["system_prompt_id"])
@@ -308,7 +378,13 @@ def sync_sqlite_to_mongo(conn: sqlite3.Connection, mdb, dry_run: bool, delete_mi
 
         existing = mongo_by_id.get(key_id)
         if existing:
-            changes = {kk: vv for kk, vv in doc.items() if not values_equal(existing.get(kk), vv)}
+            changes = {
+                kk: vv for kk, vv in doc.items()
+                if not values_equal(existing.get(kk), vv)
+                # An equivalent ISO string stored by an older sync is still rewritten
+                # as a BSON date, which renew_api_key() expects.
+                or (kk == "expires_at" and isinstance(vv, datetime) and not isinstance(existing.get(kk), datetime))
+            }
             if not changes:
                 unchanged += 1
                 continue
@@ -477,8 +553,11 @@ def sync_mongo_to_sqlite(conn: sqlite3.Connection, mdb, dry_run: bool, delete_mi
             # Compare normalized values
             changed = False
             for f in API_KEY_FIELDS:
-                sv = existing[f] if f in existing.keys() else None
-                dv = doc.get(f)
+                # Fields absent from the Mongo doc are preserved by the upsert, so skip them here too.
+                if f not in doc or f not in existing.keys():
+                    continue
+                sv = normalize_key_field(f, existing[f])
+                dv = normalize_key_field(f, doc[f])
                 if f in ("active", "quota_throttle_enabled"):
                     sv_b = bool(sv) if sv is not None else None
                     dv_b = to_bool(dv)
@@ -536,11 +615,18 @@ def ensure_postgres_auth_schema(pg_conn) -> None:
             quota_daily_limit INTEGER,
             quota_monthly_limit INTEGER,
             quota_throttle_enabled INTEGER,
-            quota_throttle_priority INTEGER
+            quota_throttle_priority INTEGER,
+            allowed_user_ids TEXT,
+            allowed_emails TEXT,
+            expires_at TEXT,
+            expiration_policy TEXT,
+            expiration_justification TEXT
         )
     """)
-    pg_conn.execute("CREATE INDEX IF NOT EXISTS idx_system_prompts_name ON system_prompts(name)")
-    pg_conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_api_key_hash ON api_keys(api_key_hash)")
+    if not postgres_index_exists(pg_conn, "idx_system_prompts_name"):
+        pg_conn.execute("CREATE INDEX IF NOT EXISTS idx_system_prompts_name ON system_prompts(name)")
+    # Bring a pre-existing api_keys table up to the current column set.
+    migrate_postgres_api_keys_columns(pg_conn)
 
 
 def postgres_table_exists(pg_conn, table: str) -> bool:
@@ -548,15 +634,34 @@ def postgres_table_exists(pg_conn, table: str) -> bool:
     return bool(row and row.get("table_name"))
 
 
+def postgres_index_exists(pg_conn, index: str) -> bool:
+    row = pg_conn.execute(
+        "SELECT 1 AS found FROM pg_indexes WHERE schemaname = current_schema() AND indexname = %s", (index,)
+    ).fetchone()
+    return row is not None
+
+
 def migrate_postgres_api_keys_columns(pg_conn) -> None:
-    """Add api_key_hash/key_suffix to a pre-existing api_keys table without
-    creating the table if it's absent (used when PostgreSQL is only a
-    read source, so we don't want to conjure tables in it)."""
+    """Add columns newer than the original api_keys schema to a pre-existing
+    table without creating the table if it's absent (used when PostgreSQL is
+    only a read source, so we don't want to conjure tables in it)."""
     if not postgres_table_exists(pg_conn, "api_keys"):
         return
-    pg_conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS api_key_hash TEXT")
-    pg_conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_suffix TEXT")
-    pg_conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_api_key_hash ON api_keys(api_key_hash)")
+    # Check first: ALTER TABLE takes an ACCESS EXCLUSIVE lock (and CREATE INDEX a
+    # SHARE lock) even when nothing changes, which would block live key lookups
+    # until this transaction ends.
+    present = {
+        row["column_name"] for row in pg_conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'api_keys'"
+        ).fetchall()
+    }
+    for col in ("api_key_hash", "key_suffix", "allowed_user_ids", "allowed_emails",
+                "expires_at", "expiration_policy", "expiration_justification"):
+        if col not in present:
+            pg_conn.execute(f"ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS {col} TEXT")
+    if not postgres_index_exists(pg_conn, "idx_api_keys_api_key_hash"):
+        pg_conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_api_key_hash ON api_keys(api_key_hash)")
 
 
 def read_postgres_prompts(pg_conn) -> List[Dict[str, Any]]:
@@ -575,7 +680,9 @@ def read_postgres_api_keys(pg_conn) -> List[Dict[str, Any]]:
         """
         SELECT id, api_key_hash, key_suffix, client_name, notes, active, created_at,
                adapter_name, system_prompt_id, quota_daily_limit, quota_monthly_limit,
-               quota_throttle_enabled, quota_throttle_priority
+               quota_throttle_enabled, quota_throttle_priority,
+               allowed_user_ids, allowed_emails, expires_at,
+               expiration_policy, expiration_justification
         FROM api_keys
         """
     ).fetchall()
@@ -625,6 +732,9 @@ def upsert_postgres_api_key(pg_conn, existing: Optional[Dict[str, Any]], doc: Di
     for key in ("active", "quota_throttle_enabled"):
         if values.get(key) is not None:
             values[key] = 1 if to_bool(values[key]) else 0
+    for key in ("allowed_user_ids", "allowed_emails", "expires_at"):
+        if key in values:  # absent = source lacks the column: keep the destination's value
+            values[key] = to_sqlite_value(values[key])
 
     if existing:
         fields = [f for f in desired_cols if f in values]
@@ -650,6 +760,11 @@ def upsert_postgres_api_key(pg_conn, existing: Optional[Dict[str, Any]], doc: Di
         "quota_monthly_limit": values.get("quota_monthly_limit"),
         "quota_throttle_enabled": values.get("quota_throttle_enabled"),
         "quota_throttle_priority": values.get("quota_throttle_priority"),
+        "allowed_user_ids": values.get("allowed_user_ids"),
+        "allowed_emails": values.get("allowed_emails"),
+        "expires_at": values.get("expires_at"),
+        "expiration_policy": values.get("expiration_policy"),
+        "expiration_justification": values.get("expiration_justification"),
     }
     if not dry_run:
         pg_conn.execute(
@@ -657,9 +772,11 @@ def upsert_postgres_api_key(pg_conn, existing: Optional[Dict[str, Any]], doc: Di
             INSERT INTO api_keys (
                 id, api_key_hash, key_suffix, client_name, notes, active, created_at,
                 adapter_name, system_prompt_id, quota_daily_limit,
-                quota_monthly_limit, quota_throttle_enabled, quota_throttle_priority
+                quota_monthly_limit, quota_throttle_enabled, quota_throttle_priority,
+                allowed_user_ids, allowed_emails, expires_at,
+                expiration_policy, expiration_justification
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             [
                 new_id,
@@ -675,6 +792,11 @@ def upsert_postgres_api_key(pg_conn, existing: Optional[Dict[str, Any]], doc: Di
                 insert_values["quota_monthly_limit"],
                 insert_values["quota_throttle_enabled"],
                 insert_values["quota_throttle_priority"],
+                insert_values["allowed_user_ids"],
+                insert_values["allowed_emails"],
+                insert_values["expires_at"],
+                insert_values["expiration_policy"],
+                insert_values["expiration_justification"],
             ],
         )
     return new_id
@@ -895,7 +1017,7 @@ def sync_postgres_to_sqlite(pg_conn, sqlite_conn: sqlite3.Connection, dry_run: b
             for f in API_KEY_FIELDS:
                 if f not in doc or f not in existing.keys():
                     continue
-                sv = existing[f]
+                sv = normalize_key_field(f, existing[f])
                 dv = doc.get(f)
                 if f in ("active", "quota_throttle_enabled"):
                     if (bool(sv) if sv is not None else None) != to_bool(dv):
@@ -1018,7 +1140,7 @@ def sync_sqlite_to_sqlite(
             for f in API_KEY_FIELDS:
                 if f not in doc or f not in existing.keys():
                     continue
-                sv = existing[f]
+                sv = normalize_key_field(f, existing[f])
                 dv = doc.get(f)
                 if f in ("active", "quota_throttle_enabled"):
                     if (bool(sv) if sv is not None else None) != to_bool(dv):
@@ -1046,6 +1168,85 @@ def sync_sqlite_to_sqlite(
                 if not dry_run:
                     dest_conn.execute("DELETE FROM api_keys WHERE id = ?", (row["id"],))
     print(f"  api_keys: inserted={inserted} updated={updated} unchanged={unchanged}")
+
+
+# --- Pepper fingerprint check ------------------------------------------------
+
+# Mirrors server/services/api_key_service.py (_pepper_fingerprint and the
+# system_state document id written by _check_pepper_rotation).
+PEPPER_STATE_ID = "api_key_pepper_fingerprint:api_keys"
+DEFAULT_PEPPER_FINGERPRINT = hashlib.sha256(
+    b"orbit-insecure-default-pepper-set-ORBIT_API_KEY_PEPPER"
+).hexdigest()[:16]
+
+
+def _fingerprint_from_state(doc: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not doc:
+        return None
+    return doc.get("value_text") or (doc.get("value") if isinstance(doc.get("value"), str) else None)
+
+
+# The lookups below are advisory: a missing table or a role without access to
+# system_state yields None ("unknown") rather than aborting the sync.
+
+def sqlite_pepper_fingerprint(conn: sqlite3.Connection) -> Optional[str]:
+    try:
+        row = conn.execute("SELECT * FROM system_state WHERE id = ?", (PEPPER_STATE_ID,)).fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return _fingerprint_from_state(dict(row) if row else None)
+
+
+def postgres_pepper_fingerprint(pg_conn) -> Optional[str]:
+    import psycopg
+    try:
+        # Savepoint (or its own transaction when idle), so a failed lookup
+        # doesn't leave the sync's transaction aborted.
+        with pg_conn.transaction():
+            if not postgres_table_exists(pg_conn, "system_state"):
+                return None
+            row = pg_conn.execute("SELECT * FROM system_state WHERE id = %s", (PEPPER_STATE_ID,)).fetchone()
+    except psycopg.Error:
+        return None
+    return _fingerprint_from_state(row)
+
+
+def mongo_pepper_fingerprint(mdb) -> Optional[str]:
+    from pymongo.errors import PyMongoError
+    try:
+        return _fingerprint_from_state(mdb["system_state"].find_one({"_id": PEPPER_STATE_ID}))
+    except PyMongoError:
+        return None
+
+
+def report_pepper_fingerprints(source_label: str, source_fp: Optional[str],
+                               dest_label: str, dest_fp: Optional[str]) -> None:
+    """Warn when copied keys are unlikely to validate on the destination server.
+
+    Fingerprints reflect the pepper each server used at its *last* startup, so
+    they can be stale (or absent if a server never ran against that backend).
+    """
+    def describe(fp: Optional[str]) -> str:
+        if fp is None:
+            return "unknown (not recorded, or system_state not readable)"
+        if fp == DEFAULT_PEPPER_FINGERPRINT:
+            return f"{fp} (insecure built-in default: neither ORBIT_API_KEY_PEPPER nor api_keys.hash_pepper was set)"
+        return fp
+
+    print(f"Pepper fingerprint ({source_label}): {describe(source_fp)}")
+    print(f"Pepper fingerprint ({dest_label}): {describe(dest_fp)}")
+    if source_fp and dest_fp and source_fp != dest_fp:
+        print(
+            "WARNING: source and destination servers last ran with DIFFERENT API key peppers.\n"
+            "         Copied keys will be rejected as invalid unless the destination server runs with the\n"
+            "         same effective pepper as the source server (ORBIT_API_KEY_PEPPER, else api_keys.hash_pepper;\n"
+            "         see docs/security/api-key-pepper-setup.md#how-it-works). Set it there and restart.",
+            file=sys.stderr,
+        )
+    elif DEFAULT_PEPPER_FINGERPRINT in (source_fp, dest_fp):
+        print("WARNING: a server ran with the insecure built-in pepper; set ORBIT_API_KEY_PEPPER "
+              "(or api_keys.hash_pepper) to the same value on both servers.", file=sys.stderr)
+    print()
 
 
 def _looks_like_uuid(value: str) -> bool:
@@ -1116,6 +1317,9 @@ def main() -> int:
 
         source_conn = open_sqlite(source_path)
         dest_conn = open_sqlite(dest_path)
+        require_current_sqlite_destination(dest_conn, dest_path)
+        report_pepper_fingerprints("source SQLite", sqlite_pepper_fingerprint(source_conn),
+                                   "destination SQLite", sqlite_pepper_fingerprint(dest_conn))
         try:
             sync_sqlite_to_sqlite(source_conn, dest_conn, args.dry_run, args.delete_missing)
             if not args.dry_run:
@@ -1148,6 +1352,8 @@ def main() -> int:
             return 2
 
         try:
+            report_pepper_fingerprints("SQLite", sqlite_pepper_fingerprint(conn),
+                                       "PostgreSQL", postgres_pepper_fingerprint(pg_conn))
             sync_sqlite_to_postgres(conn, pg_conn, args.dry_run, args.delete_missing)
             if not args.dry_run:
                 pg_conn.commit()
@@ -1182,7 +1388,10 @@ def main() -> int:
             return 2
 
         conn = open_sqlite(db_path)
+        require_current_sqlite_destination(conn, db_path)
         try:
+            report_pepper_fingerprints("PostgreSQL", postgres_pepper_fingerprint(pg_conn),
+                                       "SQLite", sqlite_pepper_fingerprint(conn))
             sync_postgres_to_sqlite(pg_conn, conn, args.dry_run, args.delete_missing)
             if not args.dry_run:
                 conn.commit()
@@ -1205,6 +1414,8 @@ def main() -> int:
         print()
 
         conn = open_sqlite(db_path)
+        if args.direction == "mongo-to-sqlite":
+            require_current_sqlite_destination(conn, db_path)
         client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
         try:
             client.admin.command("ping")
@@ -1215,6 +1426,12 @@ def main() -> int:
             return 2
 
         mdb = client[mongo_db_name]
+        if args.direction == "sqlite-to-mongo":
+            report_pepper_fingerprints("SQLite", sqlite_pepper_fingerprint(conn),
+                                       "MongoDB", mongo_pepper_fingerprint(mdb))
+        else:
+            report_pepper_fingerprints("MongoDB", mongo_pepper_fingerprint(mdb),
+                                       "SQLite", sqlite_pepper_fingerprint(conn))
 
         try:
             if args.direction == "sqlite-to-mongo":

@@ -147,7 +147,15 @@ def main() -> int:
         "--db /path/to/backup/orbit.db"
         f" --postgres-db {pg['database']}"
     )
-    print(f"Next, reload api_keys/system_prompts from a backup, e.g. (run from the project root):\n  {sync_cmd}")
+    print(
+        "Before syncing, start the server against this database once with the SAME effective API key\n"
+        "pepper as the server that created the keys: ORBIT_API_KEY_PEPPER, else api_keys.hash_pepper in\n"
+        "config.yaml, else the insecure built-in default (docs/security/api-key-pepper-setup.md#how-it-works).\n"
+        "Only key hashes are copied, so keys are rejected as invalid under a different pepper. Starting the\n"
+        "server first records its pepper fingerprint (reset just erased it with system_state), which lets\n"
+        "sync_auth_backends.py warn about a mismatch."
+    )
+    print(f"Then reload api_keys/system_prompts from a backup, e.g. (run from the project root):\n  {sync_cmd}")
     return 0
 
 

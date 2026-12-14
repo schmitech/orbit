@@ -92,20 +92,54 @@ def build_mongo_uri() -> str:
 
 
 def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
-    """Best-effort read of config/config.yaml for collection-name overrides.
+    """Read config/config.yaml for collection-name overrides.
     Not full config_manager.py-style import resolution — only the top-level
     file is read, since collection-name overrides are set directly there in
     practice — but ${VAR}/${VAR:-default} placeholders ARE resolved (see
     _resolve_placeholder()), since a raw, unresolved placeholder string would
-    silently become a bogus actual collection name."""
+    silently become a bogus actual collection name.
+
+    Only a genuinely missing default config (nothing at the path, not even a
+    symlink) or a file with no YAML document (empty / comments only) means no
+    overrides. Anything else that prevents reading the overrides aborts with
+    exit code 2 (SystemExit): an explicit --config that doesn't exist, a
+    dangling symlink, a path that isn't a readable file (e.g. a directory),
+    invalid UTF-8, invalid YAML or a top-level value that isn't a mapping
+    (including an explicit `null` / `~`). Silently ignoring such a config
+    would drop the default names while a renamed collection keeps its data,
+    and the script would report the database empty."""
     path = config_path or (PROJECT_ROOT / "config" / "config.yaml")
+
+    def fail(reason: str) -> None:
+        print(
+            f"ERROR: cannot use {path} for collection-name overrides: {reason}\n"
+            "Fix the file (or pass --config) so renamed collections are not silently left behind.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
     try:
-        if path.is_file():
-            with open(path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
-    except Exception:
-        pass
-    return {}
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        if config_path is None and not os.path.lexists(path):
+            return {}
+        fail("dangling symlink" if os.path.islink(path) else "file not found")
+    except OSError as e:  # e.g. IsADirectoryError, PermissionError
+        fail(str(e))
+    try:
+        text = raw.decode("utf-8")
+        # compose() returns None only when there is no document at all, unlike
+        # safe_load(), which also returns None for an explicit `null` / `~`.
+        if yaml.compose(text, Loader=yaml.SafeLoader) is None:  # empty file / comments only
+            return {}
+        # ValueError: e.g. a timestamp with an impossible date (2026-02-30).
+        config = yaml.safe_load(text)
+    except (UnicodeDecodeError, yaml.YAMLError, ValueError) as e:
+        fail(str(e))
+    if not isinstance(config, dict):  # checked before any fallback: false, 0, [] are errors too
+        fail(f"top-level YAML value is {type(config).__name__}, not a mapping")
+    return config
 
 
 _PLACEHOLDER_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)(:-(.*))?\}$")
@@ -255,7 +289,15 @@ def main() -> int:
         "python utils/scripts/sync_auth_backends.py --direction sqlite-to-mongo "
         f"--db /path/to/backup/orbit.db --mongo-db {db_name}"
     )
-    print(f"Next, reload api_keys/system_prompts from a backup, e.g. (run from the project root):\n  {sync_cmd}")
+    print(
+        "Before syncing, start the server against this database once with the SAME effective API key\n"
+        "pepper as the server that created the keys: ORBIT_API_KEY_PEPPER, else api_keys.hash_pepper in\n"
+        "config.yaml, else the insecure built-in default (docs/security/api-key-pepper-setup.md#how-it-works).\n"
+        "Only key hashes are copied, so keys are rejected as invalid under a different pepper. Starting the\n"
+        "server first records its pepper fingerprint (reset just erased it with system_state), which lets\n"
+        "sync_auth_backends.py warn about a mismatch."
+    )
+    print(f"Then reload api_keys/system_prompts from a backup, e.g. (run from the project root):\n  {sync_cmd}")
     return 0
 
 
