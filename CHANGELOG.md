@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.1] - 2026-12-14
 
 ### Bug Fixes
 - **Uploaded audio files are recognized again in chat**: with reranking enabled, the transcript of an uploaded audio file reached the LLM without its filename label, so the model replied that no audio file was provided. The `Content extracted from [filename]` label now survives reranking, and the filename is read from chunk metadata.
