@@ -2,7 +2,7 @@
 # Global STT settings and provider-specific configurations
 
 stt:
-  provider: "openai"       # Global default STT provider: whisper, openai, google, gemini, xai, ollama, openrouter
+  provider: "openrouter"       # Global default STT provider: whisper, openai, google, gemini, xai, ollama, openrouter
   enabled: true             # Global STT enable/disable
 
 # STT Provider-specific configurations

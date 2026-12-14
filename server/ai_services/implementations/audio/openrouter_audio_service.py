@@ -14,7 +14,7 @@ import os
 from typing import Any, Optional, Union
 
 from openrouter import OpenRouter
-from openrouter.components.sttinputaudio import STTInputAudio
+from openrouter.components.sttinlineinputaudio import STTInlineInputAudio
 from openrouter.utils.retries import BackoffStrategy, RetryConfig
 
 from ...connection import RetryHandler
@@ -151,7 +151,7 @@ class OpenRouterAudioService(UsageReportingMixin, AudioService):
         response_format = kwargs.pop("response_format", None) or self.response_format
 
         params = {
-            "input_audio": STTInputAudio(data=base64.b64encode(audio_data).decode(), format=audio_format),
+            "input_audio": STTInlineInputAudio(data=base64.b64encode(audio_data).decode(), format=audio_format),
             "model": model,
             "language": lang,
             "response_format": response_format,
