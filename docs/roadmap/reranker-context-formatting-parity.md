@@ -79,9 +79,25 @@ therefore turn "Showing 50 of 200" into "Showing 1 of 200".
 - Define the fields:
   - `total` is the source total from retrieval. Reranking and the token
     budget never change it.
-  - `shown` is the sum of `result_count` (falling back to 1 per document) over
-    the documents that remain after reranking drops documents (`top_n`) and
-    after token-budget trimming.
+  - `shown` is computed per document over the documents that remain after
+    reranking drops documents (`top_n`) and after token-budget trimming.
+    Each remaining document adds its row count:
+    - **Bundled documents** (one document holds many result rows) use an
+      explicit `metadata.bundled_row_count`.
+    - **Every other document** counts as 1.
+- Do not read `metadata.result_count` to compute `shown`. The field has two
+  meanings:
+  - In intent retrievers it is the number of rows packed into one document
+    (`intent_sql_base.py` ~L969/L1640, `intent_http_base.py` ~L923, and the
+    other `implementations/intent/*` retrievers).
+  - The document-per-result retrievers stamp the whole batch size onto every
+    document (`sql_retriever.py` ~L429, `abstract_vector_retriever.py`
+    ~L515).
+
+  Summing it would turn "10 of 40, reranked to 3" into "Showing 30 of 40".
+- Add `bundled_row_count` wherever an intent retriever builds a bundled
+  document, next to its existing `result_count`. `result_count` stays as-is
+  for its current readers, for example `intent_domain_components.py` ~L62.
 - The notice is shown only when `shown < total`. If reranking drops documents
   without any source truncation, the notice should not appear. Decide whether
   that case deserves its own wording or should stay silent, as it is today.
@@ -142,10 +158,14 @@ On an exception, both fields keep their original, matching values.
 - **Thread fallback:** thread ID set but dataset expired. The formatting
   adapter is the one normal retrieval resolved, not
   `original_adapter_name`.
-- **Truncation notice:** an intent-SQL document with `result_count=50`,
-  `total_available=200`, reranked. The notice still reads "Showing 50 of
-  200". Also test: the truncated document isn't first after reranking, and
-  `top_n` drops documents.
+- **Truncation notice, bundled:** an intent-SQL document with
+  `bundled_row_count=50`, `total_available=200`, reranked. The notice still
+  reads "Showing 50 of 200". Also test: the truncated document isn't first
+  after reranking, and `top_n` drops documents.
+- **Truncation notice, repeated batch count:** a SQL or vector retriever
+  returns 10 of 40 documents, each with `result_count=10` and
+  `total_available=40`, and reranking keeps 3. The notice reads "Showing 3 of
+  40", not "Showing 30 of 40".
 - **Custom formatter:** `custom_format_context` output survives reranking.
   If the custom formatter raises, `retrieved_docs` and `formatted_context`
   both keep their pre-rerank values.
