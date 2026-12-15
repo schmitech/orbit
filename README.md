@@ -46,14 +46,6 @@
   <br />
 </p>
 
-<p align="center">
-  If this solves a problem for you, <a href="https://github.com/schmitech/orbit">⭐ star the repo</a> — it's the main signal that tells us (and other people searching for a self-hosted RAG/agent gateway) that ORBIT is worth their time.
-</p>
-
-<p align="center">
-  <strong>Using ORBIT in production?</strong> Add your project with a one-line pull request in the <a href="ADOPTERS.md">adopter list</a>, or share your use case privately through <a href="https://schmitech.ca/contact">our contact form</a>.
-</p>
-
 ## Why ORBIT
 
 An AI gateway, retrieval engine, and agent host in one Apache 2.0 project, with no gated features.
@@ -69,12 +61,6 @@ An AI gateway, retrieval engine, and agent host in one Apache 2.0 project, with 
 | **Security and operations built in** | SSO, role-based access, PII detection, moderation, quotas, audit logs, and cost estimates, plus an admin UI for day-to-day management. |
 
 ORBIT stores its own data (users, API keys, prompts, chat history, audit logs) in one of three backends: **SQLite** (default), **PostgreSQL**, or **MongoDB**. Pick one with `internal_services.backend.type` in [`config/config.yaml`](config/config.yaml). See the [SQLite](docs/sqlite-schema.md) and [PostgreSQL](docs/postgres-schema.md) schema docs.
-
-| | ORBIT | LiteLLM | Open WebUI | Commercial platforms |
-| :--- | :--- | :--- | :--- | :--- |
-| What it is | AI gateway + multi-source RAG + agent host | LLM API proxy/router | Chat UI for local/cloud LLMs | Managed cloud AI service |
-| Data sources | SQL (9 dialects), NoSQL, vector DBs, REST/GraphQL, web search | None built in | Vector DBs + web search | Cloud-native connectors |
-| License | Apache 2.0, one tier, nothing gated | OSS core, paid Enterprise tier | BSD-3 through v0.6.5, enterprise license after | Proprietary |
 
 Full breakdown in the [capability matrix](docs/ORBIT_CAPABILITY_MATRIX.md).
 
