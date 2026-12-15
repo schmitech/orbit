@@ -63,7 +63,6 @@ gguf
 uploads/
 .next/
 yarn.lock
-package-lock.json
 sqlite_db
 .rag_history
 .gradle

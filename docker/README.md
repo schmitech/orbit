@@ -86,9 +86,10 @@ Use `orbitchat` below when you want the browser UI instead.
 - `orbit-data` persists the ORBIT database, uploaded files, and logs.
 - `orbit-models` (ollama flavor only) persists downloaded Ollama models so
   they aren't re-pulled on restart.
-- The only adapter exposed is `simple-chat-with-files` (API key `multimodal`
-  in the bundled default database) — chat, PDF/Word/Excel/image/Markdown
-  Q&A. STT/TTS are not wired up in these images yet.
+- Two chat adapters are exposed, each with its own API key in the bundled
+  default database: `simple-chat` (`default-key`) for plain chat, and
+  `simple-chat-with-files` (`multimodal`) for chat plus
+  PDF/Word/Excel/image/Markdown Q&A. STT/TTS are not wired up in these images yet.
 - Runtime provider wiring is resolved by `docker/runtime_profiles.py`
   from `install/default-config/`, the single source of truth — see
   [`docs/docker-bundle-plan.md`](../docs/docker-bundle-plan.md) for the

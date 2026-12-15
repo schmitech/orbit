@@ -136,7 +136,7 @@ ENV OLLAMA_MODELS=/orbit/models
 EXPOSE 3000 5173
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-  CMD curl -sf http://localhost:3000/health | jq -e '.status == "healthy"' > /dev/null || exit 1
+  CMD curl -sf http://localhost:3000/health | jq -e '.status == "ok"' > /dev/null || exit 1
 
 RUN if ! getent group "${GID}" >/dev/null; then groupadd -r -g "${GID}" orbit; fi && \
     useradd -r -u "${UID}" -g "${GID}" -m -d /home/orbit orbit && \

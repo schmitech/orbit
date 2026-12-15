@@ -3,7 +3,7 @@
 Given ORBIT_PROFILE, resolves the canonical install/default-config tree
 (already copied to /orbit/config-runtime by docker-entrypoint.sh) into a
 working configuration for that flavor: inference/vision/embedding provider
-wiring, the simple-chat-with-files adapter, and the matching orbitchat UI
+wiring, the simple-chat and simple-chat-with-files adapters, and the matching orbitchat UI
 config. This is packaging/runtime glue, not server code.
 
 Supported profiles: ollama, openai, gemini. Each requires exactly one
@@ -23,6 +23,10 @@ import yaml
 
 ADAPTER_NAME = "simple-chat-with-files"
 ADAPTER_FILE = "adapters/multimodal.yaml"
+
+# Plain chat adapter behind the seeded default-key.
+SIMPLE_CHAT_NAME = "simple-chat"
+SIMPLE_CHAT_FILE = "adapters/passthrough.yaml"
 
 # The Ollama flavor uses gemma4:e2b — the smallest "edge" tier in the gemma4
 # family. It is the only tier that comfortably runs multimodal (text+vision)
@@ -137,6 +141,7 @@ CHROMA_DIR = "/orbit/data/chroma_db"
 def resolve_config(profile: RuntimeProfile, config_dir: Path) -> None:
     """Mutate the runtime config copy at config_dir in place for `profile`."""
     _resolve_adapter(profile, config_dir / ADAPTER_FILE)
+    _resolve_simple_chat(profile, config_dir / SIMPLE_CHAT_FILE)
     _resolve_inference_preset(profile, config_dir / "inference.yaml")
     _resolve_provider_enablement(profile, config_dir)
     _resolve_docker_paths(profile, config_dir / "config.yaml")
@@ -303,12 +308,12 @@ def _resolve_stores(stores_path: Path) -> None:
 
 
 def _resolve_adapter_registry(adapters_registry_path: Path) -> None:
-    """Flavor images expose exactly one product adapter (simple-chat-with-files);
-    only load its category so unrelated datasource adapters never initialize."""
+    """Flavor images expose two chat adapters (simple-chat and
+    simple-chat-with-files); only load their files so unrelated datasource adapters never initialize."""
     if not adapters_registry_path.exists():
         return
     data = _load_yaml(adapters_registry_path)
-    data["import"] = [ADAPTER_FILE]
+    data["import"] = [SIMPLE_CHAT_FILE, ADAPTER_FILE]
     _dump_yaml(adapters_registry_path, data)
 
 
@@ -344,6 +349,15 @@ def _resolve_adapter(profile: RuntimeProfile, adapter_path: Path) -> None:
             capabilities["available_skills"] = list(profile.auto_routable_skills)
             capabilities["auto_routable_skills"] = list(profile.auto_routable_skills)
             capabilities["auto_skill_routing"] = True
+    _dump_yaml(adapter_path, data)
+
+
+def _resolve_simple_chat(profile: RuntimeProfile, adapter_path: Path) -> None:
+    data = _load_yaml(adapter_path)
+    for adapter in data.get("adapters", []):
+        if adapter.get("name") == SIMPLE_CHAT_NAME:
+            adapter["inference_provider"] = profile.inference_provider
+            adapter["model"] = profile.inference_model
     _dump_yaml(adapter_path, data)
 
 
@@ -442,7 +456,7 @@ def _resolve_inference_preset(profile: RuntimeProfile, inference_path: Path) -> 
 
 
 def generate_orbitchat_config(profile: RuntimeProfile, template_path: Path, output_path: Path) -> None:
-    """Single-mode orbitchat UI config wired to the one product adapter."""
+    """Single-mode orbitchat UI config wired to simple-chat-with-files."""
     with template_path.open("r") as f:
         data = yaml.safe_load(f) or {}
 

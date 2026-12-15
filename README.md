@@ -199,6 +199,25 @@ curl -X POST http://localhost:3000/v1/chat \
   }'
 ```
 
+Or use the OpenAI SDK (`pip install openai`):
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:3000/v1",
+    api_key="default-key",
+    # A session belongs to the API key that created it; use a new ID if you change keys
+    default_headers={"X-Session-ID": "simple-chat-demo"},
+)
+
+response = client.chat.completions.create(
+    model="simple-chat",  # the ORBIT adapter name; each adapter can override the default AI model
+    messages=[{"role": "user", "content": "Say hello in one sentence"}],
+)
+print(response.choices[0].message.content)
+```
+
 Continue with [your first chat](docs/tutorial/first-chat.md) to create an API key, or use the [Docker quick start](docker/README.md#flavor-images-recommended-pull-and-run) for containers.
 
 </details>

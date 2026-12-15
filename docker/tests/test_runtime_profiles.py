@@ -393,13 +393,30 @@ def test_ollama_profile_keeps_ollama_inference_enabled(runtime_config_dir):
     assert inference["inference"]["ollama"]["enabled"] is True
 
 
-def test_resolve_config_limits_adapter_registry_to_multimodal(runtime_config_dir):
-    # ollama has no extra_adapters, so the registry should only ever import multimodal.yaml.
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+def test_simple_chat_is_loaded_with_flavor_provider(profile_id, runtime_config_dir):
+    # The seeded default-key maps to simple-chat, so every flavor must load it
+    # and point it at a provider the image actually has.
+    profile = rp.get_profile(profile_id)
+    rp.resolve_config(profile, runtime_config_dir)
+
+    registry = yaml.safe_load((runtime_config_dir / "adapters.yaml").read_text())
+    assert rp.SIMPLE_CHAT_FILE in registry["import"]
+
+    adapters = yaml.safe_load((runtime_config_dir / rp.SIMPLE_CHAT_FILE).read_text())["adapters"]
+    assert [a["name"] for a in adapters] == [rp.SIMPLE_CHAT_NAME]
+    assert adapters[0]["enabled"] is True
+    assert adapters[0]["inference_provider"] == profile.inference_provider
+    assert adapters[0]["model"] == profile.inference_model
+
+
+def test_resolve_config_limits_adapter_registry_to_chat_adapters(runtime_config_dir):
+    # ollama has no extra_adapters, so the registry should only import the two chat adapters.
     profile = rp.get_profile("ollama")
     rp.resolve_config(profile, runtime_config_dir)
 
     adapters_registry = yaml.safe_load((runtime_config_dir / "adapters.yaml").read_text())
-    assert adapters_registry["import"] == [rp.ADAPTER_FILE]
+    assert adapters_registry["import"] == [rp.SIMPLE_CHAT_FILE, rp.ADAPTER_FILE]
 
 
 @pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])

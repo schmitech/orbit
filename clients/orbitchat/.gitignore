@@ -27,7 +27,6 @@ public/api/
 *.sln
 *.sw?
 .env
-package-lock.json
 state.json
 *.tgz
 orbitchat.yaml
