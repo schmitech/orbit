@@ -13,7 +13,7 @@
   <p>
     <a href="#quick-start">Quick start</a>
     &nbsp;·&nbsp;
-    <a href="#how-orbit-compares">How it compares</a>
+    <a href="#where-orbit-fits">Where it fits</a>
     &nbsp;·&nbsp;
     <a href="#more-demos">Demos</a>
     &nbsp;·&nbsp;
@@ -253,10 +253,11 @@ An AI gateway, retrieval engine, and agent host in one Apache 2.0 project, with 
 
 | | What you get |
 | :--- | :--- |
-| **Your data, connected** | Query files, SQL, NoSQL, vector stores, and APIs through YAML-configured adapters, with hybrid retrieval and reranking. |
-| **Your choice of models** | Use local or hosted models through one OpenAI-compatible API, with automatic model selection and provider fallbacks. |
-| **Agents that take action** | Connect MCP tools, route requests to specialized skills, and coordinate agents through A2A or async messaging. |
+| **Your data, connected** | Query files, SQL, NoSQL, vector stores, and APIs through YAML-configured adapters, with hybrid retrieval and reranking. SQL and HTTP adapters can also handle follow-up questions. |
+| **Your choice of models** | Use local or hosted models through one OpenAI-compatible API, with provider fallbacks. [Auto model selection](docs/adapters/auto-model-selection.md) can send simple requests to a cheaper or faster model and harder ones to a more capable one. |
+| **Agents that take action** | Connect [MCP tools](docs/tutorial/mcp-tool-calling.md), including [servers that need an OAuth login](docs/adapters/mcp-agent.md), route requests to specialized skills, and coordinate agents through A2A or async messaging. |
 | **Beyond text chat** | Process documents and images, build voice experiences, and generate images, audio, and video. |
+| **Your own chat experience** | Build custom chat apps with the [TypeScript/JavaScript client](clients/node-api/), with streaming, file uploads, conversation history, autocomplete, and feedback. |
 | **Real-time decisions** | Get structured choices, yes/no answers, and scores with probabilities for routing, triage, and moderation. |
 | **Your infrastructure** | Self-host on-premises or in a private cloud, including air-gapped deployments with local models. |
 | **Security and operations built in** | SSO, role-based access, PII detection, moderation, quotas, audit logs, and cost estimates, plus an admin UI for day-to-day management. |
@@ -265,17 +266,23 @@ ORBIT stores its own data (users, API keys, prompts, chat history, audit logs) i
 
 See [who ORBIT is for](docs/ORBIT_AUDIENCE_MATRIX.md) for organization types, needs, relevant features, and pilot ideas.
 
-## How ORBIT compares
+## What's new
 
-| | ORBIT | LiteLLM | Open WebUI |
-| :--- | :--- | :--- | :--- |
-| **Primary role** | AI gateway, retrieval engine, and agent host | LLM API proxy and router | Chat UI for local and cloud LLMs |
-| **SQL and NoSQL querying** | Built in, through intent templates | No built-in connectors | No built-in connectors |
-| **Document and vector RAG** | Built in | Typically paired with an external pipeline | Built in |
-| **SSO / OIDC** | Included | Listed under the paid Enterprise tier | Included |
-| **License** | Apache 2.0, single tier | Open-source core, plus paid Enterprise tier | Custom license with a branding clause (v0.6.6+) |
+- **December 2026:** MCP 2026-07-28 support for both ORBIT's MCP server and client, still compatible with older versions.
+- **October 2026:** Opt-in [follow-up query rewriting](docs/adapters/playbook-intent-followup-rewrite.md) for SQL and HTTP data sources, so a question can build on the previous one.
+- **October 2026:** Opt-in [auto model selection](docs/adapters/auto-model-selection.md), which picks a model based on how much reasoning a request needs.
 
-They can also work together: see [using Open WebUI with ORBIT](docs/openwebui/openwebui-integration.md). The [capability matrix](docs/ORBIT_CAPABILITY_MATRIX.md) has the full comparison.
+See the [changelog](CHANGELOG.md) for every release.
+
+## Where ORBIT fits
+
+ORBIT is a good fit if you want to:
+
+- Query SQL and NoSQL databases, documents, and APIs in plain language from one endpoint
+- Run on your own infrastructure, including air-gapped with local models
+- Get SSO, role-based access, and audit logs without a paid tier
+
+See the [capability matrix](docs/ORBIT_CAPABILITY_MATRIX.md) for the full feature list. Already using Open WebUI? [Connect it to ORBIT](docs/openwebui/openwebui-integration.md).
 
 ## More demos
 

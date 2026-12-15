@@ -69,7 +69,7 @@ Modify `package.json`
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "@schmitech/chatbot-api": "^0.5.0"
+    "@schmitech/chatbot-api": "^2.2.1"
   }
 }
 ```
@@ -80,13 +80,36 @@ Install chatbot api
 npm install @schmitech/chatbot-api
 ```
 
-Run this test
+Create `index.js`
+
+```js
+import { configureApi, streamChat } from '@schmitech/chatbot-api';
+
+configureApi('http://localhost:3000', 'your-api-key', 'my-session-123');
+
+for await (const response of streamChat('How many r are in a strawberry?')) {
+  process.stdout.write(response.text);
+}
+```
+
+Run it
 
 ```bash
-node test/test-npm-package.js "how many r are in a strawberry?" "http://localhost:3000" "my-session-123"
+node index.js
+```
+
+If you cloned the ORBIT repo, you can instead build the client and run its test script from `clients/node-api`:
+
+```bash
+npm install
+npm run build
+npm run test:npm -- "How many r are in a strawberry?" "http://localhost:3000" "my-session-123" "your-api-key"
 ```
 
 ## ⚛️ React Integration
+
+> [!WARNING]
+> Anything in browser or mobile code, including your API key, can be read by users. The client-side examples below are for local development. In production, send requests through your own backend and keep the ORBIT API key there.
 
 Here's how to use the API in a React component:
 
@@ -151,11 +174,11 @@ function ChatComponent() {
 import { configureApi, streamChat } from '@schmitech/chatbot-api';
 
 // Configure once at app startup
-configureApi({
-  apiUrl: 'https://your-api-server.com',
-  apiKey: 'your-api-key',
-  sessionId: 'user_123_session_456' // Optional
-});
+configureApi(
+  'https://your-api-server.com',
+  'your-api-key',
+  'user_123_session_456' // Optional session ID
+);
 
 async function handleChat(message: string) {
   for await (const response of streamChat(message, true)) {
@@ -176,11 +199,11 @@ You can also use the API directly in the browser via CDN:
 <script type="module">
   import { configureApi, streamChat } from 'https://cdn.jsdelivr.net/npm/@schmitech/chatbot-api/dist/api.mjs';
 
-  configureApi({
-    apiUrl: 'https://your-api-server.com',
-    apiKey: 'your-api-key',
-    sessionId: 'your-session-id' // Optional
-  });
+  configureApi(
+    'https://your-api-server.com',
+    'your-api-key',
+    'your-session-id' // Optional
+  );
 
   async function handleChat() {
     for await (const response of streamChat('Hello', true)) {
@@ -192,14 +215,14 @@ You can also use the API directly in the browser via CDN:
 
 ## 📚 API Reference
 
-### `configureApi(config)`
+### `configureApi(apiUrl, apiKey?, sessionId?)`
 
 Configure the API client with server details.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `apiUrl` | string | Yes | Chatbot API server URL |
-| `apiKey` | string | Yes | API key for authentication |
+| `apiKey` | string | No | API key for authentication |
 | `sessionId` | string | No | Session ID for conversation tracking |
 
 ### `streamChat(message: string, stream: boolean = true)`

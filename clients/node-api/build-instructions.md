@@ -24,7 +24,7 @@ Direct local installation:
 
 ```bash
 npm run build
-npm install /path/to/qa-chatbot-server/api
+npm install /path/to/orbit/clients/node-api
 ```
 
 ### 🌐 CDN Integration
@@ -35,11 +35,11 @@ Integrate directly into websites via CDN:
 <script type="module">
   import { configureApi, streamChat } from 'https://cdn.jsdelivr.net/npm/@schmitech/chatbot-api/dist/api.mjs';
 
-  configureApi({
-    apiUrl: 'https://your-api-server.com',
-    apiKey: 'your-api-key',
-    sessionId: 'your-session-id' // Optional
-  });
+  configureApi(
+    'https://your-api-server.com',
+    'your-api-key',
+    'your-session-id' // Optional session ID
+  );
 
   async function handleChat() {
     for await (const response of streamChat('Hello', false)) {
@@ -60,22 +60,22 @@ You must configure the API client before usage:
 ```javascript
 import { configureApi, streamChat } from '@schmitech/chatbot-api';
 
-configureApi({
-  apiUrl: 'https://your-api-server.com',
-  apiKey: 'your-api-key',
-  sessionId: 'your-session-id' // Optional
-});
+configureApi(
+  'https://your-api-server.com',
+  'your-api-key',
+  'your-session-id' // Optional session ID
+);
 ```
 
 ### 📖 Basic Example
 
 ```javascript
 async function chat() {
-  configureApi({ 
-    apiUrl: 'https://your-api-server.com', 
-    apiKey: 'your-api-key',
-    sessionId: 'user_123_session_456' // Optional
-  });
+  configureApi(
+    'https://your-api-server.com',
+    'your-api-key',
+    'user_123_session_456' // Optional session ID
+  );
 
   for await (const response of streamChat('Hello, how can I help?', false)) {
     console.log(response.text);
@@ -96,11 +96,11 @@ Configure once globally:
 import React, { useState } from 'react';
 import { configureApi, streamChat } from '@schmitech/chatbot-api';
 
-configureApi({
-  apiUrl: 'https://your-api-server.com',
-  apiKey: 'your-api-key',
-  sessionId: 'user_123_session_456' // Optional
-});
+configureApi(
+  'https://your-api-server.com',
+  'your-api-key',
+  'user_123_session_456' // Optional session ID
+);
 
 function ChatComponent() {
   const [messages, setMessages] = useState([]);
@@ -137,11 +137,11 @@ export default ChatComponent;
 ### 📲 React Native
 
 ```javascript
-configureApi({ 
-  apiUrl: 'https://your-api-server.com', 
-  apiKey: 'your-api-key',
-  sessionId: 'user_123_session_456' // Optional
-});
+configureApi(
+  'https://your-api-server.com',
+  'your-api-key',
+  'user_123_session_456' // Optional session ID
+);
 
 async function handleChat(message) {
   for await (const response of streamChat(message, false)) {
@@ -154,12 +154,12 @@ async function handleChat(message) {
 
 ## 📚 API Reference
 
-### `configureApi(config)`
+### `configureApi(apiUrl, apiKey?, sessionId?)`
 
 | Parameter | Description | Required |
 |-----------|-------------|----------|
 | `apiUrl`  | Chatbot API URL | ✅ Yes |
-| `apiKey`  | API key for authentication | ✅ Yes |
+| `apiKey`  | API key for authentication | ❌ No |
 | `sessionId` | Session ID for tracking conversations | ❌ No |
 
 ---
@@ -208,4 +208,4 @@ npm run test-query-from-pairs questions.json "http://your-api-server.com" "your-
 
 ## 📃 License
 
-MIT License - See [LICENSE](LICENSE).
+Apache License 2.0 - See [LICENSE](../../LICENSE).

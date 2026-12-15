@@ -2,7 +2,7 @@
     "name": "@schmitech/chatbot-api",
     "private": false,
     "version": "2.2.1",
-    "description": "API client for the ORBIT MCP server",
+    "description": "TypeScript client for building chat apps on ORBIT",
     "license": "Apache-2.0",
     "repository": {
         "type": "git",
