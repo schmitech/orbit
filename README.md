@@ -303,7 +303,7 @@ To understand how ORBIT works, start with [Ask DeepWiki](https://deepwiki.com/sc
 
 Contributions are welcome: new retrievers and provider integrations, deployment guides, tests, fixes, and documentation. Read [CONTRIBUTING.md](CONTRIBUTING.md), pick an [open issue](https://github.com/schmitech/orbit/issues), or start a discussion.
 
-Maintained by [Remsy Schmilinsky](https://www.linkedin.com/in/remsy/).
+Maintained by [Schmitech](https://schmitech.ai).
 
 ## License
 
