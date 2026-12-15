@@ -31,8 +31,11 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   schmitech/orbit-ollama:latest
 ```
 
+Cloud flavors read the API key from your shell. Replace the placeholder in the `export` line with your key, and keep `-e` followed by the variable **name**: `-e sk-...` does not work, and the container exits with `requires OPENAI_API_KEY to be set`. If that happens, run `docker rm -f orbit` before trying again.
+
 ```bash
 # OpenAI
+export OPENAI_API_KEY="your-api-key"
 docker pull schmitech/orbit-openai:latest
 docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   -e OPENAI_API_KEY \
@@ -42,6 +45,7 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
 
 ```bash
 # Gemini
+export GOOGLE_API_KEY="your-api-key"
 docker pull schmitech/orbit-gemini:latest
 docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   -e GOOGLE_API_KEY \
@@ -51,6 +55,7 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
 
 ```bash
 # OpenRouter (free models)
+export OPENROUTER_API_KEY="your-api-key"
 docker pull schmitech/orbit-openrouter:latest
 docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   -e OPENROUTER_API_KEY \
@@ -60,6 +65,7 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
 
 ```bash
 # Cohere
+export COHERE_API_KEY="your-api-key"
 docker pull schmitech/orbit-cohere:latest
 docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   -e COHERE_API_KEY \
@@ -70,6 +76,21 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
 Open the chat UI at `http://localhost:5173`; the OpenAI-compatible API is at
 `http://localhost:3000`. `docker pull` never needs, receives, or persists a
 credential — only `docker run` does.
+
+To sign in to the [admin dashboard](http://localhost:3000/admin), find the
+generated username and password in the container log:
+
+```bash
+docker logs orbit | grep -A3 "one-time admin password"
+```
+
+```text
+Generated a one-time admin password for this deployment (not stored anywhere else):
+  username: admin
+  password: <generated password>
+```
+
+Save it: removing the container deletes its log, while the admin account stays in the `orbit-data` volume.
 
 For a terminal-only smoke test, install `orbit-cli` on the host and use the
 bundled `multimodal` API key:
@@ -97,14 +118,8 @@ Use `orbitchat` below when you want the browser UI instead.
 
 **Security:** these images ship a default database and API key for first-run
 convenience. On first boot, the container generates a random admin password and
-prints it once to the container log — it is not baked into the image. Retrieve it with:
-
-```bash
-docker logs orbit | grep -A3 "one-time admin password"
-```
-
-Log in to the [admin dashboard](http://localhost:3000/admin) with `admin` and that
-password. Set `ORBIT_DEFAULT_ADMIN_PASSWORD` to supply your own instead, and rotate
+prints it once to the container log (see above) — it is not baked into the image.
+Set `ORBIT_DEFAULT_ADMIN_PASSWORD` to supply your own instead, and rotate
 the default API key before exposing ORBIT beyond localhost. Set
 `ORBIT_ALLOW_DEFAULT_CREDENTIALS=true` to silence the startup warning once you've
 done so.

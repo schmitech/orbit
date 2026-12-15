@@ -62,12 +62,13 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="http://localhost:3000/v1",
-    api_key="multimodal",  # demo key bundled with the Docker images
-    default_headers={"X-Session-ID": "readme-demo"},
+    api_key="default-key",
+    # A session belongs to the API key that created it; use a new ID if you change keys
+    default_headers={"X-Session-ID": "simple-chat-demo"},
 )
 
 response = client.chat.completions.create(
-    model="simple-chat-with-files",  # the adapter name selects its default model
+    model="simple-chat",
     messages=[{"role": "user", "content": "Say hello in one sentence"}],
 )
 print(response.choices[0].message.content)
@@ -94,9 +95,12 @@ Each prebuilt image bundles the ORBIT server, OrbitChat web UI, and document cha
 
 Each image is also published with a version tag (e.g. `schmitech/orbit-ollama:2.3.1`) if you want to pin to a specific release instead of `:latest`.
 
+Cloud flavors read the API key from your shell. Replace the placeholder in the `export` line with your key, and keep `-e` followed by the variable **name**: `-e sk-...` does not work, and the container exits with `requires OPENAI_API_KEY to be set`. If that happens, run `docker rm -f orbit` before trying again.
+
 **OpenAI**
 
 ```bash
+export OPENAI_API_KEY="your-api-key"
 docker pull schmitech/orbit-openai:latest
 docker run -d --name orbit \
   -p 127.0.0.1:5173:5173 -p 127.0.0.1:3000:3000 \
@@ -108,6 +112,7 @@ docker run -d --name orbit \
 **Gemini**
 
 ```bash
+export GOOGLE_API_KEY="your-api-key"
 docker pull schmitech/orbit-gemini:latest
 docker run -d --name orbit \
   -p 127.0.0.1:5173:5173 -p 127.0.0.1:3000:3000 \
@@ -119,6 +124,7 @@ docker run -d --name orbit \
 **OpenRouter**
 
 ```bash
+export OPENROUTER_API_KEY="your-api-key"
 docker pull schmitech/orbit-openrouter:latest
 docker run -d --name orbit \
   -p 127.0.0.1:5173:5173 -p 127.0.0.1:3000:3000 \
@@ -130,6 +136,7 @@ docker run -d --name orbit \
 **Cohere**
 
 ```bash
+export COHERE_API_KEY="your-api-key"
 docker pull schmitech/orbit-cohere:latest
 docker run -d --name orbit \
   -p 127.0.0.1:5173:5173 -p 127.0.0.1:3000:3000 \
@@ -141,6 +148,8 @@ docker run -d --name orbit \
 If you already started the Ollama container, remove it first with `docker rm -f orbit`; your data stays in the `orbit-data` volume.
 
 Once startup completes, open [OrbitChat](http://localhost:5173) to chat or upload a document. The API is available at [http://localhost:3000](http://localhost:3000), with the bundled `multimodal` API key for the document-chat adapter.
+
+To sign in to the [admin dashboard](http://localhost:3000/admin), find the generated username and password in the container log with `docker logs orbit | grep -A3 "one-time admin password"`.
 
 View startup progress with `docker logs -f orbit`. Data persists in `orbit-data`; the Ollama flavor also stores downloaded models in `orbit-models`.
 
@@ -157,7 +166,15 @@ To sign in to the [admin dashboard](http://localhost:3000/admin), grab the one-t
 docker logs orbit | grep -A3 "one-time admin password"
 ```
 
-Log in with `admin` and that password.
+Look for:
+
+```text
+Generated a one-time admin password for this deployment (not stored anywhere else):
+  username: admin
+  password: <generated password>
+```
+
+Save it: removing the container deletes its log, while the admin account stays in the `orbit-data` volume.
 
 </details>
 
