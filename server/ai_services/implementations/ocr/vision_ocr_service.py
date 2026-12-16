@@ -67,7 +67,11 @@ class VisionBackedOcrService(OcrService):
         self._vision_service = AIServiceFactory.create_service(
             ServiceType.VISION,
             self.provider_name,
-            {"visions": visions_config},
+            {
+                "visions": visions_config,
+                "inference": self.config.get("inference", {}),
+                "ollama_presets": self.config.get("ollama_presets", {}),
+            },
             use_cache=not bool(self.model_override),
         )
         if not self._vision_service.initialized:

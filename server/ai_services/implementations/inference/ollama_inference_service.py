@@ -157,6 +157,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
             # (e.g. functiongemma) require it off.
             "think": self._resolve_think(kwargs),
             "options": {
+                **self.ollama_config.load_options,
                 "temperature": kwargs.get("temperature", self.temperature),
                 "top_p": kwargs.get("top_p", self.top_p),
                 # Honor the preset's output cap so final answers aren't cut to
@@ -271,6 +272,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
                     "stream": False,
                     "think": self._resolve_think(kwargs),
                     "options": {
+                        **self.ollama_config.load_options,
                         "temperature": kwargs.pop('temperature', self.temperature),
                         "top_p": kwargs.pop('top_p', self.top_p),
                     }
@@ -284,6 +286,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
                     "stream": False,
                     "think": self._resolve_think(kwargs),
                     "options": {
+                        **self.ollama_config.load_options,
                         "temperature": kwargs.pop('temperature', self.temperature),
                         "top_p": kwargs.pop('top_p', self.top_p),
                         "num_predict": kwargs.pop('num_predict', self.num_predict),
@@ -356,6 +359,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
                     "stream": True,
                     "think": self._resolve_think(kwargs),
                     "options": {
+                        **self.ollama_config.load_options,
                         "temperature": kwargs.pop('temperature', self.temperature),
                         "top_p": kwargs.pop('top_p', self.top_p),
                     }
@@ -369,6 +373,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
                     "stream": True,
                     "think": self._resolve_think(kwargs),
                     "options": {
+                        **self.ollama_config.load_options,
                         "temperature": kwargs.pop('temperature', self.temperature),
                         "top_p": kwargs.pop('top_p', self.top_p),
                         "num_predict": kwargs.pop('num_predict', self.num_predict),

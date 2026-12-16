@@ -79,7 +79,24 @@ class OllamaConfig:
         # Additional parameters
         self.temperature = service_config.get('temperature', 0.1)
         self.dimensions = service_config.get('dimensions')
+
+        # Options that affect how Ollama loads the model. It reloads the model when
+        # these change, so warm-up and generation requests must all send them.
+        num_threads = service_config.get('num_threads')
+        if num_threads is None and service_type == 'vision':
+            num_threads = self._shared_inference_num_threads(config)
+        self.load_options = {'num_thread': num_threads} if num_threads else {}
     
+    def _shared_inference_num_threads(self, config: dict[str, Any]) -> int | None:
+        """Inference's num_threads, if inference uses this same server and model."""
+        inference = config.get('inference', {}).get('ollama', {})
+        preset = config.get('ollama_presets', {}).get(inference.get('use_preset')) or {}
+        inference = {**preset, **{k: v for k, v in inference.items() if v is not None}}
+        inference_url = inference.get('base_url', 'http://localhost:11434')
+        if inference.get('model') == self.model and inference_url.rstrip('/') == self.base_url.rstrip('/'):
+            return inference.get('num_threads')
+        return None
+
     def _resolve_inference_preset(
         self,
         config: dict[str, Any],
@@ -348,7 +365,7 @@ class OllamaModelWarmer:
                         "model": self.model,
                         "messages": [{"role": "user", "content": warmup_prompt}],
                         "stream": False,
-                        "options": {"num_predict": 1},
+                        "options": {"num_predict": 1, **self.retry_handler.config.load_options},
                         "keep_alive": self.keep_alive
                     }
                 elif endpoint == "image_generation":
@@ -372,7 +389,7 @@ class OllamaModelWarmer:
                         "model": self.model,
                         "prompt": warmup_prompt,
                         "stream": False,
-                        "options": {"num_predict": 1},
+                        "options": {"num_predict": 1, **self.retry_handler.config.load_options},
                         "keep_alive": self.keep_alive
                     }
 

@@ -84,6 +84,7 @@ class OllamaVisionService(VisionService, OllamaBaseService):
                 "stream": False,
                 "think": self.think,
                 "options": {
+                    **self.ollama_config.load_options,
                     "temperature": self.temperature,
                 }
             }
@@ -213,6 +214,7 @@ class OllamaVisionService(VisionService, OllamaBaseService):
                 "stream": kwargs.get('stream', False),
                 "think": kwargs.get('think', self.think),
                 "options": {
+                    **self.ollama_config.load_options,
                     "temperature": kwargs.get('temperature', self.temperature),
                 }
             }

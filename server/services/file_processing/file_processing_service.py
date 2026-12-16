@@ -537,7 +537,12 @@ class FileProcessingService:
         return AIServiceFactory.create_service(
             ServiceType.VISION,
             vision_provider,
-            {'visions': live_config.get('visions', {})}
+            {
+                'visions': live_config.get('visions', {}),
+                # Lets Ollama vision match the chat model's settings when they share a model
+                'inference': live_config.get('inference', {}),
+                'ollama_presets': live_config.get('ollama_presets', {}),
+            }
         )
 
     async def _get_provider_for_api_key(

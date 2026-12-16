@@ -6,6 +6,8 @@
 - **Uploaded audio files are recognized again in chat**: with reranking enabled, the transcript of an uploaded audio file reached the LLM without its filename label, so the model replied that no audio file was provided. The `Content extracted from [filename]` label now survives reranking, and the filename is read from chunk metadata.
 - **Reranking no longer changes how context is formatted**: reranked context now uses the same formatter, adapter and token budget as retrieval, so threaded skill requests keep the original adapter's format, custom formatters and `context_max_tokens` still apply, and truncation notices stay accurate ("Showing N of M"), counted per source for side-by-side composite results. The upload label is only added to uploaded-file content. [Plan](docs/roadmap/complete/reranker-context-formatting-parity.md)
 - **OpenRouter speech-to-text works again**: with `openrouter` SDK 1.3.213, transcribing an uploaded audio file failed with `TypeAliasType.__call__() got an unexpected keyword argument 'data'`, because the SDK's `STTInputAudio` is now a type alias rather than a class. ORBIT now sends audio with the SDK's `STTInlineInputAudio` class.
+- **Ollama now uses the configured thread count**: `num_threads` in Ollama presets was never sent, so local models could run slowly on every CPU thread. It now applies to chat, vision and model warm-up. Presets that already set it will start using that value.
+- **Docker flavor images**: every flavor now loads the `simple-chat` adapter, so the bundled `default-key` no longer returns 401, and running containers report healthy instead of "unhealthy".
 
 ## [2.3.0] - 2026-12-13
 

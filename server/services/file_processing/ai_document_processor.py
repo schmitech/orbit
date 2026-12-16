@@ -174,6 +174,9 @@ class AIDocumentProcessor(FileProcessor):
         service_config = {
             'ocr': ocr_cfg,
             'visions': self.config.get('visions', {}),
+            # Lets Ollama vision match the chat model's settings when they share a model
+            'inference': self.config.get('inference', {}),
+            'ollama_presets': self.config.get('ollama_presets', {}),
             'ai_document': self.config.get('files', {}).get('processing', {}).get('ai_document', {}),
         }
         return AIServiceFactory.create_service(ServiceType.OCR, self.provider, service_config)
