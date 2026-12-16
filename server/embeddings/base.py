@@ -2,6 +2,8 @@
 Base classes and factory for embedding services.
 """
 
+import hashlib
+import json
 import logging
 from abc import ABC, abstractmethod
 from typing import Any, Optional
@@ -87,6 +89,33 @@ class EmbeddingService(ABC):
         pass
 
 
+def get_configured_embedding_model(provider_name: str | None, config: dict[str, Any]) -> str:
+    """
+    Return the model configured for an embedding provider, or '' if none is set.
+
+    Azure addresses models by deployment name, which AzureBaseService exposes as the
+    client's `model`; it ignores the `model` config key.
+    """
+    provider_config = config.get('embeddings', {}).get(provider_name, {})
+    if provider_name == 'azure':
+        return provider_config.get('deployment_name') or provider_config.get('deployment') or ''
+    return provider_config.get('model') or ''
+
+
+def build_embedding_cache_key(provider_name: str, config: dict[str, Any]) -> str:
+    """
+    Build a cache key that changes whenever the provider's configuration changes.
+
+    Clients copy their settings (URLs, model, dimensions, credentials, ...) when created,
+    and each provider reads different ones, so the key covers the whole provider config.
+    It is hashed because the config can hold secrets and keys are logged.
+    """
+    provider_config = config.get('embeddings', {}).get(provider_name, {})
+    serialized = json.dumps(provider_config, sort_keys=True, default=str)
+    fingerprint = hashlib.sha256(serialized.encode()).hexdigest()[:12]
+    return f"{provider_name}:{get_configured_embedding_model(provider_name, config)}:{fingerprint}"
+
+
 class EmbeddingServiceFactory:
     """
     Factory class for creating embedding service instances based on configuration.
@@ -144,15 +173,7 @@ class EmbeddingServiceFactory:
     @staticmethod
     def _create_cache_key(provider_name: str, config: dict[str, Any]) -> str:
         """Create a cache key for the embedding service based on provider and config."""
-        # Include relevant config parameters that would affect the service instance
-        provider_config = config.get('embeddings', {}).get(provider_name, {})
-        
-        # Create a key based on provider and key config parameters
-        # For most providers, the host/endpoint and model are the distinguishing factors
-        host = provider_config.get('host', provider_config.get('base_url', ''))
-        model = provider_config.get('model', '')
-        
-        return f"{provider_name}:{host}:{model}"
+        return build_embedding_cache_key(provider_name, config)
     
     @staticmethod
     def _create_new_instance(provider_name: str, config: dict[str, Any]) -> EmbeddingService:

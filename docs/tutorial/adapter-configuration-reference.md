@@ -76,7 +76,16 @@ config:
   return_results: 100
   reload_templates_on_start: true
   force_reload_templates: false
+  require_configured_embedding: false  # SQL intent adapters only, see below
 ```
+
+By default, a SQL intent adapter falls back to Ollama embeddings when its
+configured embedding provider fails to initialize. Set
+`require_configured_embedding: true` to make the adapter fail to load instead,
+before any templates are indexed. The adapter then loads only if the embedding
+client uses the configured model (for Azure, the configured deployment) and
+successfully embeds a short test string. This sends one small embedding request
+each time the adapter loads. The model or deployment must be set explicitly.
 
 ---
 

@@ -82,6 +82,10 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
         self.template_collection_name = self.intent_config.get('template_collection_name', 'intent_query_templates')
         self.max_templates = self.intent_config.get('max_templates', 5)
 
+        # Fail initialization instead of falling back to Ollama embeddings, which would
+        # index templates with a different model than the one configured.
+        self.require_configured_embedding = self.intent_config.get('require_configured_embedding', False)
+
         # Query safety guard: rejects rendered SQL with more than one statement
         # or a write/DDL operation, and caps unbounded result sets. See query_guard.py.
         self.query_guard_enabled = self.intent_config.get('query_guard_enabled', True)
@@ -209,7 +213,16 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
             else:
                 logger.debug("Embedding service already initialized, skipping initialization")
 
-        except Exception as e:  # noqa: BLE001 - embedding-provider init boundary, falls back to Ollama
+            if self.require_configured_embedding:
+                await self._verify_configured_embedding(embedding_provider)
+
+        except Exception as e:  # embedding-provider init boundary, falls back to Ollama unless strict
+            if self.require_configured_embedding:
+                raise RuntimeError(
+                    f"Embedding provider '{embedding_provider}' is unavailable and "
+                    f"require_configured_embedding is set: {e}"
+                ) from e
+
             logger.warning(f"Failed to initialize {embedding_provider}: {e}")
             logger.info("Falling back to Ollama embedding provider")
 
@@ -226,6 +239,27 @@ class IntentSQLRetriever(IntentDomainComponentsMixin, BaseSQLDatabaseRetriever):
             except Exception as fallback_error:  # noqa: BLE001 - embedding-provider init boundary, last-resort failure
                 logger.error(f"Failed to initialize fallback embedding provider: {fallback_error}")
                 raise Exception("Unable to initialize any embedding provider")
+
+    async def _verify_configured_embedding(self, provider: str | None) -> None:
+        """Raise unless the client uses the configured model and can embed text."""
+        # Some providers return False from initialize() instead of raising.
+        if not self.embedding_client.initialized:
+            raise RuntimeError("client did not initialize")
+
+        from embeddings.base import get_configured_embedding_model
+
+        configured_model = get_configured_embedding_model(provider, self.config)
+        if not configured_model:
+            raise RuntimeError("no embedding model or deployment is configured")
+
+        actual_model = getattr(self.embedding_client, 'model', None)
+        if actual_model != configured_model:
+            raise RuntimeError(f"client uses model '{actual_model}', expected '{configured_model}'")
+
+        # Several providers only build a client in initialize(), so bad credentials
+        # would otherwise surface after the template store is opened.
+        if not await self.embedding_client.embed_query("test"):
+            raise RuntimeError("provider returned an empty embedding")
 
     async def _ensure_embedding_client_valid(self) -> bool:
         """

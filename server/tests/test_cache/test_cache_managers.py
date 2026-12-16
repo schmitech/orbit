@@ -307,7 +307,7 @@ class TestEmbeddingCacheManager:
     def test_build_cache_key_with_model(self):
         """Test building cache key with model from config"""
         key = self.cache_manager.build_cache_key("openai")
-        assert key == "openai:text-embedding-3-small"
+        assert key.startswith("openai:text-embedding-3-small:")
 
     def test_build_cache_key_without_model(self):
         """Test building cache key when model not in config"""

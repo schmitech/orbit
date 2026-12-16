@@ -72,7 +72,7 @@ Add `install/default-config/adapters/sample-hr.yaml`, a trimmed copy of
   only if they work on `gemma4:e2b`.
 - Set `clarification_enabled: false` at first, so the demo answers rather than
   asking a question back.
-- Set `require_configured_embedding: true`, a new option described below.
+- Set `require_configured_embedding: true`, described below.
 
 Do not add it to the default `adapters.yaml` import list. Non-Docker installs
 would otherwise load an adapter whose database does not exist.
@@ -86,12 +86,14 @@ also picks up template changes after an upgrade, with no version to bump by hand
 
 **No embedding fallback.** If the configured provider fails, the retriever falls
 back to Ollama and then indexes the templates, all inside `initialize()`. A check
-that runs afterwards is too late: the wrong vectors are already stored. Add an
-opt-in `require_configured_embedding` option to `_initialize_embedding_client` in
-`server/retrievers/base/intent_sql_base.py`. When true, it raises instead of
-falling back, and raises if the client's model is not the configured one. This
-step runs before the vector store is opened, so nothing is written. The default
-stays false, so other adapters keep today's behavior.
+that runs afterwards is too late: the wrong vectors are already stored. The
+opt-in `require_configured_embedding` option (**implemented** in
+`server/retrievers/base/intent_sql_base.py`) makes the adapter fail to load
+instead. It rejects a provider that raises, one that reports failure without
+raising, a client using a different model or Azure deployment, and a client that
+fails a small test embedding (such as one with an invalid key). This happens before the vector
+store is opened, so nothing is written. It is off by default, so other adapters
+keep the fallback.
 
 ### 1.2 Resolver: `docker/runtime_profiles.py`
 
@@ -239,7 +241,7 @@ No running server needed:
 - [ ] `seed`: creates a usable key under default and custom peppers, and does not
       change an existing one. A forced failure on the second insert leaves
       neither the persona nor the key.
-- [ ] With `require_configured_embedding`, a failing provider or a model mismatch
+- [x] With `require_configured_embedding`, a failing provider or a model mismatch
       raises and writes nothing to Chroma. Without it, fallback works as today.
 - [ ] `check` rebuilds a collection that has some but not all of its vectors, and
       fails if the rebuild is still incomplete.
@@ -348,8 +350,8 @@ responses to OrbitChat. Trace that path before estimating this phase.
 
 ## Suggested order
 
-1. Adapter config, `require_configured_embedding`, resolver, and their tests
-   (1.1, 1.2).
+1. Adapter config, resolver, and their tests (1.1, 1.2). The
+   `require_configured_embedding` option is done.
 2. `sample_data.py` seed and check commands, with tests (1.3, 1.4).
 3. Image and entrypoint (1.4, 1.5), then the failure-isolation checks (1.6).
 4. Release gate on the `ollama` image (1.7).

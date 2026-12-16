@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Core Features
+- **SQL intent adapters can require their configured embedding model**: with `require_configured_embedding: true` in the adapter's `config`, the adapter fails to load if its embedding provider is unavailable, uses a different model or Azure deployment, or can't embed a short test string. By default it still falls back to Ollama, which can index templates with the wrong model. [Configuration reference](docs/tutorial/adapter-configuration-reference.md)
+
+### Bug Fixes
+- **Embedding config changes no longer reuse an old client**: cached embedding clients could be reused after a provider's URL, Azure deployment, dimensions or API key changed, sending requests to the wrong service or with old settings. Any change to the provider's config now creates a new client. Adapters that are already loaded keep their current client until they are reloaded.
+
 ## [2.3.1] - 2026-12-14
 
 ### Bug Fixes

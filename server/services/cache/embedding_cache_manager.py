@@ -8,6 +8,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
+from embeddings.base import build_embedding_cache_key, get_configured_embedding_model
+
 from .service_cache_manager import ServiceCacheManager
 
 logger = logging.getLogger(__name__)
@@ -46,9 +48,9 @@ class EmbeddingCacheManager(ServiceCacheManager):
         Returns:
             Cache key string
         """
-        embedding_config = self.config.get('embeddings', {}).get(provider_name, {})
-        model = embedding_config.get('model', '')
-        return f"{provider_name}:{model}" if model else provider_name
+        if not self.config.get('embeddings', {}).get(provider_name):
+            return provider_name
+        return build_embedding_cache_key(provider_name, self.config)
 
     async def create_service(
         self,
@@ -75,8 +77,7 @@ class EmbeddingCacheManager(ServiceCacheManager):
         **kwargs: Any,
     ) -> Any:
         adapter_context = f" for adapter '{adapter_name}'" if adapter_name else ""
-        embedding_config = self.config.get('embeddings', {}).get(provider_name, {})
-        model = embedding_config.get('model', '')
+        model = get_configured_embedding_model(provider_name, self.config)
 
         if model:
             logger.debug(f"Loading embedding service '{provider_name}/{model}'{adapter_context}")
