@@ -39,6 +39,11 @@
   <br />
 </p>
 
+<p align="center">
+  ⭐ Like what you see? <strong><a href="https://github.com/schmitech/orbit">Star ORBIT on GitHub</a></strong>.<br />
+  Your star helps other developers discover ORBIT and lets the maintainers know you value their work.
+</p>
+
 ## Quick start
 
 <!-- **[Try the ORBIT Sandbox →](https://orbit.schmitech.ca/)** The quickest way to see what ORBIT can do: explore interactive demos in your browser, with no installation or account required. -->
@@ -75,8 +80,6 @@ print(response.choices[0].message.content)
 ```
 
 Next, [connect your own data](docs/tutorial/connecting-your-own-data.md).
-
-⭐ **If ORBIT is useful to you, [a star](https://github.com/schmitech/orbit) helps other people find it.**
 
 ### More ways to run it
 
