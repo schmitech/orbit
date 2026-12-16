@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.2] - 2026-12-16
 
 ### Security
 - **Operator role could still execute code on the host** through adapter configs. Intent templates now render in a sandbox, and two related routes are closed. ([GHSA-mvw5-76xr-v5h2](https://github.com/schmitech/orbit/security/advisories/GHSA-mvw5-76xr-v5h2))
