@@ -154,6 +154,12 @@ fault_tolerance:
     timeout: 35      # Total operation timeout per adapter call (30% init, 70% query)
     max_retries: 3
     retry_delay: 1
+  # Custom circuit breaker event handler classes that adapters may load with
+  # fault_tolerance.event_handler (type: "custom"). Adapters can be edited by
+  # non-admin operators, so a class not listed here is never imported and the
+  # default handler is used. Use exact dotted paths to CircuitBreakerEventHandler
+  # subclasses, e.g. ["mypackage.handlers.MyHandler"]
+  allowed_event_handlers: []
   
 # Canned fallback replies returned to the user in specific situations instead
 # of an LLM-generated answer.

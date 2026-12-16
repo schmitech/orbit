@@ -8,7 +8,8 @@ import logging
 import re
 from typing import Any, Optional, Union
 
-from jinja2 import Environment, BaseLoader, DebugUndefined, UndefinedError, nodes
+from jinja2 import BaseLoader, DebugUndefined, UndefinedError, nodes
+from jinja2.sandbox import SandboxedEnvironment
 
 from .domain import DomainConfig
 
@@ -206,10 +207,14 @@ class TemplateProcessor:
 
         self._base_context = self._build_base_context()
 
+        # Every environment is sandboxed: template libraries can be chosen by non-admin
+        # roles (adapters.manage), so a template must not be able to reach Python
+        # internals and run code on the host (GHSA-mvw5-76xr-v5h2).
+
         # Create Jinja2 environment for normal rendering
         # Uses SilentUndefined: allows `{% if var %}` when var is undefined (returns False)
         # but raises when trying to use the undefined variable's value like {{ var }}
-        self.env = Environment(
+        self.env = SandboxedEnvironment(
             loader=BaseLoader(),
             undefined=SilentUndefined,
             autoescape=False,  # Templates contain SQL/JSON, not HTML
@@ -219,7 +224,7 @@ class TemplateProcessor:
         )
 
         # Create Jinja2 environment for preserve_unknown mode
-        self.env_preserve = Environment(
+        self.env_preserve = SandboxedEnvironment(
             loader=BaseLoader(),
             undefined=PreservingUndefined,
             autoescape=False,
@@ -230,7 +235,7 @@ class TemplateProcessor:
 
         # Checking environments: each emitted value is checked for the target context
         self.check_envs = {
-            mode: Environment(
+            mode: SandboxedEnvironment(
                 loader=BaseLoader(),
                 undefined=SilentUndefined,
                 autoescape=False,
@@ -250,7 +255,7 @@ class TemplateProcessor:
             self._register_filters(env)
             self._register_globals(env)
 
-    def _register_filters(self, env: Environment) -> None:
+    def _register_filters(self, env: SandboxedEnvironment) -> None:
         """Register custom Jinja2 filters."""
         env.filters["sql_string"] = sql_string
         env.filters["sql_list"] = sql_list
@@ -258,7 +263,7 @@ class TemplateProcessor:
         env.filters["json"] = json_filter
         env.filters["tojson"] = json_filter  # Alias for compatibility
 
-    def _register_globals(self, env: Environment) -> None:
+    def _register_globals(self, env: SandboxedEnvironment) -> None:
         """Register custom Jinja2 global functions."""
         env.globals["joiner"] = joiner_filter
 

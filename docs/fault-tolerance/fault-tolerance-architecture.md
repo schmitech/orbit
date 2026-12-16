@@ -183,7 +183,7 @@ adapters:
       event_handler:
         type: "default"                # Use default filesystem logger
         # type: "monitoring"           # For monitoring systems
-        # type: "custom"               # For custom handlers
+        # type: "custom"               # Class must be listed in fault_tolerance.allowed_event_handlers (config.yaml)
 ```
 
 ### Execution Strategies

@@ -78,6 +78,21 @@ def validate_structure(entry: dict[str, Any]) -> list[str]:
     return errors
 
 
+def validate_top_level_keys(parsed: Any) -> list[str]:
+    """Reject anything beside `adapters:` in an adapter file.
+
+    Adapter files are merged into the main config, so another top-level key could
+    add e.g. a stdio MCP server (`mcp_clients:`) or auth settings, which only
+    admins may change. It could also carry a template library (GHSA-mvw5-76xr-v5h2).
+    """
+    if not isinstance(parsed, dict):
+        return []
+    extra = sorted(str(key) for key in parsed if key != "adapters")
+    if extra:
+        return [f"only 'adapters:' is allowed at the top level of an adapter file (found: {', '.join(extra)})"]
+    return []
+
+
 def validate_yaml_text(text: str) -> list[str]:
     """Validate a rendered YAML file (must have `adapters:` as a list of valid entries)."""
     errors: list[str] = []
@@ -88,6 +103,8 @@ def validate_yaml_text(text: str) -> list[str]:
 
     if not isinstance(parsed, dict) or not isinstance(parsed.get("adapters"), list):
         return ["root must contain 'adapters:' as a list"]
+
+    errors.extend(validate_top_level_keys(parsed))
 
     names = []
     for i, entry in enumerate(parsed["adapters"]):

@@ -2,11 +2,16 @@
 
 ## [Unreleased]
 
+### Security
+- **Operator role could still execute code on the host** through adapter configs. Intent templates now render in a sandbox, and two related routes are closed. ([GHSA-mvw5-76xr-v5h2](https://github.com/schmitech/orbit/security/advisories/GHSA-mvw5-76xr-v5h2))
+  - **Breaking:** adapter files saved or imported through the admin API may only contain `adapters:` at the top level.
+  - **Breaking:** custom circuit breaker event handlers must be listed in `fault_tolerance.allowed_event_handlers` in `config.yaml`.
+
 ### Core Features
-- **SQL intent adapters can require their configured embedding model**: with `require_configured_embedding: true` in the adapter's `config`, the adapter fails to load if its embedding provider is unavailable, uses a different model or Azure deployment, or can't embed a short test string. By default it still falls back to Ollama, which can index templates with the wrong model. [Configuration reference](docs/tutorial/adapter-configuration-reference.md)
+- **SQL intent adapters can require their configured embedding model**: set `require_configured_embedding: true` to fail at load instead of falling back to Ollama. [Configuration reference](docs/tutorial/adapter-configuration-reference.md)
 
 ### Bug Fixes
-- **Embedding config changes no longer reuse an old client**: cached embedding clients could be reused after a provider's URL, Azure deployment, dimensions or API key changed, sending requests to the wrong service or with old settings. Any change to the provider's config now creates a new client. Adapters that are already loaded keep their current client until they are reloaded.
+- **Embedding config changes no longer reuse an old client**: changing a provider's config now creates a new client. Already loaded adapters pick it up on reload.
 
 ## [2.3.1] - 2026-12-14
 

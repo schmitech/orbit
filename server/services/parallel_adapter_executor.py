@@ -748,10 +748,18 @@ class ParallelAdapterExecutor:
             custom_class = event_handler_config.get('class')
             if custom_class:
                 try:
+                    # Adapter configs are editable by non-admin roles, and importing a module
+                    # already runs its code. Only import classes listed in the global
+                    # fault_tolerance section, which is admin-only (GHSA-mvw5-76xr-v5h2).
+                    allowed = (self.config.get('fault_tolerance') or {}).get('allowed_event_handlers') or []
+                    if not isinstance(allowed, list) or custom_class not in allowed:
+                        raise ValueError("class is not listed in fault_tolerance.allowed_event_handlers")
                     # Import and instantiate custom class
                     module_name, class_name = custom_class.rsplit('.', 1)
                     module = __import__(module_name, fromlist=[class_name])
                     handler_class = getattr(module, class_name)
+                    if not (isinstance(handler_class, type) and issubclass(handler_class, CircuitBreakerEventHandler)):
+                        raise TypeError("class must be a subclass of CircuitBreakerEventHandler")
                     return handler_class(**event_handler_config.get('config', {}))
                 except Exception as e:  # noqa: BLE001 - custom event handler class is user-configured and may raise anything on import/instantiation
                     logger.error(f"Failed to create custom event handler {custom_class}: {e}")

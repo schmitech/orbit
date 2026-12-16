@@ -26,7 +26,7 @@ from adapter_sdk import writer as adapter_writer
 from adapter_sdk.detector import detect_editable_spec
 from adapter_sdk.renderer import render_adapter
 from adapter_sdk.specs import get_spec, serialize_registry
-from adapter_sdk.validator import validate_answers, validate_providers, validate_yaml_text
+from adapter_sdk.validator import validate_answers, validate_providers, validate_top_level_keys, validate_yaml_text
 
 from routes.admin._shared import (
     adapters_auth,
@@ -40,6 +40,17 @@ from routes.admin._yaml_config import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _validate_adapter_file_content(content: str) -> None:
+    """Raise 422 unless `content` is valid YAML with nothing beside `adapters:` at the top level."""
+    try:
+        parsed = yaml.safe_load(content)
+    except yaml.YAMLError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid YAML: {exc}")
+    errors = validate_top_level_keys(parsed)
+    if errors:
+        raise HTTPException(status_code=422, detail="; ".join(errors))
 
 
 @router.get("/adapters/capabilities", dependencies=[adapters_auth])
@@ -171,6 +182,8 @@ async def save_adapter_entry(
 
     new_lines = lines[:start] + new_block.split("\n") + lines[end:]
     new_content = "\n".join(new_lines)
+    # Check the whole file: an unindented line in the block would become a top-level key.
+    _validate_adapter_file_content(new_content)
     _write_adapter_config(file_path, new_content)
     return {
         "message": f"Adapter '{adapter_name}' saved. Use 'Reload Adapter' to apply changes.",
@@ -282,10 +295,7 @@ async def save_adapter_config_file(
     if content is None:
         raise HTTPException(status_code=422, detail="Missing 'content' field")
 
-    try:
-        yaml.safe_load(content)
-    except yaml.YAMLError as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid YAML: {exc}")
+    _validate_adapter_file_content(content)
 
     file_path = adapters_dir / filename
     if not file_path.is_file():

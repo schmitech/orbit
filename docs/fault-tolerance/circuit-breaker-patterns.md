@@ -103,7 +103,7 @@ Transition methods (`_open_circuit`, `_close_circuit`, `_transition_to_half_open
 Available event handler types (configured per adapter via `event_handler.type`):
 - `default` — logs events to the ORBIT logger.
 - `monitoring` — logs plus calls up to three async callbacks: `alert_callback`, `dashboard_callback`, `metrics_callback`.
-- `custom` — loads a class from a dotted import path (restricted to trusted deployments; see monitoring config docs).
+- `custom` — loads a `CircuitBreakerEventHandler` subclass from a dotted import path (`event_handler.class`). The exact path must be listed under `fault_tolerance.allowed_event_handlers` in `config.yaml`, which only admins can edit. Otherwise the module is not imported and the default handler is used.
 
 ### Reset Semantics
 
