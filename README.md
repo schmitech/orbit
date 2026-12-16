@@ -8,7 +8,7 @@
   **Open Retrieval-Based Inference Toolkit**
 
   **Ask questions across your databases, documents, and APIs through one OpenAI-compatible endpoint.**
-  Self-hosted AI gateway for RAG, agents, and natural-language data access. Works with local or hosted models. Apache 2.0, with no paid tier.
+  Self-hosted AI gateway for RAG, agents, and natural-language data access. Works with local or hosted models.
 
   <p>
     <a href="#quick-start">Quick start</a>
