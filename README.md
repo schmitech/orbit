@@ -35,7 +35,7 @@
   <br />
   <img width="700" alt="ORBIT admin panel in action: resource monitoring, API keys, users, audit logs, and MCP tools" src="https://github.com/user-attachments/assets/9d56a174-fbf1-4caa-887b-691c4f1b07a7" />
   <br />
-  <sub>Monitor resources, manage API keys and users, review audit logs, and configure MCP tools—all in one place.</sub>
+  <sub>Production-ready from day one: monitoring, API keys, users, audit logs, and MCP tools in one admin UI, with no paid tier.</sub>
   <br />
 </p>
 
