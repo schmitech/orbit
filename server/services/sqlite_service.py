@@ -149,7 +149,8 @@ class SQLiteService(DatabaseService):
                     email TEXT,
                     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
                     last_failed_login_at TEXT,
-                    locked_until TEXT
+                    locked_until TEXT,
+                    authz_version INTEGER NOT NULL DEFAULT 0
                 )
             ''',
             'sessions': '''
@@ -163,7 +164,8 @@ class SQLiteService(DatabaseService):
                     ip_address TEXT,
                     user_agent TEXT,
                     last_seen_at TEXT,
-                    mfa_verified_until TEXT
+                    mfa_verified_until TEXT,
+                    authz_version INTEGER NOT NULL DEFAULT 0
                 )
             ''',
             'user_mfa': '''

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.3] - 2026-12-18
+
+### Security
+- **`user-manager` could take over admin accounts**: it could reset an existing admin's password and sign in as them, or create or promote an admin. A caller can now only assign roles, and only manage accounts, whose permissions it already holds; anything beyond that returns 403. Covered: register, role changes, password reset, delete, deactivate, activate and 2FA reset. `admin` is unaffected. ([GHSA-gv84-pf58-vjf8](https://github.com/schmitech/orbit/security/advisories/GHSA-gv84-pf58-vjf8))
+- **Promoted users kept their old session**: each session now records the user's authorization version, which every role change increments in the same write. Older sessions are rejected, so a promoted account must log in again and pass the 2FA its new role requires. A delegated change also applies only if the account's roles haven't changed since the check, so an admin promoting the account at the same moment can't turn it into a change to an admin.
+  - **Upgrade step (SQLite, Postgres):** new `authz_version` column on `users` and `sessions`. Add it to an existing database, without losing data, with `ALTER TABLE users ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;` and `ALTER TABLE sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;`. Until then the server logs these statements and refuses all logins and sessions. MongoDB needs no step. [SQLite schema](docs/sqlite-schema.md#version-history)
+
 ## [2.3.2] - 2026-12-16
 
 ### Security

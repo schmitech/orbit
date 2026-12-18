@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT,
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     last_failed_login_at TEXT,
-    locked_until TEXT
+    locked_until TEXT,
+    authz_version INTEGER NOT NULL DEFAULT 0
 )
 ```
 
@@ -95,11 +96,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     ip_address TEXT,
     user_agent TEXT,
     last_seen_at TEXT,
-    mfa_verified_until TEXT
+    mfa_verified_until TEXT,
+    authz_version INTEGER NOT NULL DEFAULT 0
 )
 ```
 
-`ip_address`/`user_agent` are captured at login; `last_seen_at` is refreshed on token validation, throttled to at most once per 60 seconds. All three are `NULL` for sessions created before v1.8. `mfa_verified_until` is set when a session completed a second factor; `NULL` when 2FA wasn't required for the login.
+`ip_address`/`user_agent` are captured at login; `last_seen_at` is refreshed on token validation, throttled to at most once per 60 seconds. All three are `NULL` for sessions created before v1.8. `mfa_verified_until` is set when a session completed a second factor; `NULL` when 2FA wasn't required for the login. `authz_version` is the user's version when the session was created; the session is rejected once they differ.
 
 **Indexes:** `idx_sessions_token` on `token`; `idx_sessions_expires` on `expires`
 
@@ -673,6 +675,10 @@ Password storage (PBKDF2, 600,000 iterations, SHA-256) and API key handling (has
 - Restrict database user permissions to only the schema Orbit needs; avoid using a Postgres superuser for the application connection.
 
 ## Version History
+
+- **v2.3.3** (2026-12-18): Authorization version (matches SQLite v2.3.3; GHSA-gv84-pf58-vjf8)
+  - Added `users.authz_version` and `sessions.authz_version`. A role change increments the user's version in the same write; a session stores the version it was created under and is rejected once they differ. Delegated user-management changes apply only while the target still has the version they were checked against
+  - Existing databases can be upgraded in place, without losing data: `ALTER TABLE users ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;` and `ALTER TABLE sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;` Until both columns exist, the server logs these statements and refuses logins and sessions
 
 - **v2.3** (unreleased): Session owner records (breaking change; matches SQLite v2.3; `docs/roadmap/complete/session-ownership-keyless-lanes.md` §1)
   - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq`, `message_key`, `edit_id` and `edit_keys` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq`; see the SQLite v2.3 entry for the write-authorization change

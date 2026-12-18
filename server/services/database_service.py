@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 JSON_LIST_FIELDS: dict[str, tuple[str, ...]] = {
     'chat_session_owners': ('inherited',),
     'chat_history': ('edit_keys',),
+    'users': ('roles',),
 }
 
 

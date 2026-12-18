@@ -97,6 +97,8 @@ class AuthService:
         self._initialized = False
         self.users_collection = None
         self.sessions_collection = None
+        # Set by _check_authz_schema when a SQL table predates authz_version.
+        self._authz_schema_error: Optional[str] = None
         
     async def initialize(self) -> None:
         """Initialize the service and create default admin user if needed"""
@@ -118,6 +120,9 @@ class AuthService:
 
         # Backfill `roles` for users created before multi-role support existed
         await self._backfill_roles()
+
+        await self._check_authz_schema()
+        await self._backfill_authz_version()
 
         # Set up external identity providers (Entra ID, Auth0) if enabled
         self._initialize_oidc()
@@ -502,6 +507,7 @@ class AuthService:
             "last_login": user.get("last_login"),
             "provider": user.get("provider"),
             "email": user.get("email"),
+            "authz_version": user.get("authz_version", 0),
         }
     
     async def _create_default_admin(self) -> None:
@@ -531,7 +537,8 @@ class AuthService:
                     "roles": ["admin"],
                     "active": True,
                     "created_at": datetime.now(UTC),
-                    "last_login": None
+                    "last_login": None,
+                    "authz_version": 0,
                 }
 
                 await self.database.insert_one(self.users_collection_name, user_doc)
@@ -567,6 +574,45 @@ class AuthService:
                 logger.info(f"Backfilled roles for user {user.get('username')}: [{role}]")
         except Exception as e:  # noqa: BLE001 - last-resort catch after specific DB/value errors; auth operations must fail safe, not crash
             logger.error(f"Unexpected error backfilling user roles: {e!s}")
+
+    async def _check_authz_schema(self) -> None:
+        """Refuse sessions when a SQL users/sessions table predates authz_version.
+
+        SQLite and Postgres schemas are not upgraded in place, and a missing column
+        cannot be detected by querying it (SQLite reads it as a string literal), so
+        without this check session versions would silently go unenforced.
+        """
+        missing = []
+        for table in (self.users_collection_name, self.sessions_collection_name):
+            columns = await self.database.table_columns(table)
+            if columns is not None and "authz_version" not in columns:
+                missing.append(table)
+        if missing:
+            statements = " ".join(
+                f"ALTER TABLE {table} ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;" for table in missing
+            )
+            self._authz_schema_error = (
+                f"The {', '.join(missing)} table(s) predate ORBIT v2.3.3 and lack the authz_version "
+                f"column. Logins and sessions are refused until it is added: {statements}"
+            )
+            logger.error(self._authz_schema_error)
+
+    async def _backfill_authz_version(self) -> None:
+        """Give MongoDB users created before authz_version an explicit 0, so the
+        version-conditional updates match them. SQL rows get it from the column default."""
+        if self._authz_schema_error:
+            return
+        try:
+            users = await self.database.find_many(self.users_collection_name, {}, limit=10_000)
+            for user in users:
+                if user.get("authz_version") is None:
+                    await self.database.update_one(
+                        self.users_collection_name,
+                        {"_id": user["_id"], "authz_version": None},
+                        {"$set": {"authz_version": 0}}
+                    )
+        except Exception as e:  # noqa: BLE001 - last-resort catch after specific DB/value errors; auth operations must fail safe, not crash
+            logger.error(f"Unexpected error backfilling authz_version: {e!s}")
 
     async def _is_blacklisted(self, user: dict[str, Any]) -> bool:
         """Return whether a resolved user matches an active blacklist rule.
@@ -801,10 +847,15 @@ class AuthService:
         caller that has no request context (or an SSO path not yet updated to
         pass one) simply leaves the session unidentified by device.
         """
+        if self._authz_schema_error:
+            raise RuntimeError(self._authz_schema_error)
         token = secrets.token_hex(32)
         session_doc = {
             "token": token,
             "user_id": user["_id"],
+            # The authorization version this session was granted under; a role
+            # change increments the user's, which invalidates the session.
+            "authz_version": user.get("authz_version", 0),
             "username": user["username"],
             "expires": datetime.now(UTC) + timedelta(hours=self.session_duration_hours),
             "created_at": datetime.now(UTC),
@@ -950,29 +1001,56 @@ class AuthService:
         """Set a user's single role. Used to promote allowlisted SSO users to admin."""
         return await self.set_roles(user_id, [role])
 
-    async def set_roles(self, user_id: str, roles: list[str]) -> bool:
+    async def set_roles(self, user_id: str, roles: list[str], expected_version: Optional[int] = None) -> bool:
         """Set a user's role list. The first role is also stored as the legacy
-        `role` field for display/backward compatibility."""
+        `role` field for display/backward compatibility.
+
+        See _update_roles for session invalidation and ``expected_version``."""
+        return await self._update_roles(user_id, roles, expected_version) is not None
+
+    async def _update_roles(
+        self, user_id: str, roles: list[str], expected_version: Optional[int] = None
+    ) -> Optional[dict[str, Any]]:
+        """Set a user's roles and return the updated user document, or None.
+
+        Increments ``authz_version`` in the same write, which invalidates every
+        existing session: role-based 2FA is enforced only at login, so a session
+        must not carry over into a role that requires it. With ``expected_version``
+        the write applies only if the user still has that version, so a decision
+        made against the user's earlier roles cannot be applied to its new ones."""
         if not roles or any(not is_valid_role(role) for role in roles):
             logger.warning(f"Rejected set_roles for invalid roles: {roles}")
-            return False
+            return None
         try:
             user_id_converted = await self.database.ensure_id_is_object_id(user_id)
-            result = await self.database.update_one(
+            query: dict[str, Any] = {"_id": user_id_converted}
+            if expected_version is not None:
+                query["authz_version"] = expected_version
+            updated = await self.database.find_one_and_update(
                 self.users_collection_name,
-                {"_id": user_id_converted},
-                {"$set": {"role": roles[0], "roles": list(roles)}}
+                query,
+                {"$set": {"role": roles[0], "roles": list(roles)}, "$inc": {"authz_version": 1}}
             )
-            return bool(result)
+            if not updated:
+                return None
+            # Sessions are already rejected by their stale version; this only clears them out.
+            try:
+                await self.database.delete_many(
+                    self.sessions_collection_name,
+                    {"user_id": user_id_converted}
+                )
+            except (DatabaseConnectionError, DatabaseTimeoutError, DatabaseOperationError) as e:
+                logger.warning(f"Could not delete stale sessions for {user_id}: {e!s}")
+            return updated
         except (DatabaseConnectionError, DatabaseTimeoutError) as e:
             logger.error(f"Database connection error setting roles for {user_id}: {e!s}")
-            return False
+            return None
         except (DatabaseOperationError, DatabaseDuplicateKeyError) as e:
             logger.error(f"Database operation error setting roles for {user_id}: {e!s}")
-            return False
+            return None
         except Exception as e:  # noqa: BLE001 - last-resort catch after specific DB/value errors; auth operations must fail safe, not crash
             logger.error(f"Unexpected error setting role for {user_id}: {e!s}")
-            return False
+            return None
 
     def _ensure_utc_datetime(self, dt):
         """
@@ -991,6 +1069,24 @@ class AuthService:
             return dt.replace(tzinfo=UTC)
         return dt
     
+    async def bump_authz_version(self, user_id: str, expected_version: int) -> bool:
+        """Increment a user's authz_version if it still equals ``expected_version``.
+
+        Claims the user for a change stored outside the users row (e.g. a 2FA
+        reset): fails if the user changed since it was checked, and invalidates
+        the user's existing sessions."""
+        try:
+            user_id_converted = await self.database.ensure_id_is_object_id(user_id)
+            updated = await self.database.find_one_and_update(
+                self.users_collection_name,
+                {"_id": user_id_converted, "authz_version": expected_version},
+                {"$inc": {"authz_version": 1}}
+            )
+            return updated is not None
+        except (ValueError, DatabaseConnectionError, DatabaseTimeoutError, DatabaseOperationError) as e:
+            logger.error(f"Error bumping authz_version for {user_id}: {e!s}")
+            return False
+
     async def validate_token(self, token: str) -> tuple[bool, Optional[dict[str, Any]]]:
         """
         Validate a session token
@@ -1033,6 +1129,9 @@ class AuthService:
             # Their stored role is untouched - admin-panel logins are unaffected.
             return True, self._user_info({**user, "role": "user", "roles": ["user"]})
 
+        if self._authz_schema_error:
+            return False, None
+
         try:
             # Find session
             session = await self.database.find_one(
@@ -1062,6 +1161,14 @@ class AuthService:
             )
             
             if not user or not user.get("active", True):
+                return False, None
+
+            # The user's roles changed after this session was created.
+            if session.get("authz_version", 0) != user.get("authz_version", 0):
+                await self.database.delete_one(
+                    self.sessions_collection_name,
+                    {"_id": session["_id"]}
+                )
                 return False, None
 
             if await self._is_blacklisted(user):
@@ -1368,7 +1475,8 @@ class AuthService:
                 "roles": assigned_roles,
                 "active": True,
                 "created_at": datetime.now(UTC),
-                "last_login": None
+                "last_login": None,
+                "authz_version": 0,
             }
 
             # Insert user
@@ -1455,6 +1563,7 @@ class AuthService:
                 "email": email,
                 "created_at": datetime.now(UTC),
                 "last_login": datetime.now(UTC),
+                "authz_version": 0,
             }
             try:
                 user_id = await self.database.insert_one(self.users_collection_name, user_doc)
@@ -1495,10 +1604,12 @@ class AuthService:
             return None
 
         # Promote an existing (previously non-admin) user now on the allowlist.
+        # The updated document carries the new authz_version, which the session
+        # created from it must be bound to.
         if is_admin and user.get("role") != "admin":
-            if await self.set_role(str(user["_id"]), "admin"):
-                user["role"] = "admin"
-                user["roles"] = ["admin"]
+            updated = await self._update_roles(str(user["_id"]), ["admin"])
+            if updated:
+                user = updated
         return user
 
     async def list_users(self, filter_query: Optional[dict[str, Any]] = None, limit: int = 100, offset: int = 0) -> list:
@@ -1606,13 +1717,14 @@ class AuthService:
             logger.error(f"Unexpected error getting user by username: {e!s}")
             return None
     
-    async def update_user_status(self, user_id: str, active: bool) -> bool:
+    async def update_user_status(self, user_id: str, active: bool, expected_version: Optional[int] = None) -> bool:
         """
         Activate or deactivate a user
         
         Args:
             user_id: The user's ID
             active: Whether the user should be active
+            expected_version: If given, apply only while the user's authz_version still equals it
             
         Returns:
             True if successful, False otherwise
@@ -1621,9 +1733,12 @@ class AuthService:
             # Use database service to ensure ID is in correct format for backend
             user_id_converted = await self.database.ensure_id_is_object_id(user_id)
             
+            query: dict[str, Any] = {"_id": user_id_converted}
+            if expected_version is not None:
+                query["authz_version"] = expected_version
             result = await self.database.update_one(
                 self.users_collection_name,
-                {"_id": user_id_converted},
+                query,
                 {"$set": {"active": active}}
             )
             
@@ -1648,13 +1763,16 @@ class AuthService:
             logger.error(f"Unexpected error updating user status: {e!s}")
             return False
     
-    async def reset_user_password(self, user_id: str, new_password: str) -> bool:
+    async def reset_user_password(
+        self, user_id: str, new_password: str, expected_version: Optional[int] = None
+    ) -> bool:
         """
         Reset a user's password (admin function - doesn't require old password)
         
         Args:
             user_id: The user's ID
             new_password: The new password
+            expected_version: If given, apply only while the user's authz_version still equals it
             
         Returns:
             True if successful, False otherwise
@@ -1683,9 +1801,12 @@ class AuthService:
                 logger.warning(f"Password reset attempt for external user: {user['username']}")
                 return False
 
+            query: dict[str, Any] = {"_id": user["_id"]}
+            if expected_version is not None:
+                query["authz_version"] = expected_version
             result = await self.database.update_one(
                 self.users_collection_name,
-                {"_id": user["_id"]},
+                query,
                 {"$set": {"password": self._hash_and_encode(new_password)}}
             )
 
@@ -1711,7 +1832,7 @@ class AuthService:
             logger.error(f"Unexpected error resetting password: {e!s}")
             return False
     
-    async def delete_user(self, user_id: str) -> bool:
+    async def delete_user(self, user_id: str, expected_version: Optional[int] = None) -> bool:
         """
         Delete a user and all associated sessions
         
@@ -1740,19 +1861,21 @@ class AuthService:
                 logger.warning(f"Cannot delete default admin user: {user['username']}")
                 return False
             
-            # Delete all sessions for this user first
-            await self.database.delete_many(
-                self.sessions_collection_name,
-                {"user_id": user["_id"]}
-            )
-            
-            # Delete the user
+            # Delete the user before its sessions: if the version check fails, the
+            # sessions must survive, and a session without a user is already invalid.
+            query: dict[str, Any] = {"_id": user_id_converted}
+            if expected_version is not None:
+                query["authz_version"] = expected_version
             result = await self.database.delete_one(
                 self.users_collection_name,
-                {"_id": user_id_converted}
+                query
             )
 
             if result:
+                await self.database.delete_many(
+                    self.sessions_collection_name,
+                    {"user_id": user["_id"]}
+                )
                 logger.debug(f"Deleted user: {user['username']} (ID: {user_id})")
 
             return result

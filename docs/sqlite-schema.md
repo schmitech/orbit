@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT,
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     last_failed_login_at TEXT,
-    locked_until TEXT
+    locked_until TEXT,
+    authz_version INTEGER NOT NULL DEFAULT 0
 )
 ```
 
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS users (
 - `failed_login_attempts` (INTEGER): Consecutive failed local-password attempts. Reset after a successful local login or a configured inactive-failure window; `0` for external identities
 - `last_failed_login_at` (TEXT): ISO timestamp of the most recent failed local-password attempt; `NULL` until one occurs
 - `locked_until` (TEXT): ISO timestamp until which a local-password account is rejected before PBKDF2 verification; `NULL` when not locked. Lockouts expire automatically
+- `authz_version` (INTEGER): Incremented in the same write as every role change. Sessions created under an earlier version are rejected
 
 **Indexes:**
 - `idx_users_username` on `username`
@@ -103,7 +105,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ip_address TEXT,
     user_agent TEXT,
     last_seen_at TEXT,
-    mfa_verified_until TEXT
+    mfa_verified_until TEXT,
+    authz_version INTEGER NOT NULL DEFAULT 0
 )
 ```
 
@@ -118,6 +121,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 - `user_agent` (TEXT, nullable): Client `User-Agent` header captured at login. `NULL` under the same conditions as `ip_address`
 - `last_seen_at` (TEXT, nullable): ISO format timestamp of the session's last successful token validation, set at creation and refreshed thereafter, throttled to at most once per 60 seconds so authenticated traffic doesn't turn into a write per request. `NULL` for sessions created before v1.18, until their first post-upgrade validation
 - `mfa_verified_until` (TEXT, nullable): ISO format timestamp recorded when this session completed a second factor. `NULL` for a session created without 2FA (2FA disabled, or the account has none enrolled)
+- `authz_version` (INTEGER): The user's `authz_version` when this session was created. Token validation rejects the session once the user's version differs (its roles changed)
 
 **Indexes:**
 - `idx_sessions_token` on `token`
@@ -1170,6 +1174,10 @@ chmod 600 orbit.db  # Owner read/write only
 ---
 
 ## Version History
+
+- **v2.3.3** (2026-12-18): Authorization version (matches Postgres v2.3.3; GHSA-gv84-pf58-vjf8)
+  - Added `users.authz_version` and `sessions.authz_version`. A role change increments the user's version in the same write; a session stores the version it was created under and is rejected once they differ. Delegated user-management changes apply only while the target still has the version they were checked against
+  - Existing databases can be upgraded in place, without losing data: `ALTER TABLE users ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;` and `ALTER TABLE sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0;` Until both columns exist, the server logs these statements and refuses logins and sessions
 
 - **v2.3** (unreleased): Session owner records (breaking change; matches Postgres v2.3; `docs/roadmap/complete/session-ownership-keyless-lanes.md` §1)
   - Added the `chat_session_owners` table (unique `session_id`) and the `chat_history.owner_epoch`, `owner_seq`, `message_key`, `edit_id` and `edit_keys` columns, with index `idx_chat_history_session_id_owner_epoch_owner_seq` on `(session_id, owner_epoch, owner_seq)`

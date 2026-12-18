@@ -20,7 +20,7 @@ from services.login_rate_limiter import (
     get_login_rate_limiter,
     login_rate_limited_response,
 )
-from auth.rbac import has_permission, is_valid_role, get_role_names
+from auth.rbac import can_manage_roles, has_permission, is_valid_role, get_role_names
 from services.user_blacklist_service import (
     ENTRY_TYPES,
     MAX_PATTERN_LENGTH,
@@ -50,6 +50,36 @@ def validate_password_or_400(password: str, auth_service: AuthService) -> None:
     error = auth_service.validate_password(password, auth_service.password_policy)
     if error:
         raise HTTPException(status_code=400, detail=error)
+
+
+def require_role_ceiling_or_403(current_user: dict[str, Any], roles: list[str]) -> None:
+    """Refuse to grant roles carrying permissions the caller does not hold."""
+    if not can_manage_roles(current_user, roles):
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot assign a role with permissions you do not hold"
+        )
+
+
+async def require_target_within_ceiling(
+    current_user: dict[str, Any], user_id: str, auth_service: AuthService
+) -> int:
+    """Refuse to act on an account holding permissions the caller does not hold.
+
+    Returns the target's authz_version as checked. Pass it to the mutation as
+    ``expected_version`` so the change applies only if the target's roles have
+    not changed since this check. Fails closed: an account that cannot be
+    loaded is reported as not found.
+    """
+    target = await auth_service.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not can_manage_roles(current_user, target.get("roles", [])):
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot manage an account with permissions you do not hold"
+        )
+    return target.get("authz_version", 0)
 
 
 @auth_router.get("/password-policy")
@@ -576,6 +606,7 @@ async def register_user(
             status_code=400,
             detail=f"Invalid role(s): {', '.join(invalid_roles)}. Valid roles: {', '.join(get_role_names())}"
         )
+    require_role_ceiling_or_403(current_user, assigned_roles)
 
     try:
         user_id = await auth_service.create_user(
@@ -683,9 +714,10 @@ async def delete_user(
             status_code=400,
             detail="Cannot delete your own account"
         )
-    
+    checked_version = await require_target_within_ceiling(current_user, user_id, auth_service)
+
     try:
-        success = await auth_service.delete_user(user_id)
+        success = await auth_service.delete_user(user_id, expected_version=checked_version)
         
         if not success:
             raise HTTPException(
@@ -732,8 +764,10 @@ async def set_user_roles(
             status_code=400,
             detail=f"Invalid role(s): {', '.join(invalid_roles)}. Valid roles: {', '.join(get_role_names())}"
         )
+    require_role_ceiling_or_403(current_user, request.roles)
+    checked_version = await require_target_within_ceiling(current_user, user_id, auth_service)
 
-    success = await auth_service.set_roles(user_id, request.roles)
+    success = await auth_service.set_roles(user_id, request.roles, expected_version=checked_version)
     if not success:
         raise HTTPException(status_code=404, detail="User not found or roles could not be updated")
 
@@ -821,11 +855,13 @@ async def reset_user_password(
         )
 
     validate_password_or_400(request.new_password, auth_service)
-    
+    checked_version = await require_target_within_ceiling(current_user, request.user_id, auth_service)
+
     try:
         success = await auth_service.reset_user_password(
             request.user_id,
-            request.new_password
+            request.new_password,
+            expected_version=checked_version
         )
         
         if not success:
@@ -879,9 +915,10 @@ async def deactivate_user(
             status_code=400,
             detail="Cannot deactivate your own account"
         )
-    
+    checked_version = await require_target_within_ceiling(current_user, user_id, auth_service)
+
     try:
-        success = await auth_service.update_user_status(user_id, False)
+        success = await auth_service.update_user_status(user_id, False, expected_version=checked_version)
         
         if not success:
             raise HTTPException(
@@ -927,9 +964,10 @@ async def activate_user(
             status_code=403,
             detail="Only users with the users.manage permission can activate users"
         )
-    
+    checked_version = await require_target_within_ceiling(current_user, user_id, auth_service)
+
     try:
-        success = await auth_service.update_user_status(user_id, True)
+        success = await auth_service.update_user_status(user_id, True, expected_version=checked_version)
         
         if not success:
             raise HTTPException(
@@ -1766,6 +1804,7 @@ async def disable_mfa(
 async def admin_reset_mfa(
     user_id: str,
     http_request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
     auth_service=Depends(get_auth_service),
 ):
     """Disable a user's 2FA (admin recovery path for a lost device + recovery codes).
@@ -1773,6 +1812,12 @@ async def admin_reset_mfa(
     A sensitive override - always audited as ``auth.mfa.admin_reset``.
     """
     mfa = _require_mfa(auth_service)
+    checked_version = await require_target_within_ceiling(current_user, user_id, auth_service)
+    # The 2FA record lives outside the users row, so claim the checked version
+    # first (this also signs the user out). It fails if the user's roles
+    # changed since the check above.
+    if not await auth_service.bump_authz_version(user_id, checked_version):
+        raise HTTPException(status_code=409, detail="User changed since it was checked; retry")
     if not await mfa.admin_reset(user_id):
         raise HTTPException(status_code=404, detail="No 2FA enrollment found for this user")
     http_request.state.audit_context = {"resource_id": user_id, "summary": {}}

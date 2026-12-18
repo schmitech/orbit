@@ -98,6 +98,22 @@ def has_permission(user_info: dict, permission: str) -> bool:
     return WILDCARD in permissions or permission in permissions
 
 
+def can_manage_roles(user_info: dict, roles: Iterable[str]) -> bool:
+    """Check whether user_info already holds every permission the given roles grant.
+
+    The privilege ceiling for delegated user administration: a caller may only
+    assign roles, or act on an account holding roles, within its own
+    permissions. Stops e.g. a ``user-manager`` from granting ``admin`` or
+    resetting an existing admin's password.
+    """
+    if has_permission(user_info, WILDCARD):
+        return True
+    permissions = user_info.get("permissions")
+    if permissions is None:
+        permissions = permissions_for_roles(user_info.get("roles", []))
+    return permissions_for_roles(roles) <= set(permissions)
+
+
 def has_any_permission(user_info: dict) -> bool:
     """Check whether a user_info dict grants at least one admin permission.
 

@@ -18,14 +18,20 @@ Roles and their permission grants are defined in a code registry — `server/aut
 | `operator` | `config.manage`, `adapters.manage`, `apikeys.manage`, `prompts.manage`, `system.manage`, `metrics.read`, `logs.read` | Runs day-to-day system operations (config, adapters, API keys, prompts, restart/shutdown) and can read server logs to troubleshoot them; **cannot** read user conversations/feedback or the audit trail — that visibility belongs to `analyst`/`auditor` |
 | `auditor` | `logs.read`, `audit.read`, `metrics.read` | Read-only diagnostics and the audit trail, for compliance/observability roles |
 | `analyst` | `conversations.read`, `feedback.read` | Reads conversation transcripts and feedback analytics; cannot touch config |
-| `user-manager` | `users.manage` | Delegated identity administration — create/deactivate/reset/assign roles |
+| `user-manager` | `users.manage`, `sessions.manage` | Delegated identity administration — create/deactivate/reset/assign roles, within its own privilege ceiling (see below) |
 | `user` | (none) | Standard, non-administrative access — `/auth/me`, `/auth/change-password` |
+
+### Privilege ceiling
+
+`users.manage` does not make its holder equivalent to `admin`. A caller can only assign roles whose permissions it already holds, and can only register, delete, deactivate, activate, reset the password or 2FA of, or change the roles of an account whose permissions it already holds (`can_manage_roles` in `server/auth/rbac.py`). A `user-manager` can therefore manage `user` and other `user-manager` accounts, but cannot create or promote an `admin`/`operator`/`auditor`/`analyst`, or take over an existing one; those actions return `403`. A holder of `*` is not restricted.
+
+Changing a user's roles increments its `authz_version` in the same write. Every session records the version it was created under, and token validation rejects it once they differ, so a promoted account must sign in again and meet `auth.two_factor.required_for_roles` before using its new permissions. Each delegated change also applies only if the target still has the version the ceiling was checked against: if an admin promotes the account in the meantime, the change fails instead of being applied to the promoted account.
 
 ### Permission vocabulary
 
 | Permission | Gates |
 |---|---|
-| `users.manage` | Register/delete/reset/deactivate/activate users, assign roles |
+| `users.manage` | Register/delete/reset/deactivate/activate users, assign roles, reset another user's 2FA |
 | `apikeys.manage` | `/admin/api-keys*`, quota routes |
 | `adapters.manage` | `/admin/adapters/*`, reload-adapters, reload-templates, test-query |
 | `prompts.manage` | `/admin/prompts*`, render-markdown |

@@ -852,5 +852,95 @@ def test_auth_service():
     logger.info(f"Found {len(test_functions)} test functions")
     logger.info("To run tests, use: pytest server/tests/test_auth_service.py -v")
 
+async def test_set_roles_revokes_active_sessions(auth_service: AuthService, new_user):
+    """GHSA-gv84-pf58-vjf8: a session from before a promotion must not carry the
+    new role's permissions, since role-based 2FA is only enforced at login."""
+    success, token, _ = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert success
+    assert (await auth_service.validate_token(token))[0] is True
+
+    assert await auth_service.set_roles(new_user['id'], ['admin']) is True
+
+    assert (await auth_service.validate_token(token))[0] is False
+
+
+async def test_promotion_invalidates_session_even_if_session_delete_fails(
+    auth_service: AuthService, new_user, monkeypatch
+):
+    """The role write itself invalidates old sessions; deleting them is only cleanup."""
+    from services.database_service import DatabaseOperationError
+
+    success, token, _ = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert success
+
+    async def failing_delete_many(*_args, **_kwargs):
+        raise DatabaseOperationError("simulated timeout")
+
+    monkeypatch.setattr(auth_service.database, "delete_many", failing_delete_many)
+    assert await auth_service.set_roles(new_user['id'], ['admin']) is True
+    monkeypatch.undo()
+
+    assert (await auth_service.validate_token(token))[0] is False
+
+    success, fresh_token, _ = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert success
+    assert (await auth_service.validate_token(fresh_token))[0] is True
+
+
+async def test_mutations_with_stale_version_are_rejected(auth_service: AuthService, new_user):
+    """A change checked against the user's earlier roles must not apply after a promotion."""
+    checked = (await auth_service.get_user_by_id(new_user['id']))['authz_version']
+    assert await auth_service.set_roles(new_user['id'], ['admin']) is True
+    current = (await auth_service.get_user_by_id(new_user['id']))['authz_version']
+    assert current == checked + 1
+
+    assert await auth_service.reset_user_password(new_user['id'], 'Changed-Passw0rd!', expected_version=checked) is False
+    assert await auth_service.update_user_status(new_user['id'], False, expected_version=checked) is False
+    assert await auth_service.set_roles(new_user['id'], ['user'], expected_version=checked) is False
+    assert await auth_service.bump_authz_version(new_user['id'], checked) is False
+    assert await auth_service.delete_user(new_user['id'], expected_version=checked) is False
+
+    user = await auth_service.get_user_by_id(new_user['id'])
+    assert user['roles'] == ['admin'] and user['active'] is True
+    success, _, _ = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert success, "the stale password reset must not have applied"
+
+    assert await auth_service.reset_user_password(new_user['id'], 'Changed-Passw0rd!', expected_version=current) is True
+    assert await auth_service.bump_authz_version(new_user['id'], current) is True
+    assert await auth_service.delete_user(new_user['id'], expected_version=current + 1) is True
+
+
+async def test_sso_promotion_session_is_bound_to_new_version(auth_service: AuthService):
+    """provision_sso_user must return the post-promotion user, or the session
+    created from it would carry the old version and be rejected at once."""
+    external_id = f"sso-{time.time_ns()}"
+    user = await auth_service.provision_sso_user("entra", external_id, f"{external_id}@example.com", is_admin=False)
+    assert user and user.get("role") != "admin"
+
+    promoted = await auth_service.provision_sso_user("entra", external_id, f"{external_id}@example.com", is_admin=True)
+    assert promoted["roles"] == ["admin"]
+    token = await auth_service.create_session(promoted)
+    valid, info = await auth_service.validate_token(token)
+    assert valid and info["roles"] == ["admin"]
+
+
+async def test_missing_authz_version_column_refuses_sessions(auth_service: AuthService, new_user, monkeypatch):
+    """A SQL table created before v2.3.3 must not silently skip version checks."""
+    success, token, user_info = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert success
+
+    async def old_columns(_table):
+        return {"id", "username"}
+
+    monkeypatch.setattr(auth_service.database, "table_columns", old_columns)
+    await auth_service._check_authz_schema()
+    assert "ALTER TABLE" in auth_service._authz_schema_error
+
+    assert (await auth_service.validate_token(token))[0] is False
+    success, _, _ = await auth_service.authenticate_user(new_user['username'], new_user['password'])
+    assert not success
+
+
 if __name__ == "__main__":
     asyncio.run(test_auth_service())
+
