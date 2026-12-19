@@ -26,8 +26,11 @@ from adapter_sdk import writer as adapter_writer
 from adapter_sdk.detector import detect_editable_spec
 from adapter_sdk.renderer import render_adapter
 from adapter_sdk.specs import get_spec, serialize_registry
-from adapter_sdk.validator import validate_answers, validate_providers, validate_top_level_keys, validate_yaml_text
+from adapter_sdk.validator import (
+    safe_load_bounded, validate_answers, validate_providers, validate_top_level_keys, validate_yaml_text,
+)
 
+from auth.rbac import has_permission
 from routes.admin._shared import (
     adapters_auth,
 )
@@ -43,14 +46,139 @@ router = APIRouter()
 
 
 def _validate_adapter_file_content(content: str) -> None:
-    """Raise 422 unless `content` is valid YAML with nothing beside `adapters:` at the top level."""
+    """Raise 422 unless `content` is valid YAML whose root is a mapping holding only an `adapters:` list."""
     try:
-        parsed = yaml.safe_load(content)
+        parsed = safe_load_bounded(content)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid YAML: {exc}")
     errors = validate_top_level_keys(parsed)
     if errors:
         raise HTTPException(status_code=422, detail="; ".join(errors))
+    # Anything else would hide its entries from the secret guard, which only walks the list.
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("adapters"), list):
+        raise HTTPException(status_code=422, detail="An adapter file must be a mapping with 'adapters:' as a list")
+
+
+# On reload, adapter values are expanded from the secrets backend and the server
+# environment (config_manager._process_env_vars, ${VAR}), and the HTTP intent
+# retriever sends os.getenv(auth.*_env) — HTTP_API_KEY etc. when the auth block
+# names no variable — to the adapter's base_url. So a non-admin may not add or
+# change such a value, nor change a destination of an adapter that has one
+# (GHSA-xv37-8qqc-j674).
+_ADAPTER_DESTINATION_KEY_PARTS = ("url", "uri", "host", "endpoint")
+_MISSING = object()
+
+
+# Shipped adapters peak around 460 nodes and depth 5. YAML aliases can turn a
+# small document into a cycle or an exponentially large tree, so the walk is
+# iterative and bounded, and anything past the bounds is rejected.
+_ADAPTER_MAX_NODES = 50_000
+_ADAPTER_MAX_DEPTH = 64
+
+
+def _adapter_leaves(value: Any, budget: list[int]) -> dict[tuple, Any]:
+    """Map each leaf path of `value` to its value. `budget` holds the nodes
+    left for the whole document, shared across its entries."""
+    leaves: dict[tuple, Any] = {}
+    stack = [(value, (), frozenset())]
+    while stack:
+        node, path, ancestors = stack.pop()
+        budget[0] -= 1
+        if budget[0] < 0 or len(path) > _ADAPTER_MAX_DEPTH:
+            raise HTTPException(
+                status_code=422, detail="Adapter YAML is too large or too deeply nested once aliases are expanded"
+            )
+        if isinstance(node, (dict, list)):
+            if id(node) in ancestors:
+                raise HTTPException(status_code=422, detail="Adapter YAML must not contain recursive aliases")
+            inside = ancestors | {id(node)}
+            items = node.items() if isinstance(node, dict) else enumerate(node)
+            stack.extend((child, (*path, key), inside) for key, child in items)
+        else:
+            leaves[path] = node
+    return leaves
+
+
+def _is_secret_leaf(path: tuple, value: Any) -> bool:
+    if isinstance(value, str) and "${" in value:
+        return True
+    return any(isinstance(key, str) and (key in ("auth", "import") or key.endswith("_env")) for key in path)
+
+
+def _is_destination_leaf(path: tuple, value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    key = next((k for k in reversed(path) if isinstance(k, str)), "").lower()
+    return "://" in value or any(part in key for part in _ADAPTER_DESTINATION_KEY_PARTS)
+
+
+def _adapter_entries_by_name(content: str | None, *, require_list: bool = False) -> tuple[dict[Any, Any], set[str]]:
+    """Index adapters by name, keeping the first of a repeated name (as
+    AdapterReloader.reload_single_adapter does), and return the repeated names."""
+    try:
+        parsed = safe_load_bounded(content) if content else None
+    except yaml.YAMLError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid YAML: {exc}")
+    entries = parsed.get("adapters") if isinstance(parsed, dict) else None
+    if require_list and not isinstance(entries, list):
+        # A non-list would be indexed as no entries, so nothing in it would be checked.
+        raise HTTPException(status_code=422, detail="An adapter file must be a mapping with 'adapters:' as a list")
+    by_name: dict[Any, Any] = {}
+    duplicates: set[str] = set()
+    for index, entry in enumerate(entries if isinstance(entries, list) else []):
+        named = isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        key = entry["name"] if named else ("#", index)
+        if key in by_name:
+            duplicates.add(key)
+        else:
+            by_name[key] = entry
+    return by_name, duplicates
+
+
+def _auth_block_removed(path: tuple, new_paths: set[tuple]) -> bool:
+    """True if `path` lies under an auth block the new entry no longer has at
+    all; `auth: {}` counts as removed, `auth: null` does not."""
+    if "auth" not in path:
+        return False
+    prefix = path[: path.index("auth") + 1]
+    return not any(p[: len(prefix)] == prefix for p in new_paths)
+
+
+def _require_admin_for_adapter_secrets(
+    current_user: dict[str, Any], new_content: str, old_content: str | None = None
+) -> None:
+    """Compare each adapter in `new_content` with the same-named one in
+    `old_content` (parsed values, so YAML escapes can't hide a "${")."""
+    new_entries, duplicates = _adapter_entries_by_name(new_content, require_list=True)
+    if duplicates:
+        # The guard and the reloader must see the same entry for each name.
+        raise HTTPException(
+            status_code=422, detail=f"Duplicate adapter name(s) in file: {', '.join(sorted(duplicates))}"
+        )
+    old_entries, _ = _adapter_entries_by_name(old_content)
+    new_budget, old_budget = [_ADAPTER_MAX_NODES], [_ADAPTER_MAX_NODES]
+    for name, entry in new_entries.items():
+        old_leaves = _adapter_leaves(old_entries.get(name, {}), old_budget)
+        new_leaves = _adapter_leaves(entry, new_budget)
+        changed = [(p, v) for p, v in new_leaves.items() if old_leaves.get(p, _MISSING) != v]
+        # Deleting part of a credential can switch it to another one (an auth
+        # block without api_key_env reads HTTP_API_KEY); only dropping the whole
+        # auth block, which leaves the adapter with none, is open to non-admins.
+        removed = [
+            p for p, v in old_leaves.items()
+            if p not in new_leaves and _is_secret_leaf(p, v) and not _auth_block_removed(p, set(new_leaves))
+        ]
+        if removed or any(_is_secret_leaf(p, v) for p, v in changed):
+            detail = f"Admin access required to add, change or remove a '${{...}}' value, '*_env' key or auth " \
+                     f"field in adapter '{name}'"
+        elif any(_is_secret_leaf(p, v) for p, v in old_leaves.items()) and any(
+            _is_destination_leaf(p, v) for p, v in changed
+        ):
+            detail = f"Admin access required to change a url, host or endpoint of adapter '{name}', which has credentials"
+        else:
+            continue
+        if not has_permission(current_user, "*"):
+            raise HTTPException(status_code=403, detail=detail)
 
 
 @router.get("/adapters/capabilities", dependencies=[adapters_auth])
@@ -165,7 +293,8 @@ async def get_adapter_entry(
 async def save_adapter_entry(
     adapter_name: str,
     request: Request,
-    body: dict = Body(...)
+    body: dict = Body(...),
+    current_user: dict = adapters_auth,
 ):
     """Replace a single adapter's YAML block in its source file."""
     new_block = body.get("content")
@@ -173,7 +302,7 @@ async def save_adapter_entry(
         raise HTTPException(status_code=422, detail="Missing 'content' field")
 
     try:
-        yaml.safe_load(new_block)
+        safe_load_bounded(new_block)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid YAML: {exc}")
 
@@ -184,6 +313,7 @@ async def save_adapter_entry(
     new_content = "\n".join(new_lines)
     # Check the whole file: an unindented line in the block would become a top-level key.
     _validate_adapter_file_content(new_content)
+    _require_admin_for_adapter_secrets(current_user, new_content, "\n".join(lines))
     _write_adapter_config(file_path, new_content)
     return {
         "message": f"Adapter '{adapter_name}' saved. Use 'Reload Adapter' to apply changes.",
@@ -285,7 +415,8 @@ async def get_adapter_config_file(
 async def save_adapter_config_file(
     filename: str,
     request: Request,
-    body: dict = Body(...)
+    body: dict = Body(...),
+    current_user: dict = adapters_auth,
 ):
     """Validate and write an adapter config file."""
     adapters_dir = _get_adapters_dir(request)
@@ -300,6 +431,7 @@ async def save_adapter_config_file(
     file_path = adapters_dir / filename
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail=f"Adapter file not found: {filename}")
+    _require_admin_for_adapter_secrets(current_user, content, file_path.read_text(encoding="utf-8"))
 
     _write_adapter_config(file_path, content)
     return {
@@ -658,7 +790,7 @@ def _normalize_import_document(content: str) -> str:
     """
     cleaned = _clean_pasted_yaml(content)
     try:
-        parsed = yaml.safe_load(cleaned)
+        parsed = safe_load_bounded(cleaned)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=422, detail=f"invalid YAML: {exc}")
 
@@ -703,6 +835,7 @@ async def format_import_adapter(
 async def import_adapter(
     request: Request,
     body: dict = Body(...),
+    current_user: dict = adapters_auth,
 ):
     """Import a single-adapter YAML document exported from another environment
     (or hand-written to the same shape). Applies the same collision rules as
@@ -721,7 +854,7 @@ async def import_adapter(
     if errors:
         raise HTTPException(status_code=422, detail="; ".join(errors))
 
-    parsed = yaml.safe_load(content) or {}
+    parsed = safe_load_bounded(content) or {}
     entries = parsed.get("adapters") or []
     if len(entries) != 1:
         raise HTTPException(
@@ -748,6 +881,8 @@ async def import_adapter(
     filename = f"{name}.yaml"
     if (adapters_dir / filename).exists() and not overwrite:
         raise HTTPException(status_code=409, detail=f"Adapter file '{filename}' already exists")
+    # Checked as a new adapter even when overwriting, so re-importing references needs admin.
+    _require_admin_for_adapter_secrets(current_user, content)
 
     scanned = await asyncio.to_thread(_scan_adapter_dir, adapters_dir)
 
@@ -830,6 +965,7 @@ async def import_adapter(
 async def create_adapter(
     request: Request,
     body: dict = Body(...),
+    current_user: dict = adapters_auth,
 ):
     """Generate an adapter from a spec, write + register it, and apply it live."""
     answers = body.get("answers") or {}
@@ -840,10 +976,15 @@ async def create_adapter(
     yaml_text = _render_from_spec(spec_key, answers)
     # The form enforces the same bounds, but this endpoint is reachable without it.
     errors = validate_answers(get_spec(spec_key), answers) + validate_yaml_text(yaml_text)
-    rendered_entry = (yaml.safe_load(yaml_text) or {}).get("adapters", [{}])[0]
+    if errors:
+        # Report before parsing again: the rendered text may not be loadable at all.
+        raise HTTPException(status_code=422, detail="; ".join(errors))
+    rendered_entry = (safe_load_bounded(yaml_text) or {}).get("adapters", [{}])[0]
     errors += validate_providers(rendered_entry, _enabled_inference_providers(request.app.state.config))
     if errors:
         raise HTTPException(status_code=422, detail="; ".join(errors))
+    # No spec renders a reference or auth itself, so any in the output came from the answers.
+    _require_admin_for_adapter_secrets(current_user, yaml_text)
 
     name = answers.get("name")
     if not name:

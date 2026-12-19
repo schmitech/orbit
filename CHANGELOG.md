@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **Operator role could read server secrets through HTTP MCP servers**: `config.manage` could put a `${VAR}` reference in an HTTP MCP server's headers, url or auth, or in a test-connection probe. ORBIT expanded it from the secrets backend and process environment and sent the value to the server's url. It could also change the url of a server with stored credentials, which then went to the new url. Only `admin` may now use `$` or `%` in these fields, or change the url of a server that has headers or auth. A non-admin must remove the credentials first; anything else returns 403.
+  - **The same applied to adapters** (`adapters.manage`): saving, importing or creating an adapter could add a `${VAR}` value, or an HTTP adapter `auth` block that reads a named environment variable (`api_key_env`, `token_env`, …), and point it at any `base_url`. Only `admin` may now add, change or remove a `${...}` value, a `*_env` key, a field under `auth`, or a nested `import:` (which reload follows at any depth). Only `admin` may change the url, host or endpoint of an adapter that has one. Other edits to those adapters, and removing an adapter's whole `auth` block, remain open to operators. Imports containing any of these are admin-only, including overwrites, and saving a file with a repeated adapter name returns 422. Adapter files must now be a mapping with `adapters:` as a list. YAML nested more than 100 levels, alias cycles and oversized alias expansions also return 422. ([GHSA-xv37-8qqc-j674](https://github.com/schmitech/orbit/security/advisories/GHSA-xv37-8qqc-j674))
+
 ## [2.3.3] - 2026-12-18
 
 ### Security

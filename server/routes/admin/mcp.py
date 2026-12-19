@@ -305,6 +305,61 @@ def _require_admin_for_stdio(current_user: dict[str, Any], transport: Any, conne
         )
 
 
+# Characters that begin a variable reference in either expansion stage a saved
+# MCP value goes through: config_manager._process_env_vars (${VAR},
+# ${VAR:-default}, resolved from the secrets backend and os.environ) and
+# os.path.expandvars in MCPClientManager._expand_headers ($VAR, ${VAR}, and
+# %VAR% on Windows). The url is only expanded by the first stage, and "%" is
+# ordinary percent-encoding there, so only "$" is refused in it.
+_VAR_REFERENCE_CHARS = ("$", "%")
+_URL_VAR_REFERENCE_CHARS = ("$",)
+
+
+def _contains_var_reference(value: Any, chars: tuple[str, ...]) -> bool:
+    if isinstance(value, str):
+        return any(ch in value for ch in chars)
+    if isinstance(value, dict):
+        return any(_contains_var_reference(v, chars) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_var_reference(v, chars) for v in value)
+    return False
+
+
+def _require_admin_for_var_references(current_user: dict[str, Any], connection: Any) -> None:
+    """Values in mcp_clients.yaml are expanded against the secrets backend and
+    the server-process environment before they are sent to the MCP endpoint,
+    so a non-admin who could write a reference would read any server secret
+    by name. Only admins may write one (GHSA-xv37-8qqc-j674)."""
+    if not isinstance(connection, dict):
+        return
+    found = _contains_var_reference(connection.get("url"), _URL_VAR_REFERENCE_CHARS) or any(
+        _contains_var_reference(connection.get(key), _VAR_REFERENCE_CHARS) for key in ("headers", "auth")
+    )
+    if found and not has_permission(current_user, "*"):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required to use '$' or '%' in an MCP server's url, headers or auth",
+        )
+
+
+def _require_admin_to_retarget_credentials(
+    current_user: dict[str, Any], entry: dict[str, Any], connection: Any
+) -> None:
+    """Changing the url of a server that has stored headers/auth would send
+    those credentials to the new destination, so only an admin may do it; a
+    non-admin must clear the credentials first (GHSA-xv37-8qqc-j674)."""
+    if not isinstance(connection, dict) or "url" not in connection or connection["url"] == entry.get("url"):
+        return
+    if not (entry.get("headers") or entry.get("auth")):
+        return
+    if not has_permission(current_user, "*"):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required to change the url of an MCP server with stored headers or auth; "
+                   "remove them first",
+        )
+
+
 def _validate_mcp_command(command: Any) -> None:
     if not isinstance(command, str) or not command.strip():
         raise HTTPException(status_code=422, detail="'command' must be a non-empty string")
@@ -951,7 +1006,7 @@ async def discover_mcp_tools(request: Request, server: Optional[str] = None):
 
 
 @router.post("/mcp/test-connection", dependencies=[config_auth])
-async def test_mcp_connection(request: Request, payload: dict = Body(...)):
+async def test_mcp_connection(request: Request, payload: dict = Body(...), current_user: dict = config_auth):
     """One-off connectivity check for an HTTP MCP endpoint, using whatever
     URL/headers are currently in the form — not yet saved, and not the live
     MCPClientManager's config for this server (if it already exists).
@@ -972,6 +1027,9 @@ async def test_mcp_connection(request: Request, payload: dict = Body(...)):
         for k, v in headers.items()
     ):
         raise HTTPException(status_code=422, detail="'headers' must be a flat object of string keys/values")
+    # The probe expands header values with os.path.expandvars, the same as a
+    # saved server, so the same admin-only rule for references applies here.
+    _require_admin_for_var_references(current_user, {"url": url, "headers": headers})
     # The mode the form's server will dial with (its draft or inherited
     # `protocol`), so a pass here holds for the saved config. Omitted means
     # the built-in default.
@@ -1307,6 +1365,8 @@ async def create_mcp_server(request: Request, body: dict = Body(...), current_us
     """Create an enabled HTTP or stdio MCP server and apply it immediately."""
     if isinstance(body, dict) and body.get("transport") == "stdio" and not has_permission(current_user, "*"):
         raise HTTPException(status_code=403, detail="Admin access required to create a stdio MCP server")
+    if isinstance(body, dict):
+        _require_admin_for_var_references(current_user, body.get("connection"))
     denylist = _parse_ssrf_denylist(getattr(request.app.state, "config", None))
     async with _mcp_config_lock:
         path, content, block = _read_mcp_config(request)
@@ -1396,6 +1456,9 @@ async def update_mcp_server(
     settings = body.get("settings") or {}
     _validate_mcp_settings(settings, overridable)
     connection = body.get("connection") or {}
+    # Checked on the payload as sent, before an existing client_secret is
+    # merged in below, so an admin-written reference doesn't block an edit.
+    _require_admin_for_var_references(current_user, connection)
     denylist = _parse_ssrf_denylist(getattr(request.app.state, "config", None))
 
     async with _mcp_config_lock:
@@ -1435,6 +1498,7 @@ async def update_mcp_server(
         delete_oauth_token_file = was_oauth2 and has_auth_key and not will_be_oauth2
 
         _require_admin_for_stdio(current_user, entry.get("transport", "stdio"), connection)
+        _require_admin_to_retarget_credentials(current_user, entry, connection)
         await _validate_mcp_connection(entry, connection, denylist)
 
         lines = content.split("\n")

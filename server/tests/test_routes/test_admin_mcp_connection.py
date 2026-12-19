@@ -756,6 +756,7 @@ class TestUpdateMcpServerConnection:
                     "http-server",
                     request,
                     {"connection": {"url": "http://localhost:8080/mcp", "headers": {"Authorization": "Bearer ${NEW_TOKEN}"}}},
+                    current_user=ADMIN_USER,
                 )
 
         assert result["reload_error"] is None
@@ -1000,6 +1001,7 @@ class TestCreateMcpServer:
                     request, {"name": "new-http", "transport": "http", "connection": {
                         "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ${TOKEN}", "X-Api-Key": "${KEY}"},
                     }},
+                    current_user=ADMIN_USER,
                 )
         assert result["reload_error"] is None
         entry = next(s for s in yaml.safe_load((tmp_path / "mcp_clients.yaml").read_text())["mcp_clients"]["servers"] if s["name"] == "new-http")
@@ -1595,7 +1597,8 @@ class TestSsrfDenylist:
         request = _fake_request(config_path)
         with pytest.raises(HTTPException) as exc:
             await admin_routes.update_mcp_server(
-                "http-server", request, {"connection": {"url": "http://169.254.169.254/mcp"}}
+                "http-server", request, {"connection": {"url": "http://169.254.169.254/mcp"}},
+                current_user=ADMIN_USER,
             )
         assert exc.value.status_code == 422
         assert (tmp_path / "mcp_clients.yaml").read_text() == MCP_YAML

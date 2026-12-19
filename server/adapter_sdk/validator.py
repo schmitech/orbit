@@ -30,6 +30,32 @@ KNOWN_DATASOURCES = {
     "elasticsearch", "opensearch", "http", "mongodb", "duckdb", "athena",
 }
 
+# PyYAML's composer recurses once per nesting level, so deep input would raise
+# RecursionError (not YAMLError) mid-parse. Refuse it first. Real adapter files
+# nest under 10 levels.
+YAML_MAX_NESTING = 100
+
+
+class BoundedSafeLoader(yaml.SafeLoader):
+    """SafeLoader that raises YAMLError past YAML_MAX_NESTING levels."""
+
+    _nesting = 0
+
+    def compose_node(self, parent, index):
+        if self._nesting >= YAML_MAX_NESTING:
+            raise yaml.YAMLError(f"YAML is nested more than {YAML_MAX_NESTING} levels deep")
+        self._nesting += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._nesting -= 1
+
+
+def safe_load_bounded(text: str) -> Any:
+    """yaml.safe_load for request content, with nesting bounded."""
+    return yaml.load(text, Loader=BoundedSafeLoader)  # BoundedSafeLoader subclasses SafeLoader
+
+
 # Types that skip the inference-provider requirement (steps/_utils.py:29-34).
 NO_INFERENCE_PROVIDER_TYPES = {
     "fetch", "openai_realtime", "openai_realtime_translation", "gemini_live", "decision_model",
@@ -97,7 +123,7 @@ def validate_yaml_text(text: str) -> list[str]:
     """Validate a rendered YAML file (must have `adapters:` as a list of valid entries)."""
     errors: list[str] = []
     try:
-        parsed = yaml.safe_load(text)
+        parsed = safe_load_bounded(text)
     except yaml.YAMLError as exc:
         return [f"invalid YAML: {exc}"]
 
