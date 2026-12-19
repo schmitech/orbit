@@ -292,6 +292,14 @@ admin audit) — those only apply to HTTP requests. Authentication is therefore 
 are resolved from it exactly as `/v1/chat` does. A missing or invalid key yields a
 `failed` envelope, not silent processing.
 
+Messages carry no user token, so an adapter whose effective
+`requires_authenticated_user` is true (its own setting, or
+`auth.require_authenticated_user`) cannot be served over the queue: the consumer
+answers with a `failed` envelope instead of skipping the requirement. Under global
+strict mode, set `requires_authenticated_user: false` on the adapters the queue may
+serve. Skills those adapters route to are refused the same way when they require
+a user.
+
 ---
 
 ## Hosting the consumer

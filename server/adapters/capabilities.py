@@ -72,6 +72,17 @@ class ApiKeyRequiredError(ValueError):
         super().__init__(message)
 
 
+class AuthenticatedUserRequiredError(ValueError):
+    """
+    A skill routed a request with no authenticated user to an adapter whose
+    effective requires_authenticated_user is true (HTTP 401).
+    """
+
+    def __init__(self, message: str = "Authentication required: the adapter serving this skill "
+                                      "requires an authenticated user"):
+        super().__init__(message)
+
+
 def refuses_keyless(config: Optional[dict[str, Any]], api_key: Optional[str],
                     adapter_config: Optional[dict[str, Any]]) -> bool:
     """

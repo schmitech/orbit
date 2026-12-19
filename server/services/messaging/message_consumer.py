@@ -24,6 +24,8 @@ import json
 import logging
 from typing import Any, Optional
 
+from routes.auth_helpers import is_authenticated_user_required
+
 from ..message_brokers.base import BrokerMessage, MessageBroker
 
 logger = logging.getLogger(__name__)
@@ -136,7 +138,9 @@ class MessageConsumerService:
         """
         if not self.api_key_service:
             self._check_override_available(adapter_override)
-            return adapter_override or "default", None
+            adapter_name = adapter_override or "default"
+            self._refuse_if_user_required(adapter_name)
+            return adapter_name, None
 
         if not api_key:
             raise PermissionError("Missing API key")
@@ -155,7 +159,27 @@ class MessageConsumerService:
         # would cross the per-tenant boundary (GHSA-q34c-4jj4-w6rg).
         if adapter_override and adapter_override != adapter_name:
             raise PermissionError(f"API key is not authorized for adapter '{adapter_override}'")
-        return (adapter_name or "default"), system_prompt_id
+        adapter_name = adapter_name or "default"
+        self._refuse_if_user_required(adapter_name)
+        return adapter_name, system_prompt_id
+
+    def _refuse_if_user_required(self, adapter_name: str) -> None:
+        """Refuse an adapter whose effective requires_authenticated_user is true.
+
+        Broker messages carry no verifiable user identity, so such an adapter can
+        never be served here: the requirement fails closed, as on the HTTP bypass
+        lanes, instead of being silently skipped. The adapter's own setting wins,
+        else auth.require_authenticated_user. Skills routed to from here are refused
+        the same way by build_context, since no authenticated user is passed on.
+        """
+        adapter_config = (
+            self.adapter_manager.get_adapter_config(adapter_name) if self.adapter_manager else None
+        )
+        if is_authenticated_user_required(self.config, adapter_config):
+            raise PermissionError(
+                f"Adapter '{adapter_name}' requires an authenticated user, "
+                "which message-queue requests cannot carry"
+            )
 
     def _check_override_available(self, adapter_override: Optional[str]) -> None:
         """Reject an override naming an adapter that isn't loaded (unknown or disabled).

@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from bson import ObjectId
 from pydantic import BaseModel, ConfigDict, Field
 
-from adapters.capabilities import ApiKeyRequiredError, refuses_keyless
+from adapters.capabilities import ApiKeyRequiredError, AuthenticatedUserRequiredError, refuses_keyless
 from utils import is_true_value
 from utils.text_utils import hash_api_key
 from services.chat_history_service import ChatHistoryUnavailableError, SessionOwnershipError
@@ -164,6 +164,61 @@ class RouteConfigurator:
     def _resolve_api_key(self, request: Request) -> Optional[str]:
         """Return the raw API key from X-API-Key or Authorization: Bearer (in that order)."""
         return resolve_api_key(request, self.config, allow_bearer_fallback=True)
+
+    @staticmethod
+    def _adapter_manager(request: Request):
+        return (
+            getattr(request.app.state, 'fault_tolerant_adapter_manager', None)
+            or getattr(request.app.state, 'adapter_manager', None)
+        )
+
+    @classmethod
+    def _adapter_config(cls, request: Request, adapter_name: str) -> dict[str, Any] | None:
+        adapter_manager = cls._adapter_manager(request)
+        return adapter_manager.get_adapter_config(adapter_name) if adapter_manager else None
+
+    @classmethod
+    def _skill_adapter_config(cls, request: Request, skill: str | None) -> dict[str, Any] | None:
+        """The config of the adapter a skill routes to, or None when it routes nowhere."""
+        if not skill:
+            return None
+        adapter_manager = cls._adapter_manager(request)
+        if not adapter_manager or not hasattr(adapter_manager, 'get_skill_adapter'):
+            return None
+        skill_adapter = adapter_manager.get_skill_adapter(skill)
+        return adapter_manager.get_adapter_config(skill_adapter) if skill_adapter else None
+
+    @classmethod
+    async def _authenticated_for_skill(
+        cls, request: Request, skill: str | None, caller_adapter: str | None = None
+    ) -> bool:
+        """
+        Return whether the caller is an authenticated user, refusing (401) a request
+        whose explicit skill routes to an adapter that requires one when it is not.
+
+        get_api_key enforced requires_authenticated_user only for the key's own
+        adapter (GHSA-2gwv-mqj8-v8gj). Checking here answers a stream with a 401
+        instead of an error event; build_context checks again, which also covers
+        auto-detected skills.
+
+        With caller_adapter (the chat routes), only a skill in that adapter's
+        available_skills is checked: build_context refuses any other skill as
+        unavailable before routing, and a login cannot change that.
+        """
+        if await resolve_authenticated_user(request):
+            return True
+        if skill and caller_adapter is not None:
+            caller_config = cls._adapter_config(request, caller_adapter) or {}
+            if skill not in (caller_config.get('capabilities') or {}).get('available_skills', []):
+                return False
+        skill_config = cls._skill_adapter_config(request, skill)
+        if skill_config is not None and is_authenticated_user_required(request.app.state.config, skill_config):
+            raise HTTPException(
+                status_code=401,
+                detail=str(AuthenticatedUserRequiredError()),
+                headers={"WWW-Authenticate": 'Bearer realm="orbit"'},
+            )
+        return False
 
     def _create_api_key_service_dependency(self):
         """Create API key service dependency."""
@@ -546,6 +601,9 @@ class RouteConfigurator:
                 api_key=api_key,
                 thread_id=payload_kwargs.get("thread_id"),
             )
+            authenticated_user = await self._authenticated_for_skill(
+                request, payload_kwargs.get("skill"), adapter_name
+            )
 
             return_audio = payload_kwargs.get("return_audio")
             tts_voice = payload_kwargs.get("tts_voice")
@@ -579,6 +637,7 @@ class RouteConfigurator:
                             session_id=session_id,
                             user_id=user_id,
                             cancel_event=cancel_event,
+                            authenticated_user=authenticated_user,
                             **payload_kwargs
                         ):
                             # Check for cancellation before yielding each chunk
@@ -609,6 +668,7 @@ class RouteConfigurator:
                     api_key=api_key,
                     session_id=session_id,
                     user_id=user_id,
+                    authenticated_user=authenticated_user,
                     **payload_kwargs
                 )
                 return result
@@ -650,6 +710,9 @@ class RouteConfigurator:
                 api_key=api_key,
                 thread_id=payload_kwargs.get("thread_id"),
             )
+            authenticated_user = await self._authenticated_for_skill(
+                request, payload_kwargs.get("skill"), adapter_name
+            )
 
             formatter = OpenAIResponseFormatter(
                 model=chat_request.model,
@@ -667,6 +730,7 @@ class RouteConfigurator:
                         api_key=api_key,
                         session_id=session_id,
                         user_id=user_id,
+                        authenticated_user=authenticated_user,
                         **payload_kwargs
                     ):
                         if isinstance(event, RawEvent):
@@ -744,6 +808,7 @@ class RouteConfigurator:
                 api_key=api_key,
                 session_id=session_id,
                 user_id=user_id,
+                authenticated_user=authenticated_user,
                 **payload_kwargs
             )
 
@@ -884,6 +949,8 @@ class RouteConfigurator:
                             adapter_manager.get_adapter_config(skill_adapter),
                         ):
                             raise HTTPException(status_code=401, detail=str(ApiKeyRequiredError()))
+                        # ...and its requires_authenticated_user (GHSA-2gwv-mqj8-v8gj).
+                        await self._authenticated_for_skill(request, skill)
 
             try:
                 suggestions = await autocomplete_service.get_suggestions(
@@ -960,6 +1027,17 @@ class RouteConfigurator:
             return JSONResponse(status_code=401, content={"detail": str(exc)})
 
         app.add_exception_handler(ApiKeyRequiredError, _api_key_required)
+
+        # A skill routed a request with no authenticated user to an adapter that
+        # requires one.
+        async def _authenticated_user_required(request: Request, exc: AuthenticatedUserRequiredError) -> JSONResponse:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": str(exc)},
+                headers={"WWW-Authenticate": 'Bearer realm="orbit"'},
+            )
+
+        app.add_exception_handler(AuthenticatedUserRequiredError, _authenticated_user_required)
 
     def _configure_thread_endpoints(self, app: FastAPI) -> None:
         """Configure thread management endpoints."""

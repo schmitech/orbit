@@ -10,7 +10,7 @@ Key properties of the skills system:
 
 - **Skill result replaces the normal response.** When a skill is invoked, the original adapter's LLM and retrieval pipeline are bypassed entirely. Only the skill's output is returned.
 - **Explicit allowlist per adapter.** Each adapter declares which skills it may use via `available_skills` in its capabilities config. An adapter cannot invoke a skill it hasn't listed.
-- **No separate authentication.** The client uses the same API key as usual; ORBIT validates internally that the authenticated adapter permits the requested skill.
+- **No separate API key.** The client uses the same API key as usual; ORBIT validates internally that the authenticated adapter permits the requested skill. The skill's adapter keeps its own login policy: if its effective `requires_authenticated_user` is true (set on the adapter, or inherited from `auth.require_authenticated_user`), the caller must send a valid user token, even when the calling adapter admits callers without one. Otherwise the request returns 401.
 - **Extensible.** Any adapter can be promoted to a skill by adding three fields to its YAML config. Future skills (video generation, code execution, translation, etc.) follow the exact same pattern.
 
 ---
@@ -66,7 +66,7 @@ Add three fields under the adapter's `capabilities` section:
 | `skill_name` | yes | The identifier clients send in `skill:` — must be unique across all adapters |
 | `skill_description` | no | Human-readable description shown in `GET /admin/adapter-skills` |
 
-> **Note:** `requires_api_key_validation: false` on a skill adapter means ORBIT does not enforce a separate API key for the skill itself. The caller's existing API key is used for authentication; ORBIT only checks that the caller's adapter permits the skill.
+> **Note:** `requires_api_key_validation: false` on a skill adapter means ORBIT does not enforce a separate API key for the skill itself. The caller's existing API key is used; ORBIT checks that the caller's adapter permits the skill, and applies the skill adapter's `requires_api_key` and `requires_authenticated_user`.
 
 > **Note:** these three fields must live under `capabilities`. The earlier top-level form has been removed and is no longer recognized.
 

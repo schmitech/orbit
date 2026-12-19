@@ -11,8 +11,9 @@ from typing import Any, Optional
 
 from bson import ObjectId
 
-from adapters.capabilities import ApiKeyRequiredError, refuses_keyless
+from adapters.capabilities import ApiKeyRequiredError, AuthenticatedUserRequiredError, refuses_keyless
 from inference.pipeline import ProcessingContext
+from routes.auth_helpers import is_authenticated_user_required
 
 logger = logging.getLogger(__name__)
 
@@ -455,6 +456,7 @@ class RequestContextBuilder:
         requested_model: Optional[str] = None,
         skill: Optional[str] = None,
         skill_auto_detected: bool = False,
+        authenticated_user: bool = False,
     ) -> ProcessingContext:
         """
         Build a ProcessingContext from request parameters.
@@ -478,6 +480,9 @@ class RequestContextBuilder:
             cancel_event: Optional asyncio.Event for stream cancellation
             requested_model: Optional model name from the request body (must match
                              a allowed_models entry in the adapter config)
+            authenticated_user: Whether the caller presented a valid user token. A
+                             skill routing to an adapter that requires an
+                             authenticated user is refused without one.
 
         Returns:
             ProcessingContext instance
@@ -531,8 +536,14 @@ class RequestContextBuilder:
             adapter_name = skill_adapter_name
             # The skill's adapter serves this request, so its requires_api_key
             # applies too (get_api_key only checked the key's own adapter).
-            if refuses_keyless(self.config, api_key, self.get_adapter_config(adapter_name)):
+            skill_adapter_config = self.get_adapter_config(adapter_name)
+            if refuses_keyless(self.config, api_key, skill_adapter_config):
                 raise ApiKeyRequiredError()
+            # Likewise its requires_authenticated_user (or the global
+            # auth.require_authenticated_user it inherits): get_api_key only
+            # enforced identity for the key's adapter (GHSA-2gwv-mqj8-v8gj).
+            if not authenticated_user and is_authenticated_user_required(self.config, skill_adapter_config):
+                raise AuthenticatedUserRequiredError()
             logger.debug(
                 f"Skill routing: '{requested_skill}' → adapter '{adapter_name}' "
                 f"(original: '{original_adapter_name}')"

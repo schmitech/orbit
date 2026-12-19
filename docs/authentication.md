@@ -485,6 +485,12 @@ When `auth.require_authenticated_user` is `true`, ORBIT refuses to mount
 `/mcp` at startup and logs a warning, rather than leaving an unauthenticated
 surface next to a flag whose purpose is to require authentication.
 
+**Message queue refuses adapters that require a user.** Broker messages
+carry only an API key, never a user token, so the consumer answers with a
+`failed` envelope for any adapter where this requirement applies. Set
+`capabilities.requires_authenticated_user: false` on adapters the queue
+should serve. See [Message queue architecture](message-queue-architecture.md#authentication).
+
 **Bypass lanes fail closed.** `/health` remains reachable without
 credentials so liveness probes keep working. Every other lane that would
 otherwise skip API-key validation — no `api_key_service` configured,

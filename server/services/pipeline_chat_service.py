@@ -13,7 +13,7 @@ import logging
 import time
 from typing import Any
 
-from adapters.capabilities import ApiKeyRequiredError
+from adapters.capabilities import ApiKeyRequiredError, AuthenticatedUserRequiredError
 from bson import ObjectId
 from fastapi import HTTPException
 from inference.pipeline import ProcessingContext
@@ -445,12 +445,15 @@ class PipelineChatService:
         requested_model: str | None = None,
         skill: str | None = None,
         keyed: bool = False,
+        authenticated: bool = False,
     ) -> str:
         """
         Build a deterministic cache key for query burst deduplication. Keyed and
         keyless requests never share an entry: the cache is read before skill
         routing, so a keyless request must not receive a reply produced by a skill
         adapter that refuses keyless callers (capabilities.requires_api_key).
+        Requests with and without an authenticated user are kept apart for the
+        same reason (requires_authenticated_user).
         """
         key_data = json.dumps({
             'msg': message.strip().lower(),
@@ -461,6 +464,7 @@ class PipelineChatService:
             'model': requested_model or '',
             'skill': skill or '',
             'keyed': keyed,
+            'authed': authenticated,
         }, sort_keys=True)
         return f"qcache:{hashlib.sha256(key_data.encode()).hexdigest()[:32]}"
 
@@ -888,6 +892,7 @@ class PipelineChatService:
         requested_model: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
+        authenticated_user: bool = False,
     ) -> dict[str, Any]:
         """
         Process a chat message using the pipeline architecture.
@@ -908,6 +913,7 @@ class PipelineChatService:
                 cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
                     requested_model, skill, keyed=bool(api_key),
+                    authenticated=authenticated_user,
                 )
                 cached = await self._get_cached_response(cache_key)
                 if cached:
@@ -980,9 +986,11 @@ class PipelineChatService:
                     requested_model=requested_model,
                     skill=skill,
                     skill_auto_detected=skill_auto_detected,
+                    authenticated_user=authenticated_user,
                 )
-            except ApiKeyRequiredError:
-                raise  # a skill routed a keyless request to a requires_api_key adapter: 401
+            except (ApiKeyRequiredError, AuthenticatedUserRequiredError):
+                # a skill routed the request to an adapter that refuses it: 401
+                raise
             except ValueError as e:
                 # Invalid client-supplied input (e.g. requested_model not in
                 # allowed_models) — a normal validation failure, not a server fault.
@@ -1084,7 +1092,7 @@ class PipelineChatService:
 
             return final_result
 
-        except ApiKeyRequiredError:
+        except (ApiKeyRequiredError, AuthenticatedUserRequiredError):
             raise
         except Exception as e:
             logger.exception("Error processing chat with pipeline")
@@ -1112,6 +1120,7 @@ class PipelineChatService:
         requested_model: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
+        authenticated_user: bool = False,
     ):
         """
         Process a chat message with streaming response using the pipeline
@@ -1139,6 +1148,7 @@ class PipelineChatService:
                 stream_cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
                     requested_model, skill, keyed=bool(api_key),
+                    authenticated=authenticated_user,
                 )
                 cached = await self._get_cached_response(stream_cache_key)
                 if cached:
@@ -1214,6 +1224,7 @@ class PipelineChatService:
                     requested_model=requested_model,
                     skill=skill,
                     skill_auto_detected=skill_auto_detected,
+                    authenticated_user=authenticated_user,
                 )
             except ValueError as e:
                 # Invalid client-supplied input (e.g. requested_model not in
@@ -1356,6 +1367,7 @@ class PipelineChatService:
         requested_model: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
+        authenticated_user: bool = False,
     ):
         """
         Process a chat message with streaming response using the pipeline
@@ -1385,6 +1397,7 @@ class PipelineChatService:
             requested_model=requested_model,
             skill=skill,
             regenerate_of_message_id=regenerate_of_message_id,
+            authenticated_user=authenticated_user,
         ):
             yield format_stream_event(event)
 

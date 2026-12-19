@@ -259,3 +259,42 @@ class TestConsumerHandle:
         assert consumer.broker.handler == consumer._handle
         await consumer.stop()
         assert consumer.broker.closed is True
+
+
+# ---------------------------------------------------------------------------
+# requires_authenticated_user: broker messages carry no user, so it fails closed
+# ---------------------------------------------------------------------------
+
+class TestAuthenticatedUserRequirement:
+    def _consumer(self, global_flag, adapter_override, with_key_service=True):
+        consumer, chat_service, _ = make_consumer(with_key_service=with_key_service)
+        consumer.config = {"auth": {"require_authenticated_user": global_flag}}
+        caps = {} if adapter_override is None else {"requires_authenticated_user": adapter_override}
+        consumer.adapter_manager = MagicMock()
+        consumer.adapter_manager.get_adapter_config.return_value = {"type": "passthrough", "capabilities": caps}
+        return consumer, chat_service
+
+    @pytest.mark.parametrize("global_flag, adapter_override", [(True, None), (True, True), (False, True)])
+    @pytest.mark.parametrize("with_key_service", [True, False])
+    async def test_adapter_requiring_user_is_refused(self, global_flag, adapter_override, with_key_service):
+        consumer, chat_service = self._consumer(global_flag, adapter_override, with_key_service)
+        await consumer._handle(make_msg({"id": "r1", "message": "hi", "api_key": "k"}))
+        chat_service.process_chat.assert_not_awaited()
+        env = consumer.broker.published[0]["envelope"]
+        assert env["status"] == "failed"
+        assert "requires an authenticated user" in env["error"]
+
+    @pytest.mark.parametrize("global_flag, adapter_override", [(True, False), (False, None), (False, False)])
+    @pytest.mark.parametrize("with_key_service", [True, False])
+    async def test_adapter_not_requiring_user_is_served(self, global_flag, adapter_override, with_key_service):
+        consumer, chat_service = self._consumer(global_flag, adapter_override, with_key_service)
+        await consumer._handle(make_msg({"id": "r1", "message": "hi", "api_key": "k"}))
+        chat_service.process_chat.assert_awaited_once()
+
+    async def test_strict_mode_without_adapter_manager_is_refused(self):
+        # No adapter config to consult: the global flag decides.
+        consumer, chat_service, _ = make_consumer(with_key_service=False)
+        consumer.config = {"auth": {"require_authenticated_user": True}}
+        await consumer._handle(make_msg({"id": "r1", "message": "hi"}))
+        chat_service.process_chat.assert_not_awaited()
+        assert consumer.broker.published[0]["envelope"]["status"] == "failed"

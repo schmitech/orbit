@@ -232,6 +232,15 @@ async def _enforce_identity_for_adapter(request: Request, adapter_name: str) -> 
     )
 
 
+async def _is_authenticated(request: Request) -> bool:
+    """
+    Whether the caller sent a valid user token. Passed to the chat service so an
+    auto-detected skill cannot route to an adapter that requires an authenticated
+    user (GHSA-2gwv-mqj8-v8gj). Cached on request.state by _resolve_adapter.
+    """
+    return bool(await resolve_authenticated_user(request, header_name="x-orbit-user-authorization"))
+
+
 def _build_skills(request: Request) -> list:
     """Build A2A skills list from live adapter/skills state."""
     adapter_manager = (
@@ -365,6 +374,7 @@ async def _tasks_send(
             adapter_name=effective_adapter,
             session_id=history_session_id,
             api_key=api_key,
+            authenticated_user=await _is_authenticated(request),
         )
 
         if "error" in result:
@@ -409,6 +419,8 @@ async def _tasks_send_subscribe(
     _authorize_adapter_override(api_key, adapter_name, effective_adapter)
     await _enforce_identity_for_adapter(request, effective_adapter)
 
+    authenticated_user = await _is_authenticated(request)
+
     # Authorize before the generator starts — once streaming begins it is too late
     # to return a 403.
     await request.app.state.chat_service.authorize_session_access(
@@ -441,6 +453,7 @@ async def _tasks_send_subscribe(
                 adapter_name=effective_adapter,
                 session_id=history_session_id,
                 api_key=api_key,
+                authenticated_user=authenticated_user,
             ):
                 # Match the legacy condition exactly: `if data.get("done"): if
                 # data.get("error"): raise ...`. An error payload with done

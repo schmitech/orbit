@@ -622,6 +622,10 @@ internal_services:
 # NOTE: this path bypasses the HTTP middleware stack (CORS, rate limiting, audit).
 # Auth is enforced in the consumer: a valid ORBIT API key (in the message body or
 # an AMQP header) is required whenever the API-key service is active.
+# Messages carry no user token, so the consumer refuses (failed envelope) any
+# adapter that requires an authenticated user: auth.require_authenticated_user,
+# or the adapter's capabilities.requires_authenticated_user. With strict mode on,
+# set requires_authenticated_user: false on the adapters the queue should serve.
 messaging:
   enabled: false
   provider: "rabbitmq"          # rabbitmq
