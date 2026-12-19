@@ -122,6 +122,16 @@ server:
   # You may also use true, an IP/subnet string, or array (Express semantics).
   trustProxy: false
 
+  # Content-Security-Policy header sent with the app. Enforced by default.
+  # Startup scripts and the Auth0/Entra login origin are allowed automatically.
+  # contentSecurityPolicy:
+  #   enabled: true          # false removes the header (not recommended)
+  #   reportOnly: false      # true sends Content-Security-Policy-Report-Only (logs, blocks nothing)
+  #   directives:            # extra sources appended to a directive, or new directives
+  #     script-src: ["https://www.googletagmanager.com"]
+  #     connect-src: ["https://www.google-analytics.com"]
+  #     frame-ancestors: ["'self'"]
+
 # ---- Authentication ----
 # Non-secret settings go here. Secrets (client IDs, tenant IDs, domain) go in .env.
 #

@@ -209,6 +209,19 @@ Server/reverse proxy setting:
 - Default is `false`.
 - Set `server.trustProxy: 1` when ORBIT Chat is behind a single trusted reverse proxy.
 
+Content Security Policy:
+- The server sends an enforcing `Content-Security-Policy` header with the app. Scripts may load only from the app's own origin, the inline config script (allowed by hash), `startupScripts` (their `src` origin, or a hash of their `content`) and nothing else; `eval` and injected inline scripts are blocked. Images and media may load from any `https:` host.
+- The Auth0 `domain` or the Microsoft login origin (Entra) is allowed for login automatically. This includes a `VITE_AUTH_DOMAIN` set only at build time: the build records it in `dist/.orbitchat-build.json` (not served), and the server uses it when no domain is set at runtime, as the app does.
+- `server.contentSecurityPolicy.directives` appends sources to a directive, for example a script loaded by a startup script:
+  ```yaml
+  server:
+    contentSecurityPolicy:
+      directives:
+        script-src: ["https://www.googletagmanager.com"]
+        connect-src: ["https://www.google-analytics.com"]
+  ```
+- `server.contentSecurityPolicy.reportOnly: true` sends `Content-Security-Policy-Report-Only` instead, to find what a policy would block before enforcing it. `enabled: false` removes the header.
+
 ### Environment Variables
 
 Adapter secrets are provided via:

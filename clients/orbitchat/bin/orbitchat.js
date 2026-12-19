@@ -11,6 +11,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { createProxyMiddleware } from 'http-proxy-middleware';
@@ -362,6 +363,105 @@ function loadAdaptersForProxy(yamlAdapters) {
   return configuredAdapterCount > 0 ? adapters : null;
 }
 
+// ---- Content Security Policy ----
+
+// CSP source for a script URL as the browser resolves it against the app; null when it stays
+// on the app's own origin (covered by 'self') or is not http(s). A protocol-relative URL
+// (//host/x.js) takes the page's scheme, so it becomes a scheme-less host source, which CSP
+// matches against the page's scheme too (http or https).
+function scriptUrlSource(url) {
+  const value = String(url || '').trim();
+  if (!value) return null;
+  try {
+    const base = 'https://orbitchat.invalid';
+    const parsed = new URL(value, `${base}/`);
+    if (parsed.origin === base || !/^https?:$/.test(parsed.protocol)) return null;
+    if (!/^[\\/]{2}/.test(value)) return parsed.origin;
+    // Keep an explicit port: URL drops the scheme's default port (:443 under https, :80 under
+    // http), but the page's scheme decides which one is the default for the browser. A port
+    // written in the URL survives at least one of the two parses.
+    const port = parsed.port || new URL(`http:${value}`).port;
+    return port ? `${parsed.hostname}:${port}` : parsed.hostname;
+  } catch {
+    return null;
+  }
+}
+
+// Origin of an Auth0 domain, which is configured as a bare host (e.g. tenant.us.auth0.com).
+function authDomainOrigin(domain) {
+  const value = String(domain || '').trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    return /^https?:$/.test(parsed.protocol) ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function sha256Source(text) {
+  return `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+}
+
+// Builds the CSP header value. `inlineScripts` are the exact bodies of the inline <script>
+// elements the server writes into index.html. `buildAuthDomain` is the VITE_AUTH_DOMAIN baked
+// into the client bundle, which the client uses when the runtime config has no domain.
+function buildContentSecurityPolicy(config, inlineScripts, extraDirectives = {}, buildAuthDomain = '') {
+  const directives = {
+    'default-src': ["'self'"],
+    'script-src': ["'self'", ...inlineScripts.map(sha256Source)],
+    'style-src': ["'self'", "'unsafe-inline'"],
+    'img-src': ["'self'", 'data:', 'blob:', 'https:'],
+    'media-src': ["'self'", 'data:', 'blob:', 'https:'],
+    'font-src': ["'self'", 'data:'],
+    // Soundfonts for the music renderer
+    'connect-src': ["'self'", 'https://paulrosen.github.io'],
+    'frame-src': ["'self'", 'blob:'],
+    'worker-src': ["'self'", 'blob:'],
+    'object-src': ["'none'"],
+    'base-uri': ["'self'"],
+    'form-action': ["'self'"],
+  };
+
+  // Startup scripts from orbitchat.yaml are injected by src/main.tsx (inline content is trimmed there).
+  for (const script of config.startupScripts || []) {
+    const source = scriptUrlSource(script?.src);
+    if (source) directives['script-src'].push(source);
+    const content = typeof script?.content === 'string' ? script.content.trim() : '';
+    if (content) directives['script-src'].push(sha256Source(content));
+  }
+
+  const auth = config.auth || {};
+  const authOrigin = auth.provider === 'entra' ? 'https://login.microsoftonline.com' : authDomainOrigin(auth.domain || buildAuthDomain);
+  if (authOrigin) {
+    directives['connect-src'].push(authOrigin);
+    directives['frame-src'].push(authOrigin);
+  }
+
+  for (const [name, sources] of Object.entries(extraDirectives || {})) {
+    const list = (Array.isArray(sources) ? sources : [sources]).map((s) => String(s).trim()).filter(Boolean);
+    if (!/^[a-z-]+$/.test(name) || list.some((s) => /[;,\r\n]/.test(s))) {
+      throw new Error(`Invalid source in server.contentSecurityPolicy.directives.${name}`);
+    }
+    directives[name] = [...(directives[name] || []), ...list];
+  }
+
+  return Object.entries(directives)
+    .map(([name, sources]) => [name, ...new Set(sources)].join(' '))
+    .join('; ');
+}
+
+// Auth0 domain recorded by the Vite build (vite-plugin-orbitchat-config.ts), or ''.
+function readBuildAuthDomain(distPath) {
+  if (!distPath) return '';
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(distPath, '.orbitchat-build.json'), 'utf8'));
+    return typeof info?.authDomain === 'string' ? info.authDomain : '';
+  } catch {
+    return '';
+  }
+}
+
 // ---- Express server ----
 
 function createServer(distPath, config, serverConfig = {}) {
@@ -377,6 +477,20 @@ function createServer(distPath, config, serverConfig = {}) {
   // For deployments behind reverse proxies, trust forwarded headers when configured.
   if (typeof trustProxy !== 'undefined') {
     app.set('trust proxy', trustProxy);
+  }
+
+  // Escape </script> sequences in JSON to prevent XSS when injecting into HTML
+  const safeConfigJson = JSON.stringify(config).replace(/<\/(script)/gi, '<\\/$1');
+  const configScriptBody = `window.ORBIT_CHAT_CONFIG = ${safeConfigJson};`;
+
+  const csp = serverConfig.contentSecurityPolicy || {};
+  if (!apiOnly && csp.enabled !== false) {
+    const headerName = csp.reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy';
+    const policy = buildContentSecurityPolicy(config, [configScriptBody], csp.directives, readBuildAuthDomain(distPath));
+    app.use((_req, res, next) => {
+      res.setHeader(headerName, policy);
+      next();
+    });
   }
 
   if (apiOnly) {
@@ -571,16 +685,15 @@ function createServer(distPath, config, serverConfig = {}) {
       console.error(`[orbitchat] Failed to read ${indexPath}:`, err.message);
     }
 
-    // Escape </script> sequences in JSON to prevent XSS when injecting into HTML
-    const safeConfigJson = JSON.stringify(config).replace(/<\/(script)/gi, '<\\/$1');
-
     // Pre-compute the transformed HTML
     let cachedHtml = null;
     if (indexTemplate) {
       let content = indexTemplate;
       content = content.replace(/<script id="orbit-chat-config" type="application\/json">[\s\S]*?<\/script>/, '<!-- Config injected -->');
-      const configScript = `<script>window.ORBIT_CHAT_CONFIG = ${safeConfigJson};</script>`;
-      content = content.replace(/<head>/i, '<head>\n    ' + configScript);
+      const configScript = `<script>${configScriptBody}</script>`;
+      // Callback form: a string replacement would expand $& / $$ in config values, and the
+      // emitted script must match the hash in the CSP exactly.
+      content = content.replace(/<head>/i, () => '<head>\n    ' + configScript);
       if (config.application?.name) content = content.replace(/<title>.*?<\/title>/i, `<title>${config.application.name}</title>`);
       if (config.application?.favicon?.trim()) {
         const iconTag = `<link rel="icon" href="${config.application.favicon}" />`;
@@ -658,6 +771,7 @@ function main() {
     ...serverConfig,
     rateLimit: yamlObj?.guestLimits?.rateLimit,
     trustProxy: yamlObj?.server?.trustProxy,
+    contentSecurityPolicy: yamlObj?.server?.contentSecurityPolicy,
     localAssets
   });
 

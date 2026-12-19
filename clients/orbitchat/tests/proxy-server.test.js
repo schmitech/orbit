@@ -11,6 +11,10 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // Set ORBIT_ADAPTER_KEYS before importing the server module so loadAdaptersConfig picks them up
 const TEST_ADAPTER_KEYS = {
@@ -370,5 +374,182 @@ describe('Express proxy – header forwarding to backend', () => {
       lastBackendRequest.url.startsWith('/api/files'),
       `Expected backend URL to start with /api/files, got: ${lastBackendRequest.url}`
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Content Security Policy (GHSA-frqm-vc9c-cxvp defense in depth)
+// ---------------------------------------------------------------------------
+
+describe('Express proxy – Content Security Policy', () => {
+  let distPath;
+  const servers = [];
+
+  async function start(config, serverConfig = {}) {
+    const app = createServer(distPath, { adapters: [], ...config }, serverConfig);
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, 'localhost', () => resolve(s));
+    });
+    servers.push(server);
+    return `http://localhost:${server.address().port}`;
+  }
+
+  function directive(policy, name) {
+    const entry = policy.split(';').map((d) => d.trim()).find((d) => d.startsWith(`${name} `));
+    return entry ? entry.split(' ').slice(1) : [];
+  }
+
+  before(() => {
+    distPath = fs.mkdtempSync(path.join(os.tmpdir(), 'orbitchat-csp-'));
+    fs.writeFileSync(
+      path.join(distPath, 'index.html'),
+      '<!doctype html><html><head><title>t</title></head><body>' +
+        '<script id="orbit-chat-config" type="application/json">{}</script></body></html>'
+    );
+  });
+
+  after(async () => {
+    await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
+    fs.rmSync(distPath, { recursive: true, force: true });
+  });
+
+  it('sends an enforcing CSP whose hash allows exactly the injected config script', async () => {
+    const base = await start({ application: { name: 'CSP Test' } });
+    const res = await fetch(`${base}/`);
+    const policy = res.headers['content-security-policy'];
+    assert.ok(policy, 'expected Content-Security-Policy header');
+    assert.equal(res.headers['content-security-policy-report-only'], undefined);
+
+    const inline = res.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const hash = `'sha256-${crypto.createHash('sha256').update(inline).digest('base64')}'`;
+    const scriptSrc = directive(policy, 'script-src');
+    assert.deepEqual(scriptSrc, ["'self'", hash]);
+    assert.ok(!policy.includes("'unsafe-eval'"));
+    assert.deepEqual(directive(policy, 'object-src'), ["'none'"]);
+    assert.ok(directive(policy, 'img-src').includes('https:'));
+  });
+
+  it('hashes the exact config script even when config values contain $ replacement patterns', async () => {
+    const name = "A $& B $$ C $' D $` E";
+    const base = await start({ application: { name: 'x', description: name } });
+    const res = await fetch(`${base}/`);
+    const inline = res.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+    assert.ok(inline.includes(JSON.stringify(name)), 'config value inserted verbatim');
+    const hash = `'sha256-${crypto.createHash('sha256').update(inline).digest('base64')}'`;
+    assert.ok(directive(res.headers['content-security-policy'], 'script-src').includes(hash));
+  });
+
+  it('allows configured startup scripts and the Auth0 domain', async () => {
+    const base = await start({
+      startupScripts: [
+        { src: 'https://cdn.example.com/analytics.js?v=1' },
+        { src: '/assets/bootstrap.js' },
+        { src: 'local.js' },
+        { src: '//cdn2.example.com/x.js' },
+        { src: '//cdn4.example.com:8443/y.js' },
+        { src: '//cdn5.example.com:443/w.js' },
+        { src: '//cdn6.example.com:80/v.js' },
+        { src: 'http://cdn3.example.com/z.js' },
+        { content: '  window.dataLayer = [];  ' },
+      ],
+      auth: { enabled: true, provider: 'auth0', domain: 'tenant.us.auth0.com' },
+    });
+    const policy = (await fetch(`${base}/`)).headers['content-security-policy'];
+    const scriptSrc = directive(policy, 'script-src');
+    assert.ok(scriptSrc.includes('https://cdn.example.com'));
+    // Protocol-relative URLs inherit the page's scheme, so they must stay scheme-less in the
+    // policy: a pinned https:// source would block the script when OrbitChat is served over HTTP.
+    assert.ok(scriptSrc.includes('cdn2.example.com'));
+    assert.ok(scriptSrc.includes('cdn4.example.com:8443'));
+    // Explicit default ports must survive URL normalization: on an HTTP page the browser requests
+    // http://cdn5.example.com:443/w.js, which a portless source would block (and :80 over HTTPS).
+    assert.ok(scriptSrc.includes('cdn5.example.com:443'));
+    assert.ok(scriptSrc.includes('cdn6.example.com:80'));
+    assert.ok(!scriptSrc.includes('https://cdn2.example.com'));
+    // An explicit http:// script keeps its scheme
+    assert.ok(scriptSrc.includes('http://cdn3.example.com'));
+    // Same-origin startup scripts are covered by 'self' and must not add hosts
+    assert.ok(!scriptSrc.includes('https://assets'), 'relative path parsed as a host');
+    assert.ok(!scriptSrc.includes('https://local.js'), 'relative path parsed as a host');
+    assert.deepEqual(
+      scriptSrc.filter((s) => !s.startsWith("'")),
+      [
+        'https://cdn.example.com',
+        'cdn2.example.com',
+        'cdn4.example.com:8443',
+        'cdn5.example.com:443',
+        'cdn6.example.com:80',
+        'http://cdn3.example.com',
+      ]
+    );
+    const inlineHash = `'sha256-${crypto.createHash('sha256').update('window.dataLayer = [];').digest('base64')}'`;
+    assert.ok(scriptSrc.includes(inlineHash), 'inline startup script hashed after trimming');
+    assert.ok(directive(policy, 'connect-src').includes('https://tenant.us.auth0.com'));
+    assert.ok(directive(policy, 'frame-src').includes('https://tenant.us.auth0.com'));
+  });
+
+  it('allows the build-time Auth0 domain the client falls back to', async () => {
+    const buildInfo = path.join(distPath, '.orbitchat-build.json');
+    fs.writeFileSync(buildInfo, JSON.stringify({ authDomain: 'baked.eu.auth0.com' }));
+    try {
+      const fallback = await start({ auth: { enabled: true, provider: 'auth0', domain: '' } });
+      const res = await fetch(`${fallback}/`);
+      assert.ok(directive(res.headers['content-security-policy'], 'connect-src').includes('https://baked.eu.auth0.com'));
+      assert.ok(directive(res.headers['content-security-policy'], 'frame-src').includes('https://baked.eu.auth0.com'));
+      // express.static ignores dotfiles; the SPA fallback answers with index.html instead
+      const served = await fetch(`${fallback}/.orbitchat-build.json`);
+      assert.ok(!served.body.includes('"authDomain"'), 'build info file is not served');
+
+      // A runtime domain wins, as it does in the client
+      const runtime = await start({ auth: { enabled: true, provider: 'auth0', domain: 'runtime.auth0.com' } });
+      const policy = (await fetch(`${runtime}/`)).headers['content-security-policy'];
+      assert.ok(directive(policy, 'connect-src').includes('https://runtime.auth0.com'));
+      assert.ok(!policy.includes('baked.eu.auth0.com'));
+    } finally {
+      fs.rmSync(buildInfo, { force: true });
+    }
+  });
+
+  it('allows the Microsoft login origin for Entra', async () => {
+    const base = await start({ auth: { enabled: true, provider: 'entra', tenantId: 't' } });
+    const policy = (await fetch(`${base}/`)).headers['content-security-policy'];
+    assert.ok(directive(policy, 'connect-src').includes('https://login.microsoftonline.com'));
+  });
+
+  it('appends extra directive sources from server.contentSecurityPolicy.directives', async () => {
+    const base = await start({}, {
+      contentSecurityPolicy: { directives: { 'script-src': ['https://tags.example.com'], 'frame-ancestors': "'self'" } },
+    });
+    const policy = (await fetch(`${base}/`)).headers['content-security-policy'];
+    assert.ok(directive(policy, 'script-src').includes('https://tags.example.com'));
+    assert.deepEqual(directive(policy, 'frame-ancestors'), ["'self'"]);
+  });
+
+  it('rejects directive sources that would inject into the header', () => {
+    assert.throws(() => createServer(distPath, { adapters: [] }, {
+      contentSecurityPolicy: { directives: { 'script-src': ["'self'; script-src *"] } },
+    }));
+    assert.throws(() => createServer(distPath, { adapters: [] }, {
+      contentSecurityPolicy: { directives: { 'script-src x; img-src': ['*'] } },
+    }));
+  });
+
+  it('uses the report-only header when reportOnly is set', async () => {
+    const base = await start({}, { contentSecurityPolicy: { reportOnly: true } });
+    const res = await fetch(`${base}/`);
+    assert.ok(res.headers['content-security-policy-report-only']);
+    assert.equal(res.headers['content-security-policy'], undefined);
+  });
+
+  it('sends no CSP when disabled or in api-only mode', async () => {
+    const disabled = await start({}, { contentSecurityPolicy: { enabled: false } });
+    assert.equal((await fetch(`${disabled}/`)).headers['content-security-policy'], undefined);
+    const apiOnly = await start(
+      { adapters: [{ id: 'Test Agent', name: 'Test Agent', apiUrl: 'http://localhost:19999' }] },
+      { apiOnly: true }
+    );
+    const res = await fetch(`${apiOnly}/api/adapters`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-security-policy'], undefined);
   });
 });

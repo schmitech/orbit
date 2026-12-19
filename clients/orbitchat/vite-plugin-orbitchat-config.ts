@@ -285,6 +285,17 @@ export function orbitchatConfigPlugin(): Plugin {
       };
     },
 
+    generateBundle() {
+      // The client falls back to the build-time VITE_AUTH_DOMAIN when the server injects no
+      // domain (src/utils/runtimeConfig.ts). Record it so bin/orbitchat.js can allow the same
+      // Auth0 origin in its Content-Security-Policy. Dotfile: express.static does not serve it.
+      this.emitFile({
+        type: 'asset',
+        fileName: '.orbitchat-build.json',
+        source: JSON.stringify({ authDomain: resolvedEnv.VITE_AUTH_DOMAIN || '' }),
+      });
+    },
+
     configureServer(server) {
       if (server.httpServer?.setMaxListeners) {
         server.httpServer.setMaxListeners(0);

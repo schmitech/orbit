@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import mermaid from 'mermaid';
+import DOMPurify from 'dompurify';
 import type { MermaidRendererProps } from '../types';
 import { copyCodeToClipboard, exportSvgAsPng } from './graphExportUtils';
 
@@ -64,7 +65,7 @@ const initializeMermaid = () => {
     mermaid.initialize({
       startOnLoad: false,
       theme: 'default',
-      securityLevel: 'loose',
+      securityLevel: 'strict', // GHSA-frqm-vc9c-cxvp: diagrams come from untrusted message content
       themeVariables: DEFAULT_THEME_VARIABLES.light,
     });
     mermaidInitialized = true;
@@ -73,7 +74,19 @@ const initializeMermaid = () => {
   }
 };
 
-const formatMermaidError = (err: unknown): string => {
+// Defense in depth for GHSA-frqm-vc9c-cxvp: diagram source comes from untrusted message
+// content, so sanitize Mermaid's SVG before it reaches dangerouslySetInnerHTML instead of
+// relying only on securityLevel. Mermaid puts HTML labels (div/span/p) inside <foreignObject>,
+// which DOMPurify drops unless foreignObject is allowed as an HTML integration point.
+const sanitizeMermaidSvg = (svg: string): string =>
+  DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true, html: true },
+    ADD_TAGS: ['foreignObject'],
+    HTML_INTEGRATION_POINTS: { 'annotation-xml': true, foreignobject: true },
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed'],
+  });
+
+const formatMermaidError =(err: unknown): string => {
   let errorMessage = 'Failed to render Mermaid diagram';
 
   if (err instanceof Error) {
@@ -235,7 +248,7 @@ export const MermaidRenderer: React.FC<MermaidRendererProps> = ({ code }) => {
         mermaid.initialize({
           startOnLoad: false,
           theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'loose',
+          securityLevel: 'strict', // GHSA-frqm-vc9c-cxvp: diagrams come from untrusted message content
           themeVariables,
           // Optimized diagram settings for readability and compact display
           flowchart: {
@@ -337,7 +350,7 @@ export const MermaidRenderer: React.FC<MermaidRendererProps> = ({ code }) => {
           return;
         }
 
-        setSvg(result.svg);
+        setSvg(sanitizeMermaidSvg(result.svg));
         setBindFunctions(() => (result.bindFunctions ? result.bindFunctions : null));
         setError(null);
       } catch (err) {
