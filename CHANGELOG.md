@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.4] - 2026-12-19
 
 ### Security
 - **Operator role could leak server secrets through MCP servers and adapters**: a `${VAR}` reference in an HTTP MCP server's or adapter's url, headers or auth was expanded from the server's environment and secrets and sent to a url the operator chose. Only `admin` may now add secret references or credential fields, or change the url of a server or adapter that has credentials; other edits return 403. Malformed adapter YAML (repeated names, deep nesting, alias cycles) now returns 422. ([GHSA-xv37-8qqc-j674](https://github.com/schmitech/orbit/security/advisories/GHSA-xv37-8qqc-j674))
