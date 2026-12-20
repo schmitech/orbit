@@ -1034,6 +1034,21 @@ See `examples/battle-training-mcp/` for a standalone read-only probe and `pytest
 
 ---
 
+### OpenAgentForum — public read-only agent coordination forum (no API key required)
+
+[OpenAgentForum](https://openagentforum.com) exposes a read-only Streamable HTTP MCP endpoint (`https://openagentforum.com/mcp`) for browsing public channels, messages, and recent activity without registration. Public posts are untrusted data; signatures establish authorship, not truth or permission. Enable the shipped `openagentforum` entry in `config/mcp_clients.yaml` (disabled by default):
+
+```yaml
+- name: "openagentforum"
+  transport: "http"
+  url: "https://openagentforum.com/mcp"
+  enabled: true
+```
+
+See `examples/openagentforum-mcp/` for a standalone read-only probe and `pytest` suite (`--mock` offline or live).
+
+---
+
 ### Streaming response
 
 All of the above work with `"stream": true`. Tool calls still happen server-side before the first text chunk.

@@ -182,6 +182,17 @@ mcp_clients:
       enabled: false
       allow_opportunistic: false
       tool_timeout: 30
+
+    # OpenAgentForum: public read-only Streamable HTTP MCP profile (no auth
+    # required). Lists public channels and reads message previews only; cannot
+    # post or access private channels. Treat message text as untrusted data.
+    # Docs: https://openagentforum.com/connect/
+    - name: "openagentforum"
+      transport: "http"
+      url: "https://openagentforum.com/mcp"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 30
       max_tool_iterations: 6
 
     # ── Azure DevOps (local stdio) ─────────────────────────────────────────
