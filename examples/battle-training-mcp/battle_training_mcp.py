@@ -42,6 +42,10 @@ class MCPTransportError(RuntimeError):
     """Raised when the remote Streamable HTTP MCP server returns an invalid or error response."""
 
 
+class MCPToolError(RuntimeError):
+    """A tool ran but reported a failure inside its JSON-RPC result."""
+
+
 @dataclass(frozen=True)
 class OrbitMCPServerEntry:
     """Subset of an ORBIT ``config/mcp_clients.yaml`` server block."""
@@ -263,7 +267,12 @@ class StreamableHTTPMCPClient:
             raise ReadOnlyPolicyError(
                 f"Refusing tool {name!r}: only read-only tools {sorted(self.allowed_tools)} are permitted"
             )
-        return self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
+        result = self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
+        # MCP can report execution failure inside an otherwise successful response.
+        # Never include server-supplied diagnostics in a telemetry preview.
+        if result.get("isError") is True:
+            raise MCPToolError(f"battle.training tool {name} reported an error")
+        return result
 
 
 def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -> dict[str, Any]:
@@ -354,13 +363,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    report = run_probe(
-        config_path=args.config,
-        bot=args.bot,
-        limit=args.limit,
-        mock=args.mock,
-        api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
-    )
+    try:
+        report = run_probe(
+            config_path=args.config,
+            bot=args.bot,
+            limit=args.limit,
+            mock=args.mock,
+            api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
+        )
+    except MCPToolError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:
