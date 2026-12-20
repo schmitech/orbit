@@ -162,9 +162,10 @@ def test_parse_sse_rejects_mismatched_response_id() -> None:
 
 def test_post_rejects_oversized_response(monkeypatch: pytest.MonkeyPatch) -> None:
     class OversizedResp:
-        headers = {"Content-Type": "application/json"}
+        def __init__(self) -> None:
+            self.headers = {"Content-Type": "application/json"}
 
-        def __enter__(self) -> "OversizedResp":
+        def __enter__(self) -> Any:
             return self
 
         def __exit__(self, *args: object) -> None:
@@ -200,7 +201,7 @@ def test_run_probe_live_queries_get_bot_and_get_live(monkeypatch: pytest.MonkeyP
             calls.append((name, arguments or {}))
             return {"content": [{"type": "text", "text": f"ok:{name}"}]}
 
-    monkeypatch.setattr(bt, "StreamableHTTPMCPClient", FakeClient)
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
     report = mod.run_probe(bot="house-starter", limit=2, include_live=True)
     assert report["bot_preview"] == "ok:get_bot"
     assert report["live_preview"] == "ok:get_live"
