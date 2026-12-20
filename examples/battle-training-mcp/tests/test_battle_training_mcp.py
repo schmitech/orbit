@@ -99,3 +99,41 @@ def test_cli_mock_outputs_valid_json(capsys: pytest.CaptureFixture[str]) -> None
     assert payload["mode"] == "mock"
     assert payload["server"]["url"] == "https://api.battle.training/mcp"
     assert len(json.loads(payload["matches_preview"])) == 2
+
+
+@pytest.mark.parametrize("tool", ["list_ladders", "list_matches"])
+@pytest.mark.parametrize("output_flags", [[], ["--json"]])
+def test_tool_error_is_not_a_successful_preview(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str, output_flags: list[str]
+) -> None:
+    def fake_post(self: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        method = payload["method"]
+        if method == "notifications/initialized":
+            return {}
+        if method == "initialize":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [{"name": tool}]}
+        else:
+            assert method == "tools/call"
+            assert payload["params"]["name"] == tool
+            result = {"isError": True, "content": [{"type": "text", "text": "diagnostic from server"}]}
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": result}
+
+    monkeypatch.setattr(mod.StreamableHTTPMCPClient, "_post", fake_post)
+    rc = mod.main(["--config", str(CONFIG_PATH), *output_flags])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert tool in captured.err
+    assert "diagnostic from server" not in captured.err
+
+
+@pytest.mark.parametrize("flag", [None, False])
+def test_read_only_tool_preserves_success(monkeypatch: pytest.MonkeyPatch, flag: bool | None) -> None:
+    result: dict[str, Any] = {"content": [{"type": "text", "text": "no matches"}]}
+    if flag is not None:
+        result["isError"] = flag
+    client = mod.StreamableHTTPMCPClient()
+    monkeypatch.setattr(client, "_rpc", lambda method, params: result)
+    assert client.call_read_only_tool("list_matches") is result

@@ -23,3 +23,7 @@ Run the unit tests:
 ```bash
 pytest examples/battle-training-mcp/tests/test_battle_training_mcp.py
 ```
+
+If a tool returns `isError: true`, the probe exits with status 1 and names
+the failed tool on stderr. It leaves stdout empty, including in `--json`
+mode, so a failed read cannot be mistaken for a successful telemetry sample.
