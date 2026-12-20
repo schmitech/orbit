@@ -137,3 +137,73 @@ def test_read_only_tool_preserves_success(monkeypatch: pytest.MonkeyPatch, flag:
     client = mod.StreamableHTTPMCPClient()
     monkeypatch.setattr(client, "_rpc", lambda method, params: result)
     assert client.call_read_only_tool("list_matches") is result
+
+
+def test_parse_sse_matches_expected_id_ignoring_trailing_notification() -> None:
+    sse = (
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": 7, "result": {"ok": true}}\n\n'
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "ping"}}\n\n'
+    )
+    parsed = mod.parse_streamable_http_body(sse, "text/event-stream", expected_id=7)
+    assert parsed["id"] == 7
+    assert parsed["result"] == {"ok": True}
+
+
+def test_parse_sse_rejects_mismatched_response_id() -> None:
+    sse = (
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": 99, "result": {"ok": true}}\n\n'
+    )
+    with pytest.raises(mod.MCPTransportError, match="id mismatch"):
+        mod.parse_streamable_http_body(sse, "text/event-stream", expected_id=7)
+
+
+def test_post_rejects_oversized_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    class OversizedResp:
+        def __init__(self) -> None:
+            self.headers = {"Content-Type": "application/json"}
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self, n: int = -1) -> bytes:
+            return b"x" * (mod.MAX_RESPONSE_BYTES + 1 if n < 0 else n)
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout=30: OversizedResp())
+    client = mod.StreamableHTTPMCPClient()
+    with pytest.raises(mod.MCPTransportError, match="exceeded"):
+        client.list_tools()
+
+
+def test_read_only_allowlist_includes_bot_live_match() -> None:
+    assert {"get_bot", "get_live", "get_match"}.issubset(mod.READ_ONLY_TOOLS)
+
+
+def test_run_probe_live_queries_get_bot_and_get_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FakeClient:
+        def __init__(self, url: str, timeout: int = 30, api_key: str | None = None) -> None:
+            pass
+
+        def initialize(self) -> dict[str, object]:
+            return {"serverInfo": {"name": "fake"}}
+
+        def list_tools(self) -> list[dict[str, object]]:
+            return [{"name": n} for n in sorted(mod.READ_ONLY_TOOLS)]
+
+        def call_read_only_tool(self, name: str, arguments: dict[str, object] | None = None) -> dict[str, object]:
+            calls.append((name, arguments or {}))
+            return {"content": [{"type": "text", "text": f"ok:{name}"}]}
+
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
+    report = mod.run_probe(bot="house-starter", limit=2, include_live=True)
+    assert report["bot_preview"] == "ok:get_bot"
+    assert report["live_preview"] == "ok:get_live"
+    assert ("get_bot", {"name": "house-starter"}) in calls
+    assert ("get_live", {}) in calls

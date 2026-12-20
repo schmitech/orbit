@@ -29,7 +29,8 @@ PROTOCOL_VERSION = "2025-03-26"
 CLIENT_NAME = "orbit-battle-training-example"
 CLIENT_VERSION = "1.0.0"
 
-READ_ONLY_TOOLS = frozenset({"list_ladders", "get_ladder", "list_matches"})
+READ_ONLY_TOOLS = frozenset({"list_ladders", "get_ladder", "list_matches", "get_bot", "get_live", "get_match"})
+MAX_RESPONSE_BYTES = 1_048_576
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "mcp_clients.yaml"
 
@@ -126,13 +127,23 @@ def load_orbit_server_entry(
     )
 
 
-def parse_streamable_http_body(body: str, content_type: str = "") -> dict[str, Any]:
-    """Decode either a plain JSON-RPC payload or an SSE ``data:`` event stream."""
+def parse_streamable_http_body(
+    body: str,
+    content_type: str = "",
+    expected_id: int | None = None,
+) -> dict[str, Any]:
+    """Decode either a plain JSON-RPC payload or an SSE ``data:`` event stream.
+
+    When ``expected_id`` is provided, prefers the frame whose JSON-RPC ``id``
+    matches so trailing server notifications cannot clobber the actual reply.
+    """
     trimmed = body.strip()
     if not trimmed:
         return {}
 
     if "text/event-stream" in content_type.lower() or trimmed.startswith(("event:", "data:")):
+        matched: dict[str, Any] | None = None
+        last_response: dict[str, Any] | None = None
         last_payload: dict[str, Any] | None = None
         for line in trimmed.splitlines():
             if not line.startswith("data:"):
@@ -146,6 +157,18 @@ def parse_streamable_http_body(body: str, content_type: str = "") -> dict[str, A
                 continue
             if isinstance(parsed, dict):
                 last_payload = parsed
+                if "id" in parsed:
+                    last_response = parsed
+                    if expected_id is not None and parsed.get("id") == expected_id:
+                        matched = parsed
+        if matched is not None:
+            return matched
+        if expected_id is not None and last_response is not None:
+            raise MCPTransportError(
+                f"SSE response id mismatch: expected {expected_id!r}, got {last_response.get('id')!r}"
+            )
+        if last_response is not None:
+            return last_response
         if last_payload is None:
             raise MCPTransportError("SSE response contained no JSON-RPC data frames")
         return last_payload
@@ -209,14 +232,21 @@ class StreamableHTTPMCPClient:
             headers=self._headers(),
             method="POST",
         )
+        raw_id = payload.get("id")
+        expected_id = raw_id if isinstance(raw_id, int) else None
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
                 if sid:
                     self.session_id = sid
-                body = resp.read().decode("utf-8", errors="replace")
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise MCPTransportError(
+                        f"Response from {self.url} exceeded {MAX_RESPONSE_BYTES} bytes"
+                    )
+                body = raw.decode("utf-8", errors="replace")
                 ctype = resp.headers.get("Content-Type", "")
-                return parse_streamable_http_body(body, ctype)
+                return parse_streamable_http_body(body, ctype, expected_id=expected_id)
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             raise MCPTransportError(f"HTTP {exc.code} from {self.url}: {err_body}") from exc
@@ -291,10 +321,12 @@ def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -
             "enabled_by_default": entry.enabled,
             "allow_opportunistic": entry.allow_opportunistic,
         },
-        "tool_count": 3,
+        "tool_count": len(READ_ONLY_TOOLS),
         "read_only_tools_available": sorted(READ_ONLY_TOOLS),
         "ladders_preview": "season-3 (active, public)",
         "matches_preview": json.dumps(sample_matches),
+        "bot_preview": json.dumps({"name": bot, "rating": 1200}) if bot else "",
+        "live_preview": json.dumps({"active_matches": 2}),
     }
 
 
@@ -303,6 +335,7 @@ def run_probe(
     bot: str | None = None,
     limit: int = 3,
     mock: bool = False,
+    include_live: bool = False,
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Load ORBIT's battle-training config entry and run a read-only MCP telemetry probe."""
@@ -334,6 +367,14 @@ def run_probe(
             args["bot"] = bot
         matches_preview = extract_tool_text(client.call_read_only_tool("list_matches", args))[:400]
 
+    bot_preview = ""
+    if bot and "get_bot" in available_ro:
+        bot_preview = extract_tool_text(client.call_read_only_tool("get_bot", {"name": bot}))[:400]
+
+    live_preview = ""
+    if include_live and "get_live" in available_ro:
+        live_preview = extract_tool_text(client.call_read_only_tool("get_live", {}))[:400]
+
     return {
         "mode": "live",
         "server": {
@@ -348,6 +389,8 @@ def run_probe(
         "read_only_tools_available": available_ro,
         "ladders_preview": ladders_preview,
         "matches_preview": matches_preview,
+        "bot_preview": bot_preview,
+        "live_preview": live_preview,
     }
 
 
@@ -356,6 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=pathlib.Path, default=DEFAULT_CONFIG_PATH, help="Path to mcp_clients.yaml")
     parser.add_argument("--bot", type=str, default=None, help="Optional bot handle filter for list_matches")
     parser.add_argument("--limit", type=int, default=3, help="Number of recent matches to request (1-50)")
+    parser.add_argument("--live", action="store_true", dest="include_live", help="Also query get_live arena activity")
     parser.add_argument("--mock", action="store_true", help="Run offline without network calls")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
     return parser
@@ -369,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
             bot=args.bot,
             limit=args.limit,
             mock=args.mock,
+            include_live=args.include_live,
             api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
         )
     except MCPToolError as exc:
@@ -385,6 +430,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Ladders: {report['ladders_preview'][:220]}")
         if report["matches_preview"]:
             print(f"Matches: {report['matches_preview'][:220]}")
+        if report.get("bot_preview"):
+            print(f"Bot: {report['bot_preview'][:220]}")
+        if report.get("live_preview"):
+            print(f"Live: {report['live_preview'][:220]}")
     return 0
 
 
