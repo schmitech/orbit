@@ -27,3 +27,9 @@ pytest examples/battle-training-mcp/tests/test_battle_training_mcp.py
 If a tool returns `isError: true`, the probe exits with status 1 and names
 the failed tool on stderr. It leaves stdout empty, including in `--json`
 mode, so a failed read cannot be mistaken for a successful telemetry sample.
+
+### Optional read-only telemetry flags
+
+- Passing `--bot <name>` also queries `get_bot` when advertised by the server.
+- Passing `--live` also queries `get_live` for active arena matches.
+- SSE responses are matched by JSON-RPC `id` so trailing notifications cannot overwrite replies, and HTTP responses are capped at 1 MiB.
