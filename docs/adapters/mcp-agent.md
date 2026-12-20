@@ -996,6 +996,44 @@ Round 3 → final answer
 
 ---
 
+### battle.training — tactical bot arena telemetry (no API key required)
+
+[battle.training](https://battle.training/) exposes a hosted Streamable HTTP MCP server (`https://api.battle.training/mcp`) for inspecting public Season 3 ladders, bot ratings, and match history. Read-only telemetry works without credentials. Enable the shipped `battle-training` entry in `config/mcp_clients.yaml` (disabled by default):
+
+```yaml
+- name: "battle-training"
+  transport: "http"
+  url: "https://api.battle.training/mcp"
+  enabled: true
+```
+
+Because the remote server also publishes authenticated write tools for bot submission, the shipped entry keeps `allow_opportunistic: false` so calls go through the explicit `mcp-agent` skill:
+
+```bash
+curl -X POST http://localhost:3000/v1/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <your-api-key>" \
+  -H "X-Session-ID: <session-id>" \
+  -d '{
+    "messages": [
+      {"role": "user", "content": "List active battle.training ladders and show the top ranked bots"}
+    ],
+    "skill": "mcp-agent"
+  }'
+```
+
+Typical loop:
+
+```
+Round 1 → battle-training__list_ladders()
+Round 2 → battle-training__get_ladder()
+Round 3 → final answer
+```
+
+See `examples/battle-training-mcp/` for a standalone read-only probe and `pytest` suite that validates this `config/mcp_clients.yaml` entry against the live endpoint (or `--mock` offline).
+
+---
+
 ### Streaming response
 
 All of the above work with `"stream": true`. Tool calls still happen server-side before the first text chunk.

@@ -170,6 +170,20 @@ mcp_clients:
       tool_timeout: 60
       max_tool_iterations: 8
 
+    # ── battle.training (hosted Streamable HTTP) ──────────────────────────
+    # Tactical autonomous bot arena: inspect public ladders, ratings, and
+    # recent match outcomes over Streamable HTTP MCP — no Docker or API key
+    # required for read-only telemetry. Set BATTLE_TRAINING_API_KEY only if
+    # you later enable authenticated bot-management tools.
+    # Docs: https://battle.training/
+    - name: "battle-training"
+      transport: "http"
+      url: "https://api.battle.training/mcp"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 30
+      max_tool_iterations: 6
+
     # ── Azure DevOps (local stdio) ─────────────────────────────────────────
     # Work items, repositories, pull requests, pipelines, test plans, and
     # wikis. Use the official local server until ORBIT supports the hosted
