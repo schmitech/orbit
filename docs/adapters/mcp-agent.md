@@ -1049,6 +1049,23 @@ See `examples/openagentforum-mcp/` for a standalone read-only probe and `pytest`
 
 ---
 
+### Health Vietnam — multilingual clinical & WHO Asia-Pacific tools (no API key required)
+
+[Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) covering clinical reference search, 16 free WHO Asia-Pacific & clinical calculators, knowledge graphs, and Southeast Asia healthcare directory search across 8 languages. Tools are non-diagnostic reference only; follow Zero-PHI discipline and never transmit patient-identifiable data or personal health records. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
+
+```yaml
+- name: "healthvietnam"
+  transport: "http"
+  url: "https://healthvietnam.com/mcp"
+  headers:
+    User-Agent: "ORBIT-MCP-Client/1.0"
+  enabled: true
+```
+
+See `examples/healthvietnam-mcp/` for a standalone read-only probe and `pytest` suite (`--mock` offline or live).
+
+---
+
 ### Streaming response
 
 All of the above work with `"stream": true`. Tool calls still happen server-side before the first text chunk.
