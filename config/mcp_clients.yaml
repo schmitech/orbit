@@ -195,6 +195,21 @@ mcp_clients:
       tool_timeout: 30
       max_tool_iterations: 6
 
+    # Health Vietnam: public read-only Streamable HTTP MCP profile (no auth
+    # required). Exposes multilingual medical guide search, WHO Asia-Pacific &
+    # clinical calculators, medical knowledge graphs, and directory search
+    # across 8 languages. Non-diagnostic reference only; Zero-PHI (never send PII).
+    # Docs: https://healthvietnam.com/ai-agent
+    - name: "healthvietnam"
+      transport: "http"
+      url: "https://healthvietnam.com/mcp"
+      headers:
+        User-Agent: "ORBIT-MCP-Client/1.0"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 30
+      max_tool_iterations: 6
+
     # ── Azure DevOps (local stdio) ─────────────────────────────────────────
     # Work items, repositories, pull requests, pipelines, test plans, and
     # wikis. Use the official local server until ORBIT supports the hosted
