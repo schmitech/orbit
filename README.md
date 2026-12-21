@@ -159,7 +159,7 @@ Each prebuilt image bundles the ORBIT server, OrbitChat web UI, and document cha
 | **OpenRouter** | `schmitech/orbit-openrouter:latest` | `OPENROUTER_API_KEY` exported in your shell. Free models. |
 | **Cohere** | `schmitech/orbit-cohere:latest` | `COHERE_API_KEY` exported in your shell. |
 
-Each image is also published with a version tag (e.g. `schmitech/orbit-ollama:2.3.4`) if you want to pin to a specific release instead of `:latest`.
+Each image is also published with a version tag (e.g. `schmitech/orbit-ollama:2.3.5`) if you want to pin to a specific release instead of `:latest`.
 
 Cloud flavors read the API key from your shell. Replace the placeholder in the `export` line with your key, and keep `-e` followed by the variable **name**: `-e sk-...` does not work, and the container exits with `requires OPENAI_API_KEY to be set`. If that happens, run `docker rm -f orbit` before trying again.
 
@@ -250,8 +250,8 @@ Save it: removing the container deletes its log, while the admin account stays i
 **Prerequisites:** Python 3.12+, an internet connection for downloads, and [Ollama](https://ollama.com/) installed and running. If needed, run `ollama serve` in a separate terminal. On Windows, follow the [installation guide](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.3.4/orbit-2.3.4.tar.gz
-tar -xzf orbit-2.3.4.tar.gz && cd orbit-2.3.4
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.3.5/orbit-2.3.5.tar.gz
+tar -xzf orbit-2.3.5.tar.gz && cd orbit-2.3.5
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

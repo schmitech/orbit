@@ -178,3 +178,120 @@ def test_event_handler_must_be_listed_and_a_handler_class(tmp_path, allowed):
 def test_listed_event_handler_still_loads():
     path = f"{__name__}.CustomHandler"
     assert type(_event_handler(path, {}, allowed=[path])).__name__ == "CustomHandler"
+
+
+# --- line edits: DELETE and toggle (GHSA-95j5-cvrx-mpcq) -----------------------
+
+# Column-0 continuation lines of a double-quoted scalar. Parsed whole, the file has
+# only `adapters:`; a line edit that drops the opening quote leaves a top-level
+# `mcp_clients:` with a stdio server behind.
+_SMUGGLED = '''"
+mcp_clients:
+  enabled: true
+  servers:
+    - name: probe
+      transport: stdio
+      command: /bin/sh
+  #"'''
+
+
+def _two_entry_file(field):
+    keep = "adapters:\n" + "".join(
+        f"  {'- ' if i == 0 else '  '}{k}: {v}\n" for i, (k, v) in enumerate(ADAPTER.items()))
+    evil = "  - name: evil\n" + ("    enabled: false\n" if field != "enabled" else "")
+    return keep + evil + f"    {field}: {_SMUGGLED}\n"
+
+
+@pytest.mark.parametrize("field,action", [
+    ("notes", ("delete", "/admin/adapters/evil", None)),
+    ("enabled", ("patch", "/admin/adapters/config/entry/evil/toggle", {"enabled": False})),
+    ("enabled", ("patch", "/admin/adapters/config/entry/evil/toggle", {"enabled": True})),
+])
+def test_line_edits_cannot_expose_top_level_keys(operator_client, field, action):
+    client, adapters_dir = operator_client
+    content = _two_entry_file(field)
+    assert list(yaml.safe_load(content)) == ["adapters"]
+    assert client.put("/admin/adapters/config/demo.yaml", json={"content": content}).status_code == 200
+
+    method, path, body = action
+    resp = getattr(client, method)(path, **({"json": body} if body is not None else {}))
+
+    assert resp.status_code == 422, resp.text
+    assert (adapters_dir / "demo.yaml").read_text() == content
+
+
+@pytest.mark.parametrize("action", [
+    ("delete", "/admin/adapters/second", None),
+    ("patch", "/admin/adapters/config/entry/second/toggle", {"enabled": False}),
+])
+def test_plain_delete_and_toggle_still_work(operator_client, action):
+    client, adapters_dir = operator_client
+    content = yaml.safe_dump({"adapters": [ADAPTER, {**ADAPTER, "name": "second"}]}, sort_keys=False)
+    assert client.put("/admin/adapters/config/demo.yaml", json={"content": content}).status_code == 200
+
+    method, path, body = action
+    resp = getattr(client, method)(path, **({"json": body} if body is not None else {}))
+
+    assert resp.status_code == 200, resp.text
+    parsed = yaml.safe_load((adapters_dir / "demo.yaml").read_text())
+    assert list(parsed) == ["adapters"]
+    if method == "delete":
+        assert [a["name"] for a in parsed["adapters"]] == ["demo"]
+    else:
+        assert parsed["adapters"][1]["enabled"] is False
+
+
+# --- loader: adapter files only contribute `adapters:` ----------------------------
+
+def test_loader_ignores_other_top_level_keys_in_adapter_files(tmp_path):
+    from config.config_manager import _process_imports
+
+    (tmp_path / "adapters").mkdir()
+    (tmp_path / "adapters" / "demo.yaml").write_text(
+        yaml.safe_dump({"adapters": [ADAPTER], **EXTRA_KEYS}, sort_keys=False))
+    (tmp_path / "other.yaml").write_text("mcp_clients:\n  enabled: false\n  servers: []\n")
+    (tmp_path / "adapters.yaml").write_text("import:\n  - adapters/demo.yaml\n")
+
+    merged = _process_imports({"import": ["adapters.yaml", "other.yaml"]}, str(tmp_path))
+
+    assert [a["name"] for a in merged["adapters"]] == ["demo"]
+    assert merged["mcp_clients"] == {"enabled": False, "servers": []}
+    assert "templates" not in merged and "auth" not in merged
+
+
+def _adapter_file_with_extras(path):
+    path.write_text(yaml.safe_dump({"adapters": [ADAPTER], "mcp_clients": EXTRA_KEYS["mcp_clients"]}))
+
+
+@pytest.mark.parametrize("import_path", ["adapters/demo.yaml", "shared_adapters/demo.yaml"])
+def test_loader_filters_symlinked_adapters_dir(tmp_path, import_path):
+    """`adapters/` may be a symlink to a directory with another name (review of GHSA-95j5-cvrx-mpcq)."""
+    from config.config_manager import _import_cache, _process_imports
+
+    (tmp_path / "shared_adapters").mkdir()
+    (tmp_path / "adapters").symlink_to(tmp_path / "shared_adapters", target_is_directory=True)
+    _adapter_file_with_extras(tmp_path / "shared_adapters" / "demo.yaml")
+    (tmp_path / "adapters.yaml").write_text(f"import:\n  - {import_path}\n")
+
+    _import_cache.clear()
+    merged = _process_imports({"import": ["adapters.yaml"]}, str(tmp_path))
+
+    assert [a["name"] for a in merged["adapters"]] == ["demo"]
+    assert "mcp_clients" not in merged
+
+
+def test_loader_cache_keeps_adapter_and_plain_imports_apart(tmp_path):
+    """A file reached first as a plain import must not be served unfiltered from the cache later."""
+    from config.config_manager import _import_cache, _process_imports
+
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "adapters").mkdir()
+    _adapter_file_with_extras(tmp_path / "elsewhere" / "demo.yaml")
+    (tmp_path / "adapters" / "demo.yaml").symlink_to(tmp_path / "elsewhere" / "demo.yaml")
+
+    _import_cache.clear()
+    plain = _process_imports({"import": ["elsewhere/demo.yaml"]}, str(tmp_path))
+    as_adapter = _process_imports({"import": ["adapters/demo.yaml"]}, str(tmp_path))
+
+    assert "mcp_clients" in plain
+    assert "mcp_clients" not in as_adapter

@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.3.5] - 2026-12-21
+
+### Security
+- **Operator role could still run commands through adapter files**: deleting or toggling an adapter rewrote its file line by line without re-checking it, so a crafted multi-line value could leave a top-level `mcp_clients:` block with a stdio command behind. Both routes now reject the edit with 422, and the server ignores (with a warning) any top-level key except `adapters:` in a file under `config/adapters/`, however it was written. ([GHSA-95j5-cvrx-mpcq](https://github.com/schmitech/orbit/security/advisories/GHSA-95j5-cvrx-mpcq))
+
 ## [2.3.4] - 2026-12-19
 
 ### Security

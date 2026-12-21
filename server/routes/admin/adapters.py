@@ -350,6 +350,9 @@ async def toggle_adapter_enabled(
         lines.insert(start + 1, f"{indent}enabled: {enabled_str}")
 
     new_content = "\n".join(lines)
+    # Rewriting a line can end a multi-line quoted value and expose its contents
+    # as top-level keys, so check the whole result (GHSA-95j5-cvrx-mpcq).
+    _validate_adapter_file_content(new_content)
     _write_adapter_config(file_path, new_content)
 
     state = "enabled" if enabled else "disabled"
@@ -1171,7 +1174,11 @@ async def delete_adapter(
                 detail=f"Adapter '{adapter_name}' is defined in {file_path.name} but its block "
                        "could not be located; edit the file directly."
             )
-        _write_adapter_config(file_path, "\n".join(lines[:start] + lines[end:]))
+        new_content = "\n".join(lines[:start] + lines[end:])
+        # Removing lines can end a multi-line quoted value and expose its contents
+        # as top-level keys, so check the whole result (GHSA-95j5-cvrx-mpcq).
+        _validate_adapter_file_content(new_content)
+        _write_adapter_config(file_path, new_content)
     else:
         try:
             unregistered = adapter_writer.delete_adapter(

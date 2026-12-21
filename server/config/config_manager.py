@@ -21,7 +21,9 @@ _config: Optional[dict[str, Any]] = None
 _config_lock = threading.Lock()
 _reload_lock = threading.Lock()
 _resolved_presets: dict[str, str] = {}
-_import_cache: dict[str, tuple[int, dict[str, Any]]] = {}
+# Keyed by (real path, is adapter file): a file reached both as an adapter file and
+# otherwise is filtered differently, so the two results are cached apart.
+_import_cache: dict[tuple[str, bool], tuple[int, dict[str, Any]]] = {}
 _ENV_VAR_RE = re.compile(r'\$\{([^}]+)\}')
 
 # Cached secrets backend (AWS Secrets Manager / Azure Key Vault / GCP Secret
@@ -134,10 +136,18 @@ def _mask_url(url: str) -> str:
         return url.split('//')[0] + '//[HOST_REDACTED]' if '//' in url else '[URL_REDACTED]'
 
 
-def _process_imports(config: dict[str, Any], config_dir: str) -> dict[str, Any]:
-    """Process import statements in config (e.g., import: adapters.yaml)"""
+def _process_imports(
+    config: dict[str, Any], config_dir: str, adapters_dir: str | None = None
+) -> dict[str, Any]:
+    """Process import statements in config (e.g., import: adapters.yaml)
+
+    `adapters_dir` is the resolved `<main config dir>/adapters`, where the admin API
+    writes adapter files. The top-level call works it out; nested calls pass it on.
+    """
     if not isinstance(config, dict):
         return config
+    if adapters_dir is None:
+        adapters_dir = os.path.realpath(os.path.join(config_dir, 'adapters'))
     
     # Collect all import statements (handle multiple import keys)
     import_files = []
@@ -166,7 +176,7 @@ def _process_imports(config: dict[str, Any], config_dir: str) -> dict[str, Any]:
             logger.warning(f"Skipping import '{import_file}': path escapes config directory")
             continue
         try:
-            imported_config = _load_imported_config(import_path)
+            imported_config = _load_imported_config(import_path, adapters_dir)
             config = _merge_configs(config, imported_config)
                 
         except FileNotFoundError:
@@ -177,18 +187,57 @@ def _process_imports(config: dict[str, Any], config_dir: str) -> dict[str, Any]:
     # Recursively process nested dictionaries
     for key, value in config.items():
         if isinstance(value, dict):
-            config[key] = _process_imports(value, config_dir)
+            config[key] = _process_imports(value, config_dir, adapters_dir)
         elif isinstance(value, list):
-            config[key] = [_process_imports(item, config_dir) if isinstance(item, dict) else item for item in value]
+            config[key] = [
+                _process_imports(item, config_dir, adapters_dir) if isinstance(item, dict) else item
+                for item in value
+            ]
     
     return config
 
 
-def _load_imported_config(import_path: str) -> dict[str, Any]:
+def _is_adapter_file(import_path: str, real_import_path: str, adapters_dir: str) -> bool:
+    """Whether an imported file is an adapter file, which only contributes `adapters:`.
+
+    True when its real directory is the resolved `<main config dir>/adapters` (the
+    files the admin API writes, even when that directory is a symlink to another
+    name), or when the path as imported or as resolved runs through a directory
+    named `adapters`.
+    """
+    real_dir = os.path.dirname(real_import_path)
+    return (
+        real_dir == adapters_dir
+        or os.path.basename(real_dir) == 'adapters'
+        or os.path.basename(os.path.dirname(os.path.normpath(import_path))) == 'adapters'
+    )
+
+
+def _keep_only_adapters(imported_config: Any, real_import_path: str) -> Any:
+    """An adapter file contributes only its `adapters:` list.
+
+    Non-admin roles can write these files, and every other top-level key would be
+    merged into the main config, e.g. `mcp_clients:` with a stdio command
+    (GHSA-95j5-cvrx-mpcq). This holds however the file was written.
+    """
+    if not isinstance(imported_config, dict):
+        return imported_config
+    ignored = sorted(str(key) for key in imported_config if key != 'adapters')
+    if ignored:
+        logger.warning(
+            f"Ignoring top-level keys {ignored} in adapter file {real_import_path}: "
+            "only 'adapters:' is allowed there"
+        )
+    return {'adapters': imported_config['adapters']} if 'adapters' in imported_config else {}
+
+
+def _load_imported_config(import_path: str, adapters_dir: str) -> dict[str, Any]:
     """Load an imported YAML file, reusing unchanged parsed imports by mtime."""
     real_import_path = os.path.realpath(import_path)
+    is_adapter_file = _is_adapter_file(import_path, real_import_path, adapters_dir)
+    cache_key = (real_import_path, is_adapter_file)
     mtime = os.stat(real_import_path).st_mtime_ns
-    cached = _import_cache.get(real_import_path)
+    cached = _import_cache.get(cache_key)
 
     if cached and cached[0] == mtime:
         logger.debug(f"Using cached imported configuration from {os.path.abspath(import_path)}")
@@ -198,8 +247,11 @@ def _load_imported_config(import_path: str) -> dict[str, Any]:
         imported_config = yaml.safe_load(file)
         logger.debug(f"Successfully imported configuration from {os.path.abspath(import_path)}")
 
-    imported_config = _process_imports(imported_config, os.path.dirname(real_import_path))
-    _import_cache[real_import_path] = (mtime, copy.deepcopy(imported_config))
+    if is_adapter_file:
+        imported_config = _keep_only_adapters(imported_config, real_import_path)
+
+    imported_config = _process_imports(imported_config, os.path.dirname(real_import_path), adapters_dir)
+    _import_cache[cache_key] = (mtime, copy.deepcopy(imported_config))
     return imported_config
 
 
