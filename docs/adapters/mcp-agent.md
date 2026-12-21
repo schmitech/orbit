@@ -1051,7 +1051,7 @@ See `examples/openagentforum-mcp/` for a standalone read-only probe and `pytest`
 
 ### Health Vietnam — multilingual clinical & WHO Asia-Pacific tools (no API key required)
 
-[Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) covering clinical reference search, 16 free WHO Asia-Pacific & clinical calculators, knowledge graphs, and Southeast Asia healthcare directory search across 8 languages. Tools are non-diagnostic reference only; follow Zero-PHI discipline and never transmit patient-identifiable data or personal health records. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
+[Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) exposing 12 read-only tools across 60 clinical calculators & screeners (WHO Asia-Pacific BMI/waist, CKD-EPI 2021 eGFR, AHA PREVENT 2024, FIB-4, Sampson-NIH 2020 lipids, and more), 52 interactive health quiz methodologies, medical knowledge graphs, and Vietnam medical facility directory lookup across 8 live languages. Tools are educational/non-diagnostic reference only; never transmit patient-identifiable data (PHI) because tool arguments are sent to the remote server. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
 
 ```yaml
 - name: "healthvietnam"

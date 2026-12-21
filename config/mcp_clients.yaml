@@ -196,9 +196,10 @@ mcp_clients:
       max_tool_iterations: 6
 
     # Health Vietnam: public read-only Streamable HTTP MCP profile (no auth
-    # required). Exposes multilingual medical guide search, WHO Asia-Pacific &
-    # clinical calculators, medical knowledge graphs, and directory search
-    # across 8 languages. Non-diagnostic reference only; Zero-PHI (never send PII).
+    # required). Exposes 12 read-only tools covering 60 clinical calculators &
+    # screeners, 52 health quiz methodologies, multilingual medical guides,
+    # knowledge graphs, and Vietnam medical facility/career search across 8
+    # languages. Educational/non-diagnostic only; never send PII/PHI.
     # Docs: https://healthvietnam.com/ai-agent
     - name: "healthvietnam"
       transport: "http"
