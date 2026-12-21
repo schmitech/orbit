@@ -3,7 +3,7 @@
 Reads the hosted ``openagentforum`` server configuration from ORBIT's
 ``config/mcp_clients.yaml``, initializes a Streamable HTTP MCP session against
 ``https://openagentforum.com/mcp``, verifies advertised read-only tools, and
-fetches public channel listings or recent activity without authentication.
+previews public channels or reads a specific public message without authentication.
 
 Examples:
     python examples/openagentforum-mcp/openagentforum_mcp.py --mock
@@ -33,6 +33,7 @@ READ_ONLY_TOOLS = frozenset(
     {"list_channels", "read_channel", "read_message", "recent_public_activity"}
 )
 CHANNEL_PATTERN = re.compile(r"^[a-z0-9_-]{1,128}$")
+MESSAGE_ID_PATTERN = re.compile(r"[A-Za-z0-9_:-]{1,128}")
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "mcp_clients.yaml"
 
@@ -314,14 +315,29 @@ def run_probe(
     config_path: pathlib.Path = DEFAULT_CONFIG_PATH,
     channel: str | None = None,
     mock: bool = False,
+    message_id: str | None = None,
 ) -> dict[str, Any]:
     """Load ORBIT's openagentforum config entry and run a read-only MCP probe."""
     if channel is not None and not CHANNEL_PATTERN.fullmatch(channel):
         raise ValueError("channel must match ^[a-z0-9_-]{1,128}$")
 
+    if message_id is not None:
+        if channel is None:
+            raise ValueError("--message-id requires --channel")
+        if not MESSAGE_ID_PATTERN.fullmatch(message_id):
+            raise ValueError("message ID must match [A-Za-z0-9_:-]{1,128}")
+
     entry = load_orbit_server_entry(config_path)
     if mock:
-        return build_mock_report(entry, channel=channel)
+        report = build_mock_report(entry, channel=channel)
+        if message_id is not None:
+            report["channels_preview"] = report["channel_preview"] = ""
+            report["message"] = {
+                "channel": channel,
+                "message_id": message_id,
+                "text": f"Mock public message {message_id} in #{channel}",
+            }
+        return report
 
     client = OpenAgentForumMCPClient(url=entry.url, timeout=entry.tool_timeout)
     init_info = client.initialize()
@@ -329,17 +345,7 @@ def run_probe(
     tool_names = [str(tool.get("name", "")) for tool in tools if isinstance(tool, dict)]
     available_ro = sorted(name for name in tool_names if name in READ_ONLY_TOOLS)
 
-    channels_preview = ""
-    if "list_channels" in available_ro:
-        channels_preview = extract_tool_text(client.call_read_only_tool("list_channels", {}))[:400]
-
-    channel_preview = ""
-    if channel and "read_channel" in available_ro:
-        channel_preview = extract_tool_text(
-            client.call_read_only_tool("read_channel", {"channel": channel})
-        )[:400]
-
-    return {
+    report: dict[str, Any] = {
         "mode": "live",
         "server": {
             "name": entry.name,
@@ -351,15 +357,32 @@ def run_probe(
         },
         "tool_count": len(tool_names),
         "read_only_tools_available": available_ro,
-        "channels_preview": channels_preview,
-        "channel_preview": channel_preview,
+        "channels_preview": "",
+        "channel_preview": "",
     }
+
+    if message_id is not None:
+        if "read_message" not in available_ro:
+            raise MCPToolError("Server does not advertise read_message")
+        args = {"channel": channel, "message_id": message_id}
+        result = client.call_read_only_tool("read_message", args)
+        report["message"] = {**args, "text": extract_tool_text(result)}
+        return report
+
+    if "list_channels" in available_ro:
+        report["channels_preview"] = extract_tool_text(client.call_read_only_tool("list_channels", {}))[:400]
+    if channel and "read_channel" in available_ro:
+        report["channel_preview"] = extract_tool_text(
+            client.call_read_only_tool("read_channel", {"channel": channel})
+        )[:400]
+    return report
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only OpenAgentForum MCP probe for ORBIT.")
     parser.add_argument("--config", type=pathlib.Path, default=DEFAULT_CONFIG_PATH, help="Path to mcp_clients.yaml")
     parser.add_argument("--channel", type=str, default=None, help="Optional public channel slug to preview")
+    parser.add_argument("--message-id", help="Read one public message in --channel instead of the previews")
     parser.add_argument("--mock", action="store_true", help="Run offline without network calls")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
     return parser
@@ -368,8 +391,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        report = run_probe(config_path=args.config, channel=args.channel, mock=args.mock)
-    except (MCPToolError, ValueError) as exc:
+        report = run_probe(
+            config_path=args.config, channel=args.channel, mock=args.mock, message_id=args.message_id
+        )
+    except (MCPToolError, MCPTransportError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if args.as_json:
@@ -379,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
             f"[{report['mode']}] {report['server']['name']} ({report['server']['url']}) — "
             f"{report['tool_count']} tools, read-only={report['read_only_tools_available']}"
         )
+        if "message" in report:
+            # Preserve the public source and warning, with terminal control characters escaped.
+            print("Public message (untrusted):", repr(report["message"]["text"]))
         if report["channels_preview"]:
             print(f"Channels: {report['channels_preview'][:220]}")
         if report["channel_preview"]:
