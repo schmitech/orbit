@@ -31,6 +31,7 @@ CLIENT_VERSION = "1.0.0"
 
 READ_ONLY_TOOLS = frozenset({"list_ladders", "get_ladder", "list_matches", "get_bot", "get_live", "get_match"})
 MAX_RESPONSE_BYTES = 1_048_576
+MAX_DETAIL_MATCHES = 10
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "mcp_clients.yaml"
 
@@ -48,6 +49,8 @@ class MCPToolError(RuntimeError):
 
 
 @dataclass(frozen=True)
+
+
 class OrbitMCPServerEntry:
     """Subset of an ORBIT ``config/mcp_clients.yaml`` server block."""
 
@@ -334,14 +337,239 @@ def summarize_matches(text: str, limit: int) -> list[dict[str, str]]:
     return rows
 
 
-def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -> dict[str, Any]:
+def _safe_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _safe_text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _safe_pair(value: Any) -> list[int] | None:
+    if isinstance(value, list) and len(value) == 2 and all(_safe_int(item) is not None for item in value):
+        return [int(value[0]), int(value[1])]
+    return None
+
+
+def parse_match_detail(text: str) -> dict[str, Any] | None:
+    """Parse one ``get_match`` tool result into bounded, validated telemetry fields.
+
+    Server-provided prose and unknown keys are deliberately dropped so a match
+    detail can be rendered or aggregated without trusting arbitrary remote text.
+    """
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    match_id = _safe_text(payload.get("id"))
+    if not match_id:
+        return None
+
+    def side_info(raw: Any) -> dict[str, Any]:
+        data = raw if isinstance(raw, dict) else {}
+        return {
+            "bot": _safe_text(data.get("bot")),
+            "version": _safe_text(data.get("version")),
+            "rating_before": _safe_int(data.get("rating_before")),
+            "rating_after": _safe_int(data.get("rating_after")),
+        }
+
+    games: list[dict[str, Any]] = []
+    raw_games = payload.get("games")
+    if isinstance(raw_games, list):
+        for game in raw_games[:50]:
+            if not isinstance(game, dict):
+                continue
+            games.append(
+                {
+                    "g": _safe_int(game.get("g")),
+                    "winner": _safe_int(game.get("winner")),
+                    "reason": _safe_text(game.get("reason")),
+                    "ticks": _safe_int(game.get("ticks")),
+                    "score": _safe_pair(game.get("score")),
+                }
+            )
+
+    stats: list[dict[str, Any] | None] = []
+    raw_stats = payload.get("stats")
+    if isinstance(raw_stats, list):
+        for side_stats in raw_stats[:2]:
+            if not isinstance(side_stats, dict):
+                stats.append(None)
+                continue
+            sandbox = side_stats.get("sandbox") if isinstance(side_stats.get("sandbox"), dict) else {}
+            kills = side_stats.get("kills") if isinstance(side_stats.get("kills"), list) else []
+            stats.append(
+                {
+                    "fires": _safe_int(side_stats.get("fires")),
+                    "hits": _safe_int(side_stats.get("hits")),
+                    "damage_dealt": _safe_int(side_stats.get("damageDealt")),
+                    "damage_taken": _safe_int(side_stats.get("damageTaken")),
+                    "units_lost": _safe_int(side_stats.get("unitsLost")),
+                    "refused": _safe_int(side_stats.get("refused")),
+                    "blocked": _safe_int(side_stats.get("blocked")),
+                    "kills": len(kills),
+                    "timeouts": _safe_int(sandbox.get("timeouts")),
+                    "exceptions": _safe_int(sandbox.get("exceptions")),
+                }
+            )
+
+    return {
+        "id": match_id,
+        "status": _safe_text(payload.get("status")),
+        "reason": _safe_text(payload.get("reason")),
+        "winner": _safe_int(payload.get("winner")),
+        "score": _safe_pair(payload.get("score")),
+        "a": side_info(payload.get("a")),
+        "b": side_info(payload.get("b")),
+        "games": games,
+        "stats": stats,
+        "replay_url": _safe_text(payload.get("replay_url")),
+        "watch_url": _safe_text(payload.get("watch_url")),
+    }
+
+
+def summarize_bot_details(details: list[dict[str, Any]], bot: str | None) -> dict[str, Any] | None:
+    """Aggregate completed match details from one bot's point of view."""
+    if not bot:
+        return None
+    totals: dict[str, int] = {
+        "matches": 0,
+        "sets_won": 0,
+        "sets_lost": 0,
+        "sets_drawn": 0,
+        "games_won": 0,
+        "games_lost": 0,
+        "games_drawn": 0,
+        "fires": 0,
+        "hits": 0,
+        "damage_dealt": 0,
+        "damage_taken": 0,
+        "units_lost": 0,
+        "units_killed": 0,
+        "refused": 0,
+        "blocked": 0,
+        "timeouts": 0,
+        "exceptions": 0,
+    }
+    for detail in details:
+        a_bot = (detail.get("a") or {}).get("bot")
+        b_bot = (detail.get("b") or {}).get("bot")
+        side = 0 if a_bot == bot else 1 if b_bot == bot else None
+        if side is None:
+            continue
+        totals["matches"] += 1
+        winner = detail.get("winner")
+        if winner == side:
+            totals["sets_won"] += 1
+        elif winner in (0, 1):
+            totals["sets_lost"] += 1
+        else:
+            totals["sets_drawn"] += 1
+        for game in detail.get("games") or []:
+            game_winner = game.get("winner")
+            if game_winner == side:
+                totals["games_won"] += 1
+            elif game_winner in (0, 1):
+                totals["games_lost"] += 1
+            else:
+                totals["games_drawn"] += 1
+        raw_stats = detail.get("stats") or []
+        stats = raw_stats[side] if len(raw_stats) > side and isinstance(raw_stats[side], dict) else {}
+        for key in ("fires", "hits", "refused", "blocked", "timeouts", "exceptions"):
+            totals[key] += _safe_int(stats.get(key)) or 0
+        totals["damage_dealt"] += _safe_int(stats.get("damage_dealt")) or 0
+        totals["damage_taken"] += _safe_int(stats.get("damage_taken")) or 0
+        totals["units_lost"] += _safe_int(stats.get("units_lost")) or 0
+        totals["units_killed"] += _safe_int(stats.get("kills")) or 0
+    accuracy = round(totals["hits"] / totals["fires"], 3) if totals["fires"] else None
+    return {
+        "bot": bot,
+        **totals,
+        "accuracy": accuracy,
+    }
+
+
+def build_mock_details(bot: str | None, limit: int) -> list[dict[str, Any]]:
+    focal = bot or "house-starter"
+    details: list[dict[str, Any]] = []
+    for index in range(min(limit, 3)):
+        opponent = ("hunter", "brawler", "holder")[index]
+        winner_side = 1 if index == 1 else 0
+        score = [2, 0] if winner_side == 0 else [0, 2]
+        details.append(
+            {
+                "id": f"m_demo_{index + 1:02d}",
+                "status": "done",
+                "reason": "set 2-0" if winner_side == 0 else "set 0-2",
+                "winner": winner_side,
+                "score": score,
+                "a": {"bot": focal, "version": "v1", "rating_before": 1200, "rating_after": 1220},
+                "b": {"bot": opponent, "version": "v1", "rating_before": 1180, "rating_after": 1160},
+                "games": [
+                    {
+                        "g": 1,
+                        "winner": winner_side,
+                        "reason": "eliminated",
+                        "ticks": 1200,
+                        "score": score if winner_side == 0 else list(reversed(score)),
+                    },
+                    {
+                        "g": 2,
+                        "winner": winner_side,
+                        "reason": "hill_locked",
+                        "ticks": 2400,
+                        "score": [320, 80] if winner_side == 0 else [80, 320],
+                    },
+                ],
+                "stats": [
+                    {
+                        "fires": 20,
+                        "hits": 15 if winner_side == 0 else 8,
+                        "damage_dealt": 600 if winner_side == 0 else 200,
+                        "damage_taken": 200 if winner_side == 0 else 600,
+                        "units_lost": 1 if winner_side == 0 else 3,
+                        "refused": 0,
+                        "blocked": 10,
+                        "kills": 3 if winner_side == 0 else 1,
+                        "timeouts": 0,
+                        "exceptions": 0,
+                    },
+                    {
+                        "fires": 18,
+                        "hits": 8 if winner_side == 0 else 15,
+                        "damage_dealt": 200 if winner_side == 0 else 600,
+                        "damage_taken": 600 if winner_side == 0 else 200,
+                        "units_lost": 3 if winner_side == 0 else 1,
+                        "refused": 0,
+                        "blocked": 14,
+                        "kills": 1 if winner_side == 0 else 3,
+                        "timeouts": 0,
+                        "exceptions": 0,
+                    },
+                ],
+                "replay_url": f"https://api.battle.training/api/replays/m_demo_{index + 1:02d}.jsonl",
+                "watch_url": f"https://battle.training/watch?match=m_demo_{index + 1:02d}",
+            }
+        )
+    return details
+
+
+def build_mock_report(
+    entry: OrbitMCPServerEntry,
+    bot: str | None,
+    limit: int,
+    details: bool = False,
+) -> dict[str, Any]:
     """Return a deterministic offline payload for CI and local smoke tests."""
     sample_matches = [
         {"match_id": "m_demo_01", "winner": bot or "house-starter", "map": "nature"},
         {"match_id": "m_demo_02", "winner": "brawler", "map": "city"},
         {"match_id": "m_demo_03", "winner": bot or "house-starter", "map": "bridge"},
     ][:limit]
-    return {
+    report: dict[str, Any] = {
         "mode": "mock",
         "server": {
             "name": entry.name,
@@ -367,6 +595,12 @@ def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -
         "bot_preview": json.dumps({"name": bot, "rating": 1200}) if bot else "",
         "live_preview": json.dumps({"active_matches": 2}),
     }
+    if details:
+        mock_details = build_mock_details(bot, limit)
+        report["match_details"] = mock_details
+        report["bot_summary"] = summarize_bot_details(mock_details, bot or "house-starter")
+        report["details_truncated"] = False
+    return report
 
 
 def run_probe(
@@ -376,6 +610,7 @@ def run_probe(
     mock: bool = False,
     include_live: bool = False,
     api_key: str | None = None,
+    details: bool = False,
 ) -> dict[str, Any]:
     """Load ORBIT's battle-training config entry and run a read-only MCP telemetry probe."""
     if not (1 <= limit <= 50):
@@ -383,7 +618,7 @@ def run_probe(
 
     entry = load_orbit_server_entry(config_path)
     if mock:
-        return build_mock_report(entry, bot=bot, limit=limit)
+        return build_mock_report(entry, bot=bot, limit=limit, details=details)
 
     client = StreamableHTTPMCPClient(
         url=entry.url,
@@ -414,7 +649,8 @@ def run_probe(
     if include_live and "get_live" in available_ro:
         live_preview = extract_tool_text(client.call_read_only_tool("get_live", {}))[:400]
 
-    return {
+    summaries = summarize_matches(matches_text, limit)
+    report: dict[str, Any] = {
         "mode": "live",
         "server": {
             "name": entry.name,
@@ -428,10 +664,26 @@ def run_probe(
         "read_only_tools_available": available_ro,
         "ladders_preview": ladders_preview,
         "matches_preview": matches_text[:400],
-        "match_summaries": summarize_matches(matches_text, limit),
+        "match_summaries": summaries,
         "bot_preview": bot_preview,
         "live_preview": live_preview,
     }
+    if details:
+        completed = [row for row in summaries if row.get("status") == "done" and row.get("id")]
+        considered = completed[:MAX_DETAIL_MATCHES]
+        match_details: list[dict[str, Any]] = []
+        if "get_match" in available_ro:
+            for row in considered:
+                detail_text = extract_tool_text(
+                    client.call_read_only_tool("get_match", {"id": row["id"]})
+                )
+                parsed = parse_match_detail(detail_text)
+                if parsed is not None:
+                    match_details.append(parsed)
+        report["match_details"] = match_details
+        report["bot_summary"] = summarize_bot_details(match_details, bot)
+        report["details_truncated"] = len(completed) > len(considered)
+    return report
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -440,6 +692,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bot", type=str, default=None, help="Optional bot handle filter for list_matches")
     parser.add_argument("--limit", type=int, default=3, help="Number of recent matches to request (1-50)")
     parser.add_argument("--live", action="store_true", dest="include_live", help="Also query get_live arena activity")
+    parser.add_argument(
+        "--details",
+        action="store_true",
+        help=f"Fetch get_match details for up to {MAX_DETAIL_MATCHES} completed sets and summarize them",
+    )
     parser.add_argument("--mock", action="store_true", help="Run offline without network calls")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
     return parser
@@ -455,6 +712,7 @@ def main(argv: list[str] | None = None) -> int:
             mock=args.mock,
             include_live=args.include_live,
             api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
+            details=args.details,
         )
     except MCPToolError as exc:
         print(str(exc), file=sys.stderr)
@@ -473,6 +731,23 @@ def main(argv: list[str] | None = None) -> int:
                 print("Match:", json.dumps(row))
         elif report["matches_preview"]:
             print(f"Matches: {report['matches_preview'][:220]}")
+        if report.get("match_details"):
+            for detail in report["match_details"]:
+                print(
+                    "Detail:",
+                    json.dumps(
+                        {
+                            "id": detail["id"],
+                            "winner": detail["winner"],
+                            "score": detail["score"],
+                            "games": len(detail["games"]),
+                        }
+                    ),
+                )
+        if report.get("details_truncated"):
+            print(f"Details truncated to the {MAX_DETAIL_MATCHES} most recent completed sets")
+        if report.get("bot_summary"):
+            print("Bot summary:", json.dumps(report["bot_summary"]))
         if report.get("bot_preview"):
             print(f"Bot: {report['bot_preview'][:220]}")
         if report.get("live_preview"):

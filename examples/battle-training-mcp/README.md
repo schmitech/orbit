@@ -44,3 +44,16 @@ For scripts, use `--json` and read `match_summaries`. A missing field is an
 empty string. The original `matches_preview` is still a 400-character excerpt.
 If the server returns plain text or no recognizable rows, the summary array
 is empty and the command shows the preview when available.
+
+### Per-game details and a bot summary
+
+Pass `--details` to call `get_match` for up to the 10 most recent completed sets returned by `list_matches`. The probe keeps only bounded, structured fields from each response (winner, score, per-game results and both sides' fires, hits, damage, refused orders and sandbox health). Responses for live sets are skipped, and `details_truncated` is `true` when more completed sets were available than the 10-fetch cap.
+
+```bash
+python examples/battle-training-mcp/battle_training_mcp.py --bot selfgain --limit 3 --details
+python examples/battle-training-mcp/battle_training_mcp.py --bot selfgain --limit 3 --details --json
+```
+
+When `--bot` is supplied, `bot_summary` aggregates those completed sets from that bot's side: sets and games won/lost/drawn, fires, hits, accuracy, damage dealt and taken, units lost and killed, refused orders, blocked ticks, timeouts and exceptions. In text mode each detail prints a compact `Detail:` line followed by `Bot summary:`. In mock mode `--details` uses deterministic sample details so the behavior can be tested offline.
+
+If the server does not advertise `get_match`, the probe still succeeds and returns empty `match_details`; a tool error from `get_match` keeps the existing fail-closed behavior (exit status 1, empty stdout).

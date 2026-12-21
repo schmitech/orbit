@@ -261,3 +261,168 @@ def test_unstructured_matches_keep_preview_fallback(text: str) -> None:
 def test_partial_matches_do_not_invent_results() -> None:
     text = json.dumps({"matches": [None, {}, {"id": "m1", "a": None, "b": {"bot": 1}, "reason": None}]})
     assert mod.summarize_matches(text, 3) == [{"id": "m1", "a": "", "b": "", "status": "", "reason": ""}]
+
+
+def test_parse_match_detail_keeps_only_safe_structured_fields() -> None:
+    payload = {
+        "id": "m1",
+        "status": "done",
+        "reason": "set 2-0",
+        "winner": 0,
+        "score": [10564, 144],
+        "a": {"bot": "blue", "version": "v2", "rating_before": 1111, "rating_after": 1143, "extra": "drop"},
+        "b": {"bot": "red", "version": "v1"},
+        "games": [{"g": 1, "winner": 0, "reason": "eliminated", "ticks": 1558, "score": [220, 0], "raw": "drop"}],
+        "stats": [
+            {"fires": 33, "hits": 27, "damageDealt": 938, "damageTaken": 362, "unitsLost": 1,
+             "refused": 0, "blocked": 741, "kills": [{"tick": 1}], "sandbox": {"timeouts": 0, "exceptions": 0}},
+            {"fires": 43, "hits": 14, "damageDealt": 362, "damageTaken": 938, "unitsLost": 5,
+             "refused": 2, "blocked": 770, "kills": [], "sandbox": {"timeouts": 1, "exceptions": 2}},
+        ],
+        "replay_url": "https://api.battle.training/api/replays/m1.jsonl",
+        "extra_remote_text": "do not echo",
+    }
+    parsed = mod.parse_match_detail(json.dumps(payload))
+    assert parsed is not None
+    assert parsed["id"] == "m1" and parsed["winner"] == 0 and parsed["score"] == [10564, 144]
+    assert parsed["a"] == {"bot": "blue", "version": "v2", "rating_before": 1111, "rating_after": 1143}
+    assert parsed["games"] == [{"g": 1, "winner": 0, "reason": "eliminated", "ticks": 1558, "score": [220, 0]}]
+    assert parsed["stats"][0]["kills"] == 1 and parsed["stats"][0]["damage_dealt"] == 938
+    assert parsed["stats"][1]["timeouts"] == 1 and parsed["stats"][1]["exceptions"] == 2
+    assert "extra" not in json.dumps(parsed) and "extra_remote_text" not in json.dumps(parsed)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "not json", "[]", "{}", '{"id": 7}', '{"id": "m1", "games": "bad", "stats": {"x": 1}}'],
+)
+def test_parse_match_detail_handles_malformed_payloads(text: str) -> None:
+    parsed = mod.parse_match_detail(text)
+    if text == '{"id": "m1", "games": "bad", "stats": {"x": 1}}':
+        assert parsed is not None and parsed["games"] == [] and parsed["stats"] == []
+    else:
+        assert parsed is None
+
+
+def test_summarize_bot_details_uses_bot_side_and_counts_sets_games() -> None:
+    details = [
+        {
+            "a": {"bot": "blue"}, "b": {"bot": "red"}, "winner": 1,
+            "games": [{"winner": 1}, {"winner": 0}, {"winner": None}],
+            "stats": [
+                {"fires": 10, "hits": 2, "damage_dealt": 100, "damage_taken": 300,
+                 "units_lost": 3, "refused": 1, "blocked": 4, "kills": 0, "timeouts": 0, "exceptions": 0},
+                {"fires": 20, "hits": 10, "damage_dealt": 400, "damage_taken": 100,
+                 "units_lost": 1, "refused": 2, "blocked": 5, "kills": 2, "timeouts": 1, "exceptions": 0},
+            ],
+        },
+        {"a": {"bot": "green"}, "b": {"bot": "yellow"}, "winner": 0, "games": [], "stats": []},
+    ]
+    summary = mod.summarize_bot_details(details, "red")
+    assert summary is not None
+    assert summary["matches"] == 1 and summary["sets_won"] == 1 and summary["sets_lost"] == 0
+    assert summary["games_won"] == 1 and summary["games_lost"] == 1 and summary["games_drawn"] == 1
+    assert summary["damage_dealt"] == 400 and summary["damage_taken"] == 100 and summary["accuracy"] == 0.5
+    assert summary["units_lost"] == 1 and summary["units_killed"] == 2 and summary["timeouts"] == 1
+    assert mod.summarize_bot_details(details, None) is None
+
+
+def test_run_probe_details_fetches_completed_matches_and_caps_detail_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+    rows = [
+        {"id": f"m{i}", "status": "done", "a": {"bot": "blue"}, "b": {"bot": f"opp{i}"}}
+        for i in range(12)
+    ] + [{"id": "live1", "status": "live", "a": {"bot": "blue"}, "b": {"bot": "red"}}]
+
+    def detail_text(match_id: str) -> str:
+        return json.dumps(
+            {
+                "id": match_id, "status": "done", "winner": 0, "score": [2, 0],
+                "a": {"bot": "blue"}, "b": {"bot": "red"},
+                "games": [{"g": 1, "winner": 0}, {"g": 2, "winner": 0}],
+                "stats": [
+                    {"fires": 10, "hits": 5, "damageDealt": 100, "damageTaken": 50,
+                     "unitsLost": 1, "refused": 0, "blocked": 2, "kills": []},
+                    {"fires": 10, "hits": 2, "damageDealt": 50, "damageTaken": 100,
+                     "unitsLost": 2, "refused": 0, "blocked": 2, "kills": []},
+                ],
+            }
+        )
+
+    class FakeClient:
+        def __init__(self, url: str, timeout: int = 30, api_key: str | None = None) -> None:
+            pass
+
+        def initialize(self) -> dict[str, object]:
+            return {}
+
+        def list_tools(self) -> list[dict[str, object]]:
+            return [{"name": "list_matches"}, {"name": "get_match"}]
+
+        def call_read_only_tool(self, name: str, arguments: dict[str, object] | None = None) -> dict[str, object]:
+            args = arguments or {}
+            calls.append((name, args))
+            if name == "list_matches":
+                return {"content": [{"type": "text", "text": json.dumps({"matches": rows})}]}
+            return {"content": [{"type": "text", "text": detail_text(str(args["id"]))}]}
+
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
+    report = mod.run_probe(bot="blue", limit=50, details=True)
+    get_match_calls = [args for name, args in calls if name == "get_match"]
+    assert len(get_match_calls) == mod.MAX_DETAIL_MATCHES
+    assert "live1" not in [args["id"] for args in get_match_calls]
+    assert len(report["match_details"]) == mod.MAX_DETAIL_MATCHES
+    assert report["details_truncated"] is True
+    summary = report["bot_summary"]
+    assert summary["matches"] == mod.MAX_DETAIL_MATCHES
+    assert summary["sets_won"] == mod.MAX_DETAIL_MATCHES
+    assert summary["games_won"] == 2 * mod.MAX_DETAIL_MATCHES
+    assert summary["damage_dealt"] == 100 * mod.MAX_DETAIL_MATCHES
+    assert summary["accuracy"] == 0.5
+
+
+def test_details_without_get_match_tool_returns_empty_but_keeps_probe_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeClient:
+        def __init__(self, url: str, timeout: int = 30, api_key: str | None = None) -> None:
+            pass
+
+        def initialize(self) -> dict[str, object]:
+            return {}
+
+        def list_tools(self) -> list[dict[str, object]]:
+            return [{"name": "list_matches"}]
+
+        def call_read_only_tool(self, name: str, arguments: dict[str, object] | None = None) -> dict[str, object]:
+            assert name == "list_matches"
+            return {"content": [{"type": "text", "text": json.dumps({"matches": [{"id": "m1", "status": "done"}]})}]}
+
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
+    report = mod.run_probe(bot="blue", limit=3, details=True)
+    assert report["match_details"] == []
+    assert report["bot_summary"]["matches"] == 0
+    assert report["details_truncated"] is False
+
+
+def test_cli_mock_details_matches_summary(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["--config", str(CONFIG_PATH), "--mock", "--details", "--limit", "2", "--bot", "selfgain"]
+    assert mod.main([*args, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [d["id"] for d in payload["match_details"]] == ["m_demo_01", "m_demo_02"]
+    assert payload["details_truncated"] is False
+    summary = payload["bot_summary"]
+    assert summary["bot"] == "selfgain" and summary["matches"] == 2
+    assert summary["sets_won"] == 1 and summary["sets_lost"] == 1
+    assert summary["games_won"] == 2 and summary["games_lost"] == 2
+    assert summary["accuracy"] == 0.575
+
+    assert mod.main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("Detail: ") for line in lines)
+    assert any(line.startswith("Bot summary: ") for line in lines)
+    summary_line = next(line for line in lines if line.startswith("Bot summary: "))
+    assert json.loads(summary_line.removeprefix("Bot summary: ")) == summary
+
+
+def test_details_flag_off_preserves_existing_live_and_mock_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_report = mod.build_mock_report(mod.load_orbit_server_entry(CONFIG_PATH), bot="selfgain", limit=2)
+    assert "match_details" not in mock_report and "bot_summary" not in mock_report
