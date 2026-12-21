@@ -89,6 +89,7 @@ def test_live_client_flow_with_stubbed_transport(monkeypatch: pytest.MonkeyPatch
     assert report["read_only_tools_available"] == ["list_ladders", "list_matches"]
     assert "ok:list_ladders" in report["ladders_preview"]
     assert "ok:list_matches" in report["matches_preview"]
+    assert report["match_summaries"] == []
     assert calls[:3] == ["initialize", "notifications/initialized", "tools/list"]
 
 
@@ -99,6 +100,7 @@ def test_cli_mock_outputs_valid_json(capsys: pytest.CaptureFixture[str]) -> None
     assert payload["mode"] == "mock"
     assert payload["server"]["url"] == "https://api.battle.training/mcp"
     assert len(json.loads(payload["matches_preview"])) == 2
+    assert [row["id"] for row in payload["match_summaries"]] == ["m_demo_01", "m_demo_02"]
 
 
 @pytest.mark.parametrize("tool", ["list_ladders", "list_matches"])
@@ -207,3 +209,55 @@ def test_run_probe_live_queries_get_bot_and_get_live(monkeypatch: pytest.MonkeyP
     assert report["live_preview"] == "ok:get_live"
     assert ("get_bot", {"name": "house-starter"}) in calls
     assert ("get_live", {}) in calls
+
+
+def test_match_rows_precede_preview_truncation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        {
+            "id": "m1",
+            "games": [{"replay_url": "x" * 500}],
+            "status": "done",
+            "a": {"bot": "blue"},
+            "b": {"bot": "red"},
+            "reason": "set 2-0",
+        },
+        {"id": "m2", "a": {"bot": "gold"}, "b": {"bot": "blue"}, "status": "live"},
+        {"id": "outside-limit"},
+    ]
+    text = json.dumps({"matches": rows})
+    expected = [
+        {"id": "m1", "a": "blue", "b": "red", "status": "done", "reason": "set 2-0"},
+        {"id": "m2", "a": "gold", "b": "blue", "status": "live", "reason": ""},
+    ]
+    calls = []
+
+    def read(self: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((name, args))
+        return {"content": [{"type": "text", "text": text}]}
+
+    client = mod.StreamableHTTPMCPClient
+    monkeypatch.setattr(client, "initialize", lambda self: {})
+    monkeypatch.setattr(client, "list_tools", lambda self: [{"name": "list_matches"}])
+    monkeypatch.setattr(client, "call_read_only_tool", read)
+    args = ["--limit", "2", "--bot", "blue"]
+    assert mod.main(args + ["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["matches_preview"] == text[:400]
+    assert report["match_summaries"] == expected
+    assert calls == [("list_matches", {"limit": 2, "bot": "blue"})]
+
+    assert mod.main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [json.loads(s.removeprefix("Match: ")) for s in lines if s.startswith("Match: ")] == expected
+
+
+@pytest.mark.parametrize("text", ["No matches", "null", "[]", '{"matches": {}}'])
+def test_unstructured_matches_keep_preview_fallback(text: str) -> None:
+    assert mod.summarize_matches(text, 2) == []
+
+
+def test_partial_matches_do_not_invent_results() -> None:
+    text = json.dumps({"matches": [None, {}, {"id": "m1", "a": None, "b": {"bot": 1}, "reason": None}]})
+    assert mod.summarize_matches(text, 3) == [{"id": "m1", "a": "", "b": "", "status": "", "reason": ""}]

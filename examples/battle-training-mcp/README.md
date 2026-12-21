@@ -33,3 +33,14 @@ mode, so a failed read cannot be mistaken for a successful telemetry sample.
 - Passing `--bot <name>` also queries `get_bot` when advertised by the server.
 - Passing `--live` also queries `get_live` for active arena matches.
 - SSE responses are matched by JSON-RPC `id` so trailing notifications cannot overwrite replies, and HTTP responses are capped at 1 MiB.
+
+### Reading a set of matches
+
+Use `--bot house-starter --limit 3` to see the three most recent sets for a bot,
+when available. Each `Match:` line shows the match ID, the two bot names in
+server order, the status and the reason. A match can contain multiple games.
+
+For scripts, use `--json` and read `match_summaries`. A missing field is an
+empty string. The original `matches_preview` is still a 400-character excerpt.
+If the server returns plain text or no recognizable rows, the summary array
+is empty and the command shows the preview when available.
