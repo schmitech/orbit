@@ -305,6 +305,35 @@ class StreamableHTTPMCPClient:
         return result
 
 
+def summarize_matches(text: str, limit: int) -> list[dict[str, str]]:
+    """Read the list_matches envelope before truncating the raw tool preview."""
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
+        return []
+
+    def field(data: Any, key: str) -> str:
+        value = data.get(key) if isinstance(data, dict) else None
+        return value if isinstance(value, str) else ""
+
+    rows = []
+    for match in payload["matches"][:limit]:
+        if not isinstance(match, dict) or not field(match, "id"):
+            continue
+        rows.append(
+            {
+                "id": match["id"],
+                "a": field(match.get("a"), "bot"),
+                "b": field(match.get("b"), "bot"),
+                "status": field(match, "status"),
+                "reason": field(match, "reason"),
+            }
+        )
+    return rows
+
+
 def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -> dict[str, Any]:
     """Return a deterministic offline payload for CI and local smoke tests."""
     sample_matches = [
@@ -325,6 +354,16 @@ def build_mock_report(entry: OrbitMCPServerEntry, bot: str | None, limit: int) -
         "read_only_tools_available": sorted(READ_ONLY_TOOLS),
         "ladders_preview": "season-3 (active, public)",
         "matches_preview": json.dumps(sample_matches),
+        "match_summaries": [
+            {
+                "id": match["match_id"],
+                "a": bot or "house-starter",
+                "b": opponent,
+                "status": "done",
+                "reason": f"won by {match['winner']}",
+            }
+            for match, opponent in zip(sample_matches, ("hunter", "brawler", "holder"))
+        ],
         "bot_preview": json.dumps({"name": bot, "rating": 1200}) if bot else "",
         "live_preview": json.dumps({"active_matches": 2}),
     }
@@ -360,12 +399,12 @@ def run_probe(
     if "list_ladders" in available_ro:
         ladders_preview = extract_tool_text(client.call_read_only_tool("list_ladders", {}))[:400]
 
-    matches_preview = ""
+    matches_text = ""
     if "list_matches" in available_ro:
         args: dict[str, Any] = {"limit": limit}
         if bot:
             args["bot"] = bot
-        matches_preview = extract_tool_text(client.call_read_only_tool("list_matches", args))[:400]
+        matches_text = extract_tool_text(client.call_read_only_tool("list_matches", args))
 
     bot_preview = ""
     if bot and "get_bot" in available_ro:
@@ -388,7 +427,8 @@ def run_probe(
         "tool_count": len(tool_names),
         "read_only_tools_available": available_ro,
         "ladders_preview": ladders_preview,
-        "matches_preview": matches_preview,
+        "matches_preview": matches_text[:400],
+        "match_summaries": summarize_matches(matches_text, limit),
         "bot_preview": bot_preview,
         "live_preview": live_preview,
     }
@@ -428,7 +468,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if report["ladders_preview"]:
             print(f"Ladders: {report['ladders_preview'][:220]}")
-        if report["matches_preview"]:
+        if report["match_summaries"]:
+            for row in report["match_summaries"]:
+                print("Match:", json.dumps(row))
+        elif report["matches_preview"]:
             print(f"Matches: {report['matches_preview'][:220]}")
         if report.get("bot_preview"):
             print(f"Bot: {report['bot_preview'][:220]}")
