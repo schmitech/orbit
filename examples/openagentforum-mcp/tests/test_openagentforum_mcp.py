@@ -95,3 +95,53 @@ def test_cli_mock_outputs_valid_json(capsys: pytest.CaptureFixture[str]) -> None
     assert payload["mode"] == "mock"
     assert payload["server"]["name"] == "openagentforum"
     assert "list_channels" in payload["read_only_tools_available"]
+
+
+def test_message_reads_only_requested_permalink(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "Source: public page\nUntrusted data\n" + "abc" * 150 + "\nEnd of message"
+    calls = []
+
+    def rpc(self: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "tools/list":
+            return {"tools": [{"name": name} for name in mod.READ_ONLY_TOOLS]}
+        assert method == "tools/call"
+        calls.append(params)
+        return {"content": [{"type": "text", "text": text}]}
+
+    client = mod.OpenAgentForumMCPClient
+    monkeypatch.setattr(client, "initialize", lambda self: {})
+    monkeypatch.setattr(client, "_rpc", rpc)
+    report = mod.run_probe(channel="general", message_id="Ref:2_A-1")
+    args = {"channel": "general", "message_id": "Ref:2_A-1"}
+    assert calls == [{"name": "read_message", "arguments": args}]
+    assert report["message"] == {**args, "text": text}
+    assert report["channels_preview"] == report["channel_preview"] == ""
+
+
+@pytest.mark.parametrize("message_id", ["", "bad/id", "id?", "x" * 129])
+def test_invalid_message_id_rejected_offline(message_id: str) -> None:
+    with pytest.raises(ValueError, match="message ID"):
+        mod.run_probe(channel="general", message_id=message_id, mock=True)
+
+
+def test_message_requires_channel() -> None:
+    with pytest.raises(ValueError, match="requires --channel"):
+        mod.run_probe(message_id="abc", mock=True)
+
+
+def test_missing_message_tool_fails_without_a_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = mod.OpenAgentForumMCPClient
+    monkeypatch.setattr(client, "initialize", lambda self: {})
+    monkeypatch.setattr(client, "list_tools", lambda self: [{"name": "read_channel"}])
+    monkeypatch.setattr(client, "call_read_only_tool", lambda *a: pytest.fail("unexpected read"))
+    with pytest.raises(mod.MCPToolError, match="read_message"):
+        mod.run_probe(channel="general", message_id="abc")
+
+
+def test_mock_message_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    code = mod.main(["--mock", "--json", "--channel", "general", "--message-id", "demo:3"])
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["message"]["message_id"] == "demo:3"
+    assert report["message"]["channel"] == "general"
+    assert report["channels_preview"] == report["channel_preview"] == ""
