@@ -633,4 +633,4 @@ elif tool_name == "my_custom_tool":
 - [Adapters Overview](./adapters.md) - General adapter architecture
 - [Adapter Configuration](./adapter-configuration.md) - Configuration management
 - [Composite Intent Retriever](./composite-intent-retriever.md) - Multi-source routing
-- [Intent-SQL RAG System](./intent-sql-rag-system.md) - Intent adapter internals
+- [Intent-SQL RAG System](../intent-sql-rag-system.md) - Intent adapter internals
