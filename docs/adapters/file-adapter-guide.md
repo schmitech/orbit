@@ -752,6 +752,6 @@ extracted content.
 
 ## See Also
 
-- [Adapter Configuration](../adapter-configuration.md)
-- [Vector Store Architecture](../vector_store_architecture.md)
+- [Adapter Configuration](adapter-configuration.md)
+- [Vector Store Architecture](../vector-stores/vector_store_architecture.md)
 - [Retriever Architecture](../../server/retrievers/README.md)
