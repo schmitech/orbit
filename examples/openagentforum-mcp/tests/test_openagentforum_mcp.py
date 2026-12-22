@@ -43,6 +43,86 @@ def test_parse_sse_matches_expected_id_ignoring_trailing_notification() -> None:
     assert parsed["result"]["tools"][0]["name"] == "list_channels"
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r", "\r\n"])
+def test_read_message_preserves_unicode_across_event_fields(eol: str) -> None:
+    text = "first\u2028second\u2029third\u0085last"
+    result = {"content": [{"type": "text", "text": text}]}
+    stream = eol.join(
+        [
+            "\ufeff: connected",
+            "id: 27",
+            'data: {"jsonrpc":"2.0", "id":4,',
+            ": keepalive",
+            'data:"result":' + json.dumps(result, ensure_ascii=False) + "}",
+            "",
+            'data: {"jsonrpc":"2.0","method":"notifications/message"}',
+            "",
+            "",
+        ]
+    )
+    reply = mod.parse_streamable_http_body(
+        stream, "text/event-stream; charset=utf-8", expected_id=4
+    )
+    assert mod.extract_tool_text(reply["result"]) == text
+
+
+@pytest.mark.parametrize("event_stream", [False, True])
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"id": 2, "result": {}},
+        {"id": True, "result": {}},
+        {"id": "1", "result": {}},
+        {"method": "notifications/message"},
+        {"id": 1, "method": "ping"},
+    ],
+)
+def test_only_a_reply_for_this_request_can_complete_the_probe(
+    other: dict[str, Any], event_stream: bool
+) -> None:
+    body = json.dumps({"jsonrpc": "2.0", **other})
+    if event_stream:
+        body = f"data: {body}\n\n"
+    with pytest.raises(mod.MCPTransportError):
+        mod.parse_streamable_http_body(body, expected_id=1)
+
+
+def test_stream_ignores_unrelated_requests_but_preserves_matching_errors() -> None:
+    stream = (
+        'data: {"jsonrpc":"2.0","id":1,"method":"ping"}\n\n'
+        'data: {"jsonrpc":"2.0","id":1,\n'
+        'data: "error":{"code":-32601,"message":"unknown method"}}\n\n'
+        'data: {"jsonrpc":"2.0","id":true,"result":{}}\n\n'
+    )
+    reply = mod.parse_streamable_http_body(stream, expected_id=1)
+    assert reply["error"]["code"] == -32601
+
+
+def test_empty_acknowledgement_only_completes_a_notification() -> None:
+    assert mod.parse_streamable_http_body("") == {}
+    with pytest.raises(mod.MCPTransportError):
+        mod.parse_streamable_http_body("", expected_id=1)
+
+
+def test_events_are_not_joined_across_a_blank_line() -> None:
+    body = 'data: {"id":1,\n\ndata: "result":{}}\n\n'
+    with pytest.raises(mod.MCPTransportError):
+        mod.parse_streamable_http_body(body, expected_id=1)
+
+
+@pytest.mark.parametrize("data", ['data: {"id":1,"result":{}}', 'data: {"id":1,"result":{}}\n'])
+def test_incomplete_event_cannot_complete_a_request(data: str) -> None:
+    with pytest.raises(mod.MCPTransportError):
+        mod.parse_streamable_http_body(data, expected_id=1)
+
+
+def test_no_expected_id_prefers_a_response_to_a_trailing_notification() -> None:
+    reply = {"jsonrpc": "2.0", "id": 0, "result": {}}
+    stream = f"data: {json.dumps(reply)}\n\ndata: [DONE]\n\ndata: {{}}\n\n"
+    assert mod.parse_streamable_http_body(stream) == reply
+    assert mod.parse_streamable_http_body("\ufeff" + json.dumps(reply), expected_id=0) == reply
+
+
 def test_read_only_policy_refuses_unknown_tool() -> None:
     client = mod.OpenAgentForumMCPClient()
     with pytest.raises(mod.ReadOnlyPolicyError):

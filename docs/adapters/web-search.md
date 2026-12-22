@@ -13,7 +13,7 @@ ORBIT has two distinct web search mechanisms. They are complementary and solve d
 | **Who does the searching** | The LLM provider (Gemini, OpenAI, xAI) | A dedicated external search API |
 | **Who synthesizes the answer** | Same LLM, in the same call | Any configured LLM, in a follow-up step |
 | **Supported LLM providers** | Gemini, OpenAI, xAI only | Any (Anthropic, Ollama, OpenAI, …) |
-| **Available search backends** | Provider's own index | DuckDuckGo, Brave, SearXNG, Serper, Tavily, Google PSE, Perplexity, DeepSeek, Webz.io, Keenable, SpecStream, TinyFish, WebRouter |
+| **Available search backends** | Provider's own index | DuckDuckGo, Brave, SearXNG, Serper, Tavily, Google PSE, Perplexity, DeepSeek, Webz.io, Keenable, SpecStream, SearchApi, TinyFish, WebRouter |
 | **Citation style** | Provider-native grounding | Numbered snippet list in context |
 | **Free tier** | Depends on provider | DuckDuckGo, SearXNG (self-hosted), WebRouter and Keenable (keyless) are free |
 | **Pipeline step** | `LLMInferenceStep` (native tool) | `WebSearchStep` → `LLMInferenceStep` |
@@ -119,6 +119,7 @@ Because searching and synthesis are decoupled, you can mix and match freely — 
 | `deepseek` | No | Yes | [DeepSeek Search API](https://api-docs.deepseek.com/guides/search/) |
 | `keenable` | Yes | No | [keenable.ai](https://keenable.ai/). Without `api_key` it calls the keyless `/v1/search/public` endpoint (1,000 requests an hour and 10 a second per IP, [docs](https://docs.keenable.ai/guides/keyless-access)); with a key, `/v1/search`. `app_title` sets the `X-Keenable-Title` app name (default `orbit`). Keenable logs requests with or without a key on its default data policy ([data privacy](https://docs.keenable.ai/data-privacy)) |
 | `specstream` | Limited | Yes | [specstream.ai](https://specstream.ai/). Calls `GET /v1/web-search` with `speed=fast`; `result_count` is clamped to 1 to 20 |
+| `searchapi` | See provider | Yes | Google results via [SearchApi](https://www.searchapi.io/docs/google). Each search reads one Google page, so `result_count` above about 10 returns no more. Some Google links are opaque `google.com/goto` redirects; those are kept, with the destination site added to the title, and `filter_list` matches that site |
 | `tinyfish` | See provider | Yes | [tinyfish.ai](https://www.tinyfish.ai/). Calls `GET https://api.search.tinyfish.ai/` with the key in `X-API-Key` and `X-TF-Client-Name: orbit`. The API returns one page of up to 10 results and takes no count, so `result_count` is clamped to 1 to 10 and applied to the returned rows. Queries are cut to the API's 2,000-character limit. [API reference](https://docs.tinyfish.ai/tinysearch/api/search) |
 | `webrouter` | Yes | No | The open-source [WebRouter](https://github.com/Nimbleway/webrouter) library (`webrouter` package, in the default install profile; [docs](https://docs.webrouter.net/)), maintained under Nimble's GitHub organization. Tries its keyless search backends in turn and falls back to the next one when a backend fails. In `auto` mode (webrouter 0.17), a user's query is sent to these third-party services, in this order, until one answers: Nimble (keyless), Tavily (keyless), You.com MCP, Exa MCP, Parallel MCP and Keenable `/public`. Each service handles the query under its own data policy. It runs with `use_environment=False`, so search API keys in ORBIT's environment are never read or billed. `backend` pins one WebRouter backend (default `auto`); a backend that needs a key takes it from `api_key` in the `web_search` block. `timeout` sets the seconds for the whole search (default `30`, must be positive), and `result_count` is clamped to 1 to 20. Routers are reused across searches, so a backend that recently failed is skipped for a while instead of retried first on every request; a router idle for 10 minutes becomes eligible for cleanup, which runs on the next valid WebRouter search or at shutdown. If no WebRouter search follows (for example, after its adapter is removed), the old key and its connections stay in memory until shutdown |
 | `webz` | Limited | Yes | News/web results via [Webz.io News API Lite](https://webz.io/products/news-api). Exposes several distinct endpoints under the same key; `endpoint_url` only selects **among `posts`-shaped ones** — News API Lite (default) and Blogs/Forums are supported. **Reviews and Dark Web are not supported**: `search_webz` only parses the `posts` field, while those return `reviews`/`cyberDocs` respectively, so pointing `endpoint_url` at them silently returns zero results. |
@@ -157,7 +158,7 @@ adapters:
 | `provider` | Yes | Provider name (see table above) |
 | `result_count` | No | Max results to fetch (default: `5`) |
 | `filter_list` | No | List of domain substrings — only matching results are kept |
-| `api_key` | Depends | Required by Brave, Serper, Tavily, Google PSE, Perplexity, Webz, SpecStream, TinyFish. Optional for Keenable. WebRouter: the key for the backend named in `backend` (not allowed with `auto`) |
+| `api_key` | Depends | Required by Brave, Serper, Tavily, Google PSE, Perplexity, Webz, SpecStream, SearchApi, TinyFish. Optional for Keenable. WebRouter: the key for the backend named in `backend` (not allowed with `auto`) |
 | `endpoint_url` | No | All `httpx`-based providers (not DuckDuckGo or WebRouter) — overrides the provider's default request URL. The full request URL, path included. |
 | `query_url` | SearXNG only | **Deprecated alias for `endpoint_url`.** Base URL of your SearXNG instance. SearXNG requires at least one of `endpoint_url`/`query_url` — neither has a hardcoded default. Both may be set at once during a migration; `endpoint_url` wins. |
 | `search_engine_id` | Google PSE only | Programmable Search Engine ID |
@@ -203,6 +204,7 @@ web_search:
 | Webz.io | `WEBZ_API_KEY` |
 | Keenable | `KEENABLE_API_KEY` (optional) |
 | SpecStream | `SPECSTREAM_API_KEY` |
+| SearchApi | `SEARCHAPI_API_KEY` |
 | TinyFish | `TINYFISH_API_KEY` |
 
 All variables are defined in `env.example`.

@@ -15,6 +15,7 @@ from .providers.duckduckgo import search_duckduckgo
 from .providers.google_pse import search_google_pse
 from .providers.keenable import search_keenable
 from .providers.perplexity import search_perplexity
+from .providers.searchapi import search_searchapi
 from .providers.searxng import search_searxng
 from .providers.serper import search_serper
 from .providers.specstream import search_specstream
@@ -35,6 +36,7 @@ PROVIDERS: dict[str, callable] = {
     "webz": search_webz,
     "keenable": search_keenable,
     "specstream": search_specstream,
+    "searchapi": search_searchapi,
     "tinyfish": search_tinyfish,
     "webrouter": search_webrouter,
 }

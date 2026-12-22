@@ -14,12 +14,14 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import pathlib
 import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -130,55 +132,80 @@ def load_orbit_server_entry(
     )
 
 
+def _sse_messages(body: str) -> Iterator[dict[str, Any]]:
+    """Decode each complete SSE event, joining its data fields before parsing JSON."""
+    data: list[str] = []
+    # Only CR, LF and CRLF delimit fields. str.splitlines() also splits JSON
+    # strings containing valid Unicode separators such as U+2028.
+    for line in io.StringIO(body, newline=None):
+        if line != "\n":
+            field, _, value = line.removesuffix("\n").partition(":")
+            if field == "data":
+                data.append(value.removeprefix(" "))
+            continue
+        if not data:
+            continue
+        event = "\n".join(data)
+        data.clear()
+        try:
+            parsed = json.loads(event)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+
+
 def parse_streamable_http_body(
     body: str,
     content_type: str = "",
     expected_id: int | None = None,
 ) -> dict[str, Any]:
-    """Decode a plain JSON-RPC payload or SSE ``data:`` stream, matching ``expected_id``."""
-    trimmed = body.strip()
-    if not trimmed:
-        return {}
+    """Decode a plain JSON-RPC payload or SSE stream, matching the probe's request."""
+    body = body.removeprefix("\ufeff")
+    if not body.strip():
+        if expected_id is None:
+            return {}  # Empty HTTP 202 for notifications/initialized.
+        raise MCPTransportError(f"Empty response for request {expected_id}")
 
-    if "text/event-stream" in content_type.lower() or trimmed.startswith(("event:", "data:")):
-        matched: dict[str, Any] | None = None
-        last_response: dict[str, Any] | None = None
-        last_payload: dict[str, Any] | None = None
-        for line in trimmed.splitlines():
-            if not line.startswith("data:"):
-                continue
-            chunk = line[5:].strip()
-            if not chunk or chunk == "[DONE]":
-                continue
-            try:
-                parsed = json.loads(chunk)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                last_payload = parsed
-                if "id" in parsed:
-                    last_response = parsed
-                    if expected_id is not None and parsed.get("id") == expected_id:
-                        matched = parsed
-        if matched is not None:
-            return matched
-        if expected_id is not None and last_response is not None:
-            raise MCPTransportError(
-                f"SSE response id mismatch: expected {expected_id!r}, got {last_response.get('id')!r}"
-            )
-        if last_response is not None:
-            return last_response
-        if last_payload is None:
-            raise MCPTransportError("SSE response contained no JSON-RPC data frames")
-        return last_payload
+    if "text/event-stream" in content_type.lower() or body.lstrip().startswith(
+        ("event:", "data:", "id:", "retry:", ":")
+    ):
+        messages = _sse_messages(body)
+    else:
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise MCPTransportError(f"Invalid JSON-RPC response: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise MCPTransportError("Expected JSON object from MCP server")
+        messages = iter((parsed,))
 
-    try:
-        parsed = json.loads(trimmed)
-    except json.JSONDecodeError as exc:
-        raise MCPTransportError(f"Invalid JSON-RPC response: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise MCPTransportError("Expected JSON object from MCP server")
-    return parsed
+    last_response = last_payload = None
+    for message in messages:
+        if expected_id is None:
+            last_payload = message
+            if "id" in message:
+                last_response = message
+            continue
+
+        # A server may send its own request with the same ID before replying.
+        # JSON true also compares equal to the probe's first integer ID in Python.
+        request_id = message.get("id")
+        if (
+            type(request_id) is int
+            and request_id == expected_id
+            and "method" not in message
+            and ("result" in message or "error" in message)
+        ):
+            return message
+
+    if expected_id is not None:
+        raise MCPTransportError(f"No JSON-RPC reply for request {expected_id}")
+    if last_response is not None:
+        return last_response
+    if last_payload is None:
+        raise MCPTransportError("SSE response contained no JSON-RPC data frames")
+    return last_payload
 
 
 def extract_tool_text(result: dict[str, Any]) -> str:

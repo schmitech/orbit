@@ -527,8 +527,8 @@ POST /v1/chat
 
 ## Related Documentation
 
-- [Conversation History System](./conversation_history.md) - How conversation history works
+- [Conversation History System](../conversation_history.md) - How conversation history works
 - [File Adapter Guide](./file-adapter-guide.md) - File upload and processing details
-- [Vector Store Architecture](./vector_store_architecture.md) - How vector stores work
-- [Pipeline Inference Architecture](./pipeline-inference-architecture.md) - Pipeline system overview
+- [Vector Store Architecture](../vector-stores/vector_store_architecture.md) - How vector stores work
+- [Pipeline Inference Architecture](../pipeline-inference-architecture.md) - Pipeline system overview
 
