@@ -36,10 +36,7 @@ def test_parse_streamable_http_body_handles_json_and_sse() -> None:
     plain = mod.parse_streamable_http_body('{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}', "application/json")
     assert plain["result"] == {"tools": []}
 
-    sse = (
-        "event: message\n"
-        'data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ladder ok"}]}}\n\n'
-    )
+    sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ladder ok"}]}}\n\n'
     parsed = mod.parse_streamable_http_body(sse, "text/event-stream")
     assert mod.extract_tool_text(parsed["result"]) == "ladder ok"
 
@@ -154,10 +151,7 @@ def test_parse_sse_matches_expected_id_ignoring_trailing_notification() -> None:
 
 
 def test_parse_sse_rejects_mismatched_response_id() -> None:
-    sse = (
-        "event: message\n"
-        'data: {"jsonrpc": "2.0", "id": 99, "result": {"ok": true}}\n\n'
-    )
+    sse = 'event: message\ndata: {"jsonrpc": "2.0", "id": 99, "result": {"ok": true}}\n\n'
     with pytest.raises(mod.MCPTransportError, match="id mismatch"):
         mod.parse_streamable_http_body(sse, "text/event-stream", expected_id=7)
 
@@ -176,8 +170,8 @@ def test_post_rejects_oversized_response(monkeypatch: pytest.MonkeyPatch) -> Non
         def read(self, n: int = -1) -> bytes:
             return b"x" * (mod.MAX_RESPONSE_BYTES + 1 if n < 0 else n)
 
-    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout=30: OversizedResp())
     client = mod.StreamableHTTPMCPClient()
+    monkeypatch.setattr(client._opener, "open", lambda req, timeout=30: OversizedResp())
     with pytest.raises(mod.MCPTransportError, match="exceeded"):
         client.list_tools()
 
@@ -274,10 +268,28 @@ def test_parse_match_detail_keeps_only_safe_structured_fields() -> None:
         "b": {"bot": "red", "version": "v1"},
         "games": [{"g": 1, "winner": 0, "reason": "eliminated", "ticks": 1558, "score": [220, 0], "raw": "drop"}],
         "stats": [
-            {"fires": 33, "hits": 27, "damageDealt": 938, "damageTaken": 362, "unitsLost": 1,
-             "refused": 0, "blocked": 741, "kills": [{"tick": 1}], "sandbox": {"timeouts": 0, "exceptions": 0}},
-            {"fires": 43, "hits": 14, "damageDealt": 362, "damageTaken": 938, "unitsLost": 5,
-             "refused": 2, "blocked": 770, "kills": [], "sandbox": {"timeouts": 1, "exceptions": 2}},
+            {
+                "fires": 33,
+                "hits": 27,
+                "damageDealt": 938,
+                "damageTaken": 362,
+                "unitsLost": 1,
+                "refused": 0,
+                "blocked": 741,
+                "kills": [{"tick": 1}],
+                "sandbox": {"timeouts": 0, "exceptions": 0},
+            },
+            {
+                "fires": 43,
+                "hits": 14,
+                "damageDealt": 362,
+                "damageTaken": 938,
+                "unitsLost": 5,
+                "refused": 2,
+                "blocked": 770,
+                "kills": [],
+                "sandbox": {"timeouts": 1, "exceptions": 2},
+            },
         ],
         "replay_url": "https://api.battle.training/api/replays/m1.jsonl",
         "extra_remote_text": "do not echo",
@@ -307,13 +319,35 @@ def test_parse_match_detail_handles_malformed_payloads(text: str) -> None:
 def test_summarize_bot_details_uses_bot_side_and_counts_sets_games() -> None:
     details = [
         {
-            "a": {"bot": "blue"}, "b": {"bot": "red"}, "winner": 1,
+            "a": {"bot": "blue"},
+            "b": {"bot": "red"},
+            "winner": 1,
             "games": [{"winner": 1}, {"winner": 0}, {"winner": None}],
             "stats": [
-                {"fires": 10, "hits": 2, "damage_dealt": 100, "damage_taken": 300,
-                 "units_lost": 3, "refused": 1, "blocked": 4, "kills": 0, "timeouts": 0, "exceptions": 0},
-                {"fires": 20, "hits": 10, "damage_dealt": 400, "damage_taken": 100,
-                 "units_lost": 1, "refused": 2, "blocked": 5, "kills": 2, "timeouts": 1, "exceptions": 0},
+                {
+                    "fires": 10,
+                    "hits": 2,
+                    "damage_dealt": 100,
+                    "damage_taken": 300,
+                    "units_lost": 3,
+                    "refused": 1,
+                    "blocked": 4,
+                    "kills": 0,
+                    "timeouts": 0,
+                    "exceptions": 0,
+                },
+                {
+                    "fires": 20,
+                    "hits": 10,
+                    "damage_dealt": 400,
+                    "damage_taken": 100,
+                    "units_lost": 1,
+                    "refused": 2,
+                    "blocked": 5,
+                    "kills": 2,
+                    "timeouts": 1,
+                    "exceptions": 0,
+                },
             ],
         },
         {"a": {"bot": "green"}, "b": {"bot": "yellow"}, "winner": 0, "games": [], "stats": []},
@@ -329,22 +363,41 @@ def test_summarize_bot_details_uses_bot_side_and_counts_sets_games() -> None:
 
 def test_run_probe_details_fetches_completed_matches_and_caps_detail_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, object]]] = []
-    rows = [
-        {"id": f"m{i}", "status": "done", "a": {"bot": "blue"}, "b": {"bot": f"opp{i}"}}
-        for i in range(12)
-    ] + [{"id": "live1", "status": "live", "a": {"bot": "blue"}, "b": {"bot": "red"}}]
+    rows = [{"id": f"m{i}", "status": "done", "a": {"bot": "blue"}, "b": {"bot": f"opp{i}"}} for i in range(12)] + [
+        {"id": "live1", "status": "live", "a": {"bot": "blue"}, "b": {"bot": "red"}}
+    ]
 
     def detail_text(match_id: str) -> str:
         return json.dumps(
             {
-                "id": match_id, "status": "done", "winner": 0, "score": [2, 0],
-                "a": {"bot": "blue"}, "b": {"bot": "red"},
+                "id": match_id,
+                "status": "done",
+                "winner": 0,
+                "score": [2, 0],
+                "a": {"bot": "blue"},
+                "b": {"bot": "red"},
                 "games": [{"g": 1, "winner": 0}, {"g": 2, "winner": 0}],
                 "stats": [
-                    {"fires": 10, "hits": 5, "damageDealt": 100, "damageTaken": 50,
-                     "unitsLost": 1, "refused": 0, "blocked": 2, "kills": []},
-                    {"fires": 10, "hits": 2, "damageDealt": 50, "damageTaken": 100,
-                     "unitsLost": 2, "refused": 0, "blocked": 2, "kills": []},
+                    {
+                        "fires": 10,
+                        "hits": 5,
+                        "damageDealt": 100,
+                        "damageTaken": 50,
+                        "unitsLost": 1,
+                        "refused": 0,
+                        "blocked": 2,
+                        "kills": [],
+                    },
+                    {
+                        "fires": 10,
+                        "hits": 2,
+                        "damageDealt": 50,
+                        "damageTaken": 100,
+                        "unitsLost": 2,
+                        "refused": 0,
+                        "blocked": 2,
+                        "kills": [],
+                    },
                 ],
             }
         )
@@ -426,3 +479,109 @@ def test_cli_mock_details_matches_summary(monkeypatch: pytest.MonkeyPatch, capsy
 def test_details_flag_off_preserves_existing_live_and_mock_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_report = mod.build_mock_report(mod.load_orbit_server_entry(CONFIG_PATH), bot="selfgain", limit=2)
     assert "match_details" not in mock_report and "bot_summary" not in mock_report
+
+
+def test_parse_sse_reassembles_multiline_data_events() -> None:
+    sse = (
+        "event: message\n"
+        'data: {"jsonrpc": "2.0",\n'
+        'data:  "id": 3,\n'
+        'data:  "result": {"content": [{"type": "text", "text": "multi"}]}}\n\n'
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "method": "notifications/ping"}\n\n'
+    )
+    parsed = mod.parse_streamable_http_body(sse, "text/event-stream", expected_id=3)
+    assert parsed["id"] == 3
+    assert mod.extract_tool_text(parsed["result"]) == "multi"
+
+
+def test_parse_rejects_boolean_id_and_plain_json_id_mismatch() -> None:
+    sse_bool = 'data: {"jsonrpc": "2.0", "id": true, "result": {"ok": true}}\n\n'
+    with pytest.raises(mod.MCPTransportError, match="id mismatch"):
+        mod.parse_streamable_http_body(sse_bool, "text/event-stream", expected_id=1)
+
+    with pytest.raises(mod.MCPTransportError, match="id mismatch"):
+        mod.parse_streamable_http_body('{"jsonrpc":"2.0","id":2,"result":{}}', "application/json", expected_id=1)
+
+    with pytest.raises(mod.MCPTransportError, match="id mismatch"):
+        mod.parse_streamable_http_body('{"jsonrpc":"2.0","id":true,"result":{}}', "application/json", expected_id=1)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "ftp://api.battle.training/mcp",
+        "https://user:secret@api.battle.training/mcp",
+        "https://",
+    ],
+)
+def test_client_rejects_unsafe_urls(bad_url: str) -> None:
+    with pytest.raises(ValueError, match="MCP URL"):
+        mod.StreamableHTTPMCPClient(url=bad_url)
+
+
+def test_no_redirect_handler_blocks_redirects() -> None:
+    handler = mod._NoRedirectHandler()
+    req = mod.urllib.request.Request("https://api.battle.training/mcp", method="POST")
+    with pytest.raises(mod.MCPTransportError, match="HTTP 307 redirect"):
+        handler.redirect_request(req, None, 307, "Temporary Redirect", {}, "http://evil.example/mcp")
+
+
+def test_post_caps_http_error_body_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    read_limits: list[int] = []
+
+    class CappedError(mod.urllib.error.HTTPError):
+        def read(self, amt: int = -1) -> bytes:  # type: ignore[override]
+            read_limits.append(amt)
+            return b"boom" * 200
+
+    err = CappedError("https://api.battle.training/mcp", 502, "Bad Gateway", {}, None)  # type: ignore[arg-type]
+
+    def fail_open(req: Any, timeout: int = 30) -> Any:
+        raise err
+
+    client = mod.StreamableHTTPMCPClient()
+    monkeypatch.setattr(client._opener, "open", fail_open)
+    with pytest.raises(mod.MCPTransportError, match="HTTP 502"):
+        client.list_tools()
+    assert read_limits == [mod.MAX_ERROR_BYTES]
+
+
+def test_load_orbit_server_entry_handles_inline_comments_and_validates_timeout(tmp_path: Any) -> None:
+    cfg = tmp_path / "mcp_clients.yaml"
+    cfg.write_text(
+        "mcp_servers:\n"
+        '  - name: "battle-training" # public arena\n'
+        '    transport: "http"\n'
+        '    url: "https://api.battle.training/mcp#keep" # trailing comment\n'
+        "    enabled: false # opt-in\n"
+        "    tool_timeout: 15 # seconds\n",
+        encoding="utf-8",
+    )
+    entry = mod.load_orbit_server_entry(cfg, "battle-training")
+    assert entry.url == "https://api.battle.training/mcp#keep"
+    assert entry.enabled is False
+    assert entry.tool_timeout == 15
+
+    bad_cfg = tmp_path / "bad.yaml"
+    bad_cfg.write_text(
+        'mcp_servers:\n  - name: "battle-training"\n    tool_timeout: 0\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="positive"):
+        mod.load_orbit_server_entry(bad_cfg, "battle-training")
+
+
+def test_cli_reports_invalid_limit_and_transport_error_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--limit", "0"]) == 1
+    assert "limit must be between 1 and 50" in capsys.readouterr().err
+
+    def boom(self: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        raise mod.MCPTransportError("upstream unavailable")
+
+    monkeypatch.setattr(mod.StreamableHTTPMCPClient, "_post", boom)
+    assert mod.main(["--config", str(CONFIG_PATH)]) == 1
+    assert "upstream unavailable" in capsys.readouterr().err

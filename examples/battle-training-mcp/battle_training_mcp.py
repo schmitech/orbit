@@ -20,6 +20,7 @@ import pathlib
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +32,7 @@ CLIENT_VERSION = "1.0.0"
 
 READ_ONLY_TOOLS = frozenset({"list_ladders", "get_ladder", "list_matches", "get_bot", "get_live", "get_match"})
 MAX_RESPONSE_BYTES = 1_048_576
+MAX_ERROR_BYTES = 4_096
 MAX_DETAIL_MATCHES = 10
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "mcp_clients.yaml"
@@ -49,8 +51,6 @@ class MCPToolError(RuntimeError):
 
 
 @dataclass(frozen=True)
-
-
 class OrbitMCPServerEntry:
     """Subset of an ORBIT ``config/mcp_clients.yaml`` server block."""
 
@@ -63,8 +63,28 @@ class OrbitMCPServerEntry:
     max_tool_iterations: int = 6
 
 
+def _strip_inline_comment(raw: str) -> str:
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None and (idx == 0 or raw[idx - 1].isspace()):
+            return raw[:idx].strip()
+    return raw.strip()
+
+
 def _parse_scalar(raw: str) -> Any:
-    value = raw.strip()
+    value = _strip_inline_comment(raw)
     if value.startswith('"') and value.endswith('"') and len(value) >= 2:
         return value[1:-1]
     if value.startswith("'") and value.endswith("'") and len(value) >= 2:
@@ -119,15 +139,54 @@ def load_orbit_server_entry(
     if not block:
         raise KeyError(f"Server entry {server_name!r} not found in {config_path}")
 
+    raw_timeout = block.get("tool_timeout", 30)
+    if isinstance(raw_timeout, bool):
+        raise TypeError(f"Invalid tool_timeout for {server_name!r}: {raw_timeout!r}")
+    tool_timeout = int(raw_timeout)
+    if tool_timeout <= 0:
+        raise ValueError(f"tool_timeout for {server_name!r} must be positive, got {tool_timeout}")
+    raw_iters = block.get("max_tool_iterations", 6)
+    if isinstance(raw_iters, bool):
+        raise TypeError(f"Invalid max_tool_iterations for {server_name!r}: {raw_iters!r}")
+    max_iters = int(raw_iters)
+    if max_iters <= 0:
+        raise ValueError(f"max_tool_iterations for {server_name!r} must be positive, got {max_iters}")
+
     return OrbitMCPServerEntry(
         name=str(block["name"]),
         transport=str(block.get("transport", "http")),
         url=str(block.get("url", DEFAULT_ENDPOINT)),
         enabled=bool(block.get("enabled", False)),
         allow_opportunistic=bool(block.get("allow_opportunistic", False)),
-        tool_timeout=int(block.get("tool_timeout", 30)),
-        max_tool_iterations=int(block.get("max_tool_iterations", 6)),
+        tool_timeout=tool_timeout,
+        max_tool_iterations=max_iters,
     )
+
+
+def _is_jsonrpc_int_id(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _ids_match(actual: Any, expected: int) -> bool:
+    return _is_jsonrpc_int_id(actual) and actual == expected
+
+
+def _iter_sse_events(body: str) -> list[str]:
+    """Join consecutive ``data:`` lines into complete SSE event payloads."""
+    events: list[str] = []
+    data_lines: list[str] = []
+    for line in body.splitlines():
+        if line == "":
+            if data_lines:
+                events.append("\n".join(data_lines))
+                data_lines.clear()
+            continue
+        if line.startswith("data:"):
+            value = line[5:].removeprefix(" ")
+            data_lines.append(value)
+    if data_lines:
+        events.append("\n".join(data_lines))
+    return events
 
 
 def parse_streamable_http_body(
@@ -137,21 +196,24 @@ def parse_streamable_http_body(
 ) -> dict[str, Any]:
     """Decode either a plain JSON-RPC payload or an SSE ``data:`` event stream.
 
-    When ``expected_id`` is provided, prefers the frame whose JSON-RPC ``id``
-    matches so trailing server notifications cannot clobber the actual reply.
+    Reassembles multi-line SSE ``data:`` events per the EventSource spec and,
+    when ``expected_id`` is provided, matches the JSON-RPC ``id`` strictly
+    (excluding Python booleans from integer equality) so trailing notifications
+    or mismatched frames cannot masquerade as the requested reply.
     """
     trimmed = body.strip()
     if not trimmed:
         return {}
 
+    if expected_id is not None and not _is_jsonrpc_int_id(expected_id):
+        raise ValueError(f"expected_id must be an int (not bool), got {expected_id!r}")
+
     if "text/event-stream" in content_type.lower() or trimmed.startswith(("event:", "data:")):
         matched: dict[str, Any] | None = None
         last_response: dict[str, Any] | None = None
         last_payload: dict[str, Any] | None = None
-        for line in trimmed.splitlines():
-            if not line.startswith("data:"):
-                continue
-            chunk = line[5:].strip()
+        for event in _iter_sse_events(trimmed):
+            chunk = event.strip()
             if not chunk or chunk == "[DONE]":
                 continue
             try:
@@ -162,7 +224,7 @@ def parse_streamable_http_body(
                 last_payload = parsed
                 if "id" in parsed:
                     last_response = parsed
-                    if expected_id is not None and parsed.get("id") == expected_id:
+                    if expected_id is not None and _ids_match(parsed.get("id"), expected_id):
                         matched = parsed
         if matched is not None:
             return matched
@@ -182,6 +244,8 @@ def parse_streamable_http_body(
         raise MCPTransportError(f"Invalid JSON-RPC response: {exc}") from exc
     if not isinstance(parsed, dict):
         raise MCPTransportError("Expected JSON object from MCP server")
+    if expected_id is not None and "id" in parsed and not _ids_match(parsed.get("id"), expected_id):
+        raise MCPTransportError(f"JSON-RPC response id mismatch: expected {expected_id!r}, got {parsed.get('id')!r}")
     return parsed
 
 
@@ -199,6 +263,24 @@ def extract_tool_text(result: dict[str, Any]) -> str:
     return "\n".join(part for part in parts if part).strip()
 
 
+def _validate_mcp_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"MCP URL must use http or https scheme, got {parsed.scheme!r}")
+    if not parsed.hostname:
+        raise ValueError("MCP URL must include a hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("MCP URL must not embed credentials")
+    return url
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so POST requests never leak credentials or downgrade scheme."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise MCPTransportError(f"Refusing HTTP {code} redirect from {req.full_url}")
+
+
 class StreamableHTTPMCPClient:
     """Minimal stdlib Streamable HTTP MCP client with strict read-only tool enforcement."""
 
@@ -209,12 +291,15 @@ class StreamableHTTPMCPClient:
         api_key: str | None = None,
         allowed_tools: frozenset[str] = READ_ONLY_TOOLS,
     ) -> None:
-        self.url = url
+        self.url = _validate_mcp_url(url)
+        if isinstance(timeout, bool) or timeout <= 0:
+            raise ValueError(f"timeout must be a positive number, got {timeout!r}")
         self.timeout = timeout
         self.api_key = api_key
         self.allowed_tools = allowed_tools
         self.session_id: str | None = None
         self._req_id = 0
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -236,22 +321,20 @@ class StreamableHTTPMCPClient:
             method="POST",
         )
         raw_id = payload.get("id")
-        expected_id = raw_id if isinstance(raw_id, int) else None
+        expected_id = raw_id if _is_jsonrpc_int_id(raw_id) else None
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
                 if sid:
                     self.session_id = sid
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
-                    raise MCPTransportError(
-                        f"Response from {self.url} exceeded {MAX_RESPONSE_BYTES} bytes"
-                    )
+                    raise MCPTransportError(f"Response from {self.url} exceeded {MAX_RESPONSE_BYTES} bytes")
                 body = raw.decode("utf-8", errors="replace")
                 ctype = resp.headers.get("Content-Type", "")
                 return parse_streamable_http_body(body, ctype, expected_id=expected_id)
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            err_body = exc.read(MAX_ERROR_BYTES).decode("utf-8", errors="replace")[:300]
             raise MCPTransportError(f"HTTP {exc.code} from {self.url}: {err_body}") from exc
         except urllib.error.URLError as exc:
             raise MCPTransportError(f"Connection failed to {self.url}: {exc}") from exc
@@ -674,9 +757,7 @@ def run_probe(
         match_details: list[dict[str, Any]] = []
         if "get_match" in available_ro:
             for row in considered:
-                detail_text = extract_tool_text(
-                    client.call_read_only_tool("get_match", {"id": row["id"]})
-                )
+                detail_text = extract_tool_text(client.call_read_only_tool("get_match", {"id": row["id"]}))
                 parsed = parse_match_detail(detail_text)
                 if parsed is not None:
                     match_details.append(parsed)
@@ -714,7 +795,15 @@ def main(argv: list[str] | None = None) -> int:
             api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
             details=args.details,
         )
-    except MCPToolError as exc:
+    except (
+        MCPToolError,
+        MCPTransportError,
+        ReadOnlyPolicyError,
+        TypeError,
+        ValueError,
+        KeyError,
+        FileNotFoundError,
+    ) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if args.as_json:
