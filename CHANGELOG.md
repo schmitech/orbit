@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Core Features
+- **SearchApi web search provider**: Added `searchapi` as an external search backend for Google results (`server/web_search/providers/searchapi.py`, registered in `registry.py`), with a disabled `web-search-searchapi` adapter. Requires `SEARCHAPI_API_KEY`. No default changes.
+
 ## [2.3.5] - 2026-12-21
 
 ### Security
