@@ -170,6 +170,24 @@ mcp_clients:
       tool_timeout: 60
       max_tool_iterations: 8
 
+    # ── Magic Hour (hosted Streamable HTTP) ───────────────────────────────
+    # Generate and edit images, video and audio. Set MAGIC_HOUR_API_KEY in
+    # .env or your shell to a key from https://magichour.ai/developer.
+    # Generation tools spend Magic Hour credits, so this entry stays disabled
+    # and out of opportunistic mode until an admin enables it deliberately.
+    # tool_timeout is high because wait_for_video_project waits up to 300
+    # seconds by default. Remove ?profile=core to list every tool.
+    # Docs: https://docs.magichour.ai/integration/model-context-protocol
+    - name: "magic-hour"
+      transport: "http"
+      url: "https://mcp.magichour.ai/?profile=core"
+      headers:
+        Authorization: "Bearer ${MAGIC_HOUR_API_KEY}"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 330
+      max_tool_iterations: 8
+
     # ── battle.training (hosted Streamable HTTP) ──────────────────────────
     # Tactical autonomous bot arena: inspect public ladders, ratings, and
     # recent match outcomes over Streamable HTTP MCP — no Docker or API key

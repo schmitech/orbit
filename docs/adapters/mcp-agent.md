@@ -996,6 +996,49 @@ Round 3 → final answer
 
 ---
 
+### Magic Hour — generate images and video (requires `MAGIC_HOUR_API_KEY`)
+
+[Magic Hour](https://docs.magichour.ai/integration/model-context-protocol) generates and edits images, video and audio. Enable the shipped `magic-hour` entry in `config/mcp_clients.yaml` (it is disabled by default) and set `MAGIC_HOUR_API_KEY` to a key from the [Magic Hour developer page](https://magichour.ai/developer):
+
+```yaml
+- name: "magic-hour"
+  transport: "http"
+  url: "https://mcp.magichour.ai/?profile=core"
+  headers:
+    Authorization: "Bearer ${MAGIC_HOUR_API_KEY}"
+  enabled: true
+  tool_timeout: 330
+```
+
+Generation tools (for example `magic-hour__generate_image`, `magic-hour__create_video_from_text`) spend Magic Hour credits, so the shipped entry keeps `allow_opportunistic: false`: reach it through the explicit `mcp-agent` skill rather than on ordinary conversational turns.
+
+```bash
+curl -X POST http://localhost:3000/v1/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <your-api-key>" \
+  -H "X-Session-ID: <session-id>" \
+  -d '{
+    "messages": [
+      {"role": "user", "content": "Generate one square product photo of a ceramic mug and give me the download link"}
+    ],
+    "skill": "mcp-agent"
+  }'
+```
+
+Typical loop:
+
+```
+Round 1 → magic-hour__generate_image(...)   returns a project id
+Round 2 → magic-hour__wait_for_image_project(id, include_inline_downloads=false)   returns the download URL
+Round 3 → final answer
+```
+
+`include_inline_downloads=false` leaves out the base64 image preview, which would otherwise count toward `tool_result_max_chars`.
+
+If a wait times out, the job is still running. Wait again with the same id instead of generating again. The server also lists its tools when the key is wrong, so if discovery works but every call returns "Authentication required", check `MAGIC_HOUR_API_KEY`.
+
+---
+
 ### battle.training — tactical bot arena telemetry (no API key required)
 
 [battle.training](https://battle.training/) exposes a hosted Streamable HTTP MCP server (`https://api.battle.training/mcp`) for inspecting public Season 3 ladders, bot ratings, and match history. Read-only telemetry works without credentials. Enable the shipped `battle-training` entry in `config/mcp_clients.yaml` (disabled by default):
