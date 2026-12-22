@@ -19,6 +19,7 @@ from .providers.searxng import search_searxng
 from .providers.serper import search_serper
 from .providers.specstream import search_specstream
 from .providers.tavily import search_tavily
+from .providers.tinyfish import search_tinyfish
 from .providers.webrouter import search_webrouter
 from .providers.webz import search_webz
 
@@ -34,6 +35,7 @@ PROVIDERS: dict[str, callable] = {
     "webz": search_webz,
     "keenable": search_keenable,
     "specstream": search_specstream,
+    "tinyfish": search_tinyfish,
     "webrouter": search_webrouter,
 }
 

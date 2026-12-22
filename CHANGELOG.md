@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Core Features
+- **TinyFish web search provider**: Added `tinyfish` as an external search backend (`server/web_search/providers/tinyfish.py`, registered in `registry.py`), with a disabled `web-search-tinyfish` adapter. Requires `TINYFISH_API_KEY`. No default changes.
+
 ## [2.3.5] - 2026-12-21
 
 ### Security

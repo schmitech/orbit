@@ -24,6 +24,7 @@
 #                  endpoint, rate limited per IP. app_title sets X-Keenable-Title
 #                  (default "orbit").
 #   specstream   — requires SPECSTREAM_API_KEY
+#   tinyfish     — requires TINYFISH_API_KEY
 #   webrouter    — free, no API key; WebRouter tries its keyless search backends in
 #                  turn and falls back to the next when one fails. In "auto" mode
 #                  (webrouter 0.17) queries go to these third-party services, in
@@ -42,7 +43,7 @@
 #   result_count:      Number of results to fetch (default: 5)
 #   filter_list:       Optional domain substring whitelist
 #   api_key:           Required for Brave, Serper, Tavily, Google PSE, Perplexity, Webz,
-#                      SpecStream
+#                      SpecStream, TinyFish
 #   endpoint_url:      All httpx-based providers (not DuckDuckGo or WebRouter) — overrides the
 #                      provider's default request URL. Full URL, path included.
 #                      Takes precedence over a provider's legacy alias (api_url/
@@ -368,6 +369,29 @@ adapters:
       expose_as_skill: true
       skill_name: "web-search-specstream"
       skill_description: "Search the web using SpecStream"
+      retrieval_behavior: "none"
+      formatting_style: "standard"
+      requires_api_key_validation: false
+
+  # ── TinyFish ─────────────────────────────────────────────────────────────────
+  # Requires a TinyFish API key (https://agent.tinyfish.ai/api-keys).
+  - name: "web-search-tinyfish"
+    enabled: false
+    type: "web-search"
+    datasource: "none"
+    adapter: "conversational"
+    implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+    inference_provider: "anthropic"
+    model: "claude-sonnet-5-5"
+    web_search:
+      provider: "tinyfish"
+      api_key: "${TINYFISH_API_KEY}"
+      result_count: 5
+    capabilities:
+      supports_threading: false  # Conversational/web-search adapters do not thread conversations on a retrieved dataset
+      expose_as_skill: true
+      skill_name: "web-search-tinyfish"
+      skill_description: "Search the web using TinyFish"
       retrieval_behavior: "none"
       formatting_style: "standard"
       requires_api_key_validation: false
