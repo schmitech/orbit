@@ -257,6 +257,75 @@ def test_partial_matches_do_not_invent_results() -> None:
     assert mod.summarize_matches(text, 3) == [{"id": "m1", "a": "", "b": "", "status": "", "reason": ""}]
 
 
+def test_version_summaries_follow_the_bot_and_require_an_unambiguous_result() -> None:
+    blue = {"bot": "blue", "version": "v2"}
+    red = {"bot": "red", "version": "v9"}
+    row = {"a": red, "b": blue, "status": "done", "id": "one", "winner": 1}
+    rows = [
+        row,
+        row,
+        {**row, "id": "two", "a": {**blue, "version": "v1"}, "b": red, "winner": 1},
+        {**row, "id": "three", "winner": None},
+        {**row, "id": "four", "a": blue, "b": red, "winner": 0},
+        {**row, "id": "five", "winner": 0},
+        {**row, "id": "live", "status": "live"},
+        {**row, "id": "wrong", "b": None},
+        {**row, "id": "both", "a": blue},
+        {**row, "id": "missing", "b": {"bot": "blue"}},
+        {**row, "id": "blank", "b": {**blue, "version": "  "}},
+        {**row, "id": ""},
+        {"id": "no-winner", "a": red, "b": blue, "status": "done"},
+    ]
+    rows.extend({**row, "id": f"invalid-{i}", "winner": w} for i, w in enumerate([False, True, "0", 1.0, 2, -1]))
+    assert mod.summarize_versions(rows, "blue") == [
+        {"bot": "blue", "version": "v2", "matches": 4, "sets_won": 2, "sets_drawn": 1, "sets_lost": 1},
+        {"bot": "blue", "version": "v1", "matches": 1, "sets_won": 0, "sets_drawn": 0, "sets_lost": 1},
+    ]
+
+
+def test_by_version_uses_the_list_window_without_detail_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"id": str(i), "a": {"bot": "blue", "version": "v4"}, "b": {"bot": "red"}, "status": "done", "winner": 0}
+        for i in range(13)
+    ]
+    calls = []
+
+    def read(self: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((name, args))
+        return {"content": [{"type": "text", "text": json.dumps({"matches": rows})}]}
+
+    client = mod.StreamableHTTPMCPClient
+    monkeypatch.setattr(client, "initialize", lambda self: {})
+    monkeypatch.setattr(client, "list_tools", lambda self: [{"name": "list_matches"}, {"name": "get_match"}])
+    monkeypatch.setattr(client, "call_read_only_tool", read)
+    report = mod.run_probe(bot="blue", limit=12, by_version=True)
+    assert calls == [("list_matches", {"limit": 12, "bot": "blue"})]
+    assert report.pop("version_summaries") == [
+        {"bot": "blue", "version": "v4", "matches": 12, "sets_won": 12, "sets_drawn": 0, "sets_lost": 0}
+    ]
+    assert report == mod.run_probe(bot="blue", limit=12)
+    rows.clear()
+    assert mod.run_probe(bot="blue", by_version=True)["version_summaries"] == []
+
+
+def test_by_version_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    assert mod.main(["--by-version"]) == 1
+    error = capsys.readouterr()
+    assert error.out == "" and "--by-version requires --bot" in error.err
+
+    args = ["--mock", "--bot", "blue", "--by-version", "--limit", "2"]
+    assert mod.main([*args, "--json", "--details"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["version_summaries"] == [
+        {"bot": "blue", "version": "v1", "matches": 2, "sets_won": 1, "sets_drawn": 0, "sets_lost": 1}
+    ]
+    assert report["bot_summary"]["matches"] == 2
+    assert mod.main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "Version summary: " + json.dumps(report["version_summaries"][0]) in lines
+    assert "version_summaries" not in mod.run_probe(bot="blue", mock=True)
+
+
 def test_parse_match_detail_keeps_only_safe_structured_fields() -> None:
     payload = {
         "id": "m1",
