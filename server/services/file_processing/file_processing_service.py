@@ -984,9 +984,6 @@ class FileProcessingService:
             error_message = f"File processing timed out after {processing_timeout_seconds}s"
             logger.error(f"Timeout processing file {file_id} ({filename}): {error_message}")
 
-            await self.metadata_store.update_processing_status(
-                file_id, 'failed', chunk_count=0
-            )
             try:
                 await self.metadata_store.update_file_metadata(
                     file_id,
@@ -994,6 +991,9 @@ class FileProcessingService:
                 )
             except Exception as meta_error:  # noqa: BLE001 - best-effort error-metadata write on an already-failed background task
                 logger.warning(f"Failed to store error metadata for {file_id}: {meta_error}")
+            await self.metadata_store.update_processing_status(
+                file_id, 'failed', chunk_count=0
+            )
 
         except Exception as e:  # noqa: BLE001 - top-level background file-processing task; must not crash the worker, logs and records failure instead
             error_message = str(e)

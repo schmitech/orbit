@@ -31,6 +31,14 @@ docker run -d --name orbit -p 5173:5173 -p 3000:3000 \
   schmitech/orbit-ollama:latest
 ```
 
+On Apple Silicon, if the Ollama flavor runs as `linux/amd64` under emulation,
+file indexing may time out. For embeddings, run Ollama natively on macOS and
+pull the same model with `ollama pull nomic-embed-text`. Copy the image's
+`/orbit/config/embeddings.yaml`, set `embeddings.ollama.base_url` to
+`http://host.docker.internal:11434` (or your host Ollama port), and mount the
+edited file read-only at `/orbit/config/embeddings.yaml` when creating the
+Orbit container. This changes only the embedding backend, not chat inference.
+
 Cloud flavors read the API key from your shell. Replace the placeholder in the `export` line with your key, and keep `-e` followed by the variable **name**: `-e sk-...` does not work, and the container exits with `requires OPENAI_API_KEY to be set`. If that happens, run `docker rm -f orbit` before trying again.
 
 ```bash

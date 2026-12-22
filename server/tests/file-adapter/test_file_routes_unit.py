@@ -92,6 +92,34 @@ def test_upload_uses_verified_mime_type():
     assert service.received_mime_type == "text/markdown"
 
 
+@pytest.mark.parametrize(("status", "stored_error", "expected"), [
+    ("failed", "File processing timed out after 120s", "File processing timed out after 120s"),
+    ("failed", "Internal provider exception", "File processing failed. See server logs for details."),
+    ("completed", "File processing timed out after 120s", None),
+])
+def test_file_status_only_exposes_safe_processing_errors(status, stored_error, expected):
+    service = DummyProcessingService()
+    service.metadata_store = SimpleNamespace(
+        get_file_info=AsyncMock(return_value={
+            "file_id": "file-123",
+            "filename": "notes.md",
+            "mime_type": "text/markdown",
+            "file_size": 51296,
+            "upload_timestamp": "2026-12-22T15:37:54Z",
+            "processing_status": status,
+            "chunk_count": 0,
+            "storage_type": "vector",
+            "metadata": {"error": stored_error},
+        }),
+        verify_ownership=lambda file_info, api_key: api_key == "files",
+    )
+
+    response = create_test_client(service).get("/api/files/file-123", headers={"X-API-Key": "files"})
+
+    assert response.status_code == 200
+    assert response.json()["error_message"] == expected
+
+
 def test_file_query_audits_embedding_usage(monkeypatch):
     service = DummyProcessingService()
     service.metadata_store = SimpleNamespace(
