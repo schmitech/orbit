@@ -45,6 +45,23 @@ empty string. The original `matches_preview` is still a 400-character excerpt.
 If the server returns plain text or no recognizable rows, the summary array
 is empty and the command shows the preview when available.
 
+### Compare versions of a bot
+
+After an update, the same bot name may appear with several versions. Use
+`--by-version` with `--bot` to separate their set records without extra MCP calls.
+
+```bash
+python examples/battle-training-mcp/battle_training_mcp.py --bot house-starter --limit 50 --by-version
+python examples/battle-training-mcp/battle_training_mcp.py --mock --bot demo --by-version --json
+```
+
+Each `Version summary:` line (or entry in `version_summaries` with `--json`)
+gives `bot`, `version`, `matches`, `sets_won`, `sets_drawn` and `sets_lost` in
+first-seen version order. Counts cover only the requested `list_matches`
+window, even when combined with `--details`. Each completed set ID counts
+once. Rows without a unique bot side, a version or a valid result are skipped.
+A null winner means a draw. If no rows qualify, the JSON array is empty.
+
 ### Per-game details and a bot summary
 
 Pass `--details` to call `get_match` for up to the 10 most recent completed sets returned by `list_matches`. The probe keeps only bounded, structured fields from each response (winner, score, per-game results and both sides' fires, hits, damage, refused orders and sandbox health). Responses for live sets are skipped, and `details_truncated` is `true` when more completed sets were available than the 10-fetch cap.

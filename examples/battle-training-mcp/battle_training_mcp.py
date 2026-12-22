@@ -391,7 +391,7 @@ class StreamableHTTPMCPClient:
         return result
 
 
-def summarize_matches(text: str, limit: int) -> list[dict[str, str]]:
+def _listed_matches(text: str, limit: int) -> list[dict[str, Any]]:
     """Read the list_matches envelope before truncating the raw tool preview."""
     try:
         payload = json.loads(text)
@@ -400,14 +400,20 @@ def summarize_matches(text: str, limit: int) -> list[dict[str, str]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
         return []
 
+    return [row for row in payload["matches"][:limit] if isinstance(row, dict) and _safe_text(row.get("id"))]
+
+
+def summarize_matches(text: str, limit: int) -> list[dict[str, str]]:
+    return _match_summaries(_listed_matches(text, limit))
+
+
+def _match_summaries(matches: list[dict[str, Any]]) -> list[dict[str, str]]:
     def field(data: Any, key: str) -> str:
         value = data.get(key) if isinstance(data, dict) else None
         return value if isinstance(value, str) else ""
 
     rows = []
-    for match in payload["matches"][:limit]:
-        if not isinstance(match, dict) or not field(match, "id"):
-            continue
+    for match in matches:
         rows.append(
             {
                 "id": match["id"],
@@ -575,6 +581,39 @@ def summarize_bot_details(details: list[dict[str, Any]], bot: str | None) -> dic
     }
 
 
+def summarize_versions(matches: list[dict[str, Any]], bot: str) -> list[dict[str, Any]]:
+    """Count completed sets by the selected bot's version in list_matches order."""
+    groups: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    for match in matches:
+        match_id = _safe_text(match.get("id"))
+        if not match_id or match_id in seen or match.get("status") != "done" or "winner" not in match:
+            continue
+        # Only an explicit null denotes a draw. In particular, false is not side 0.
+        winner = match["winner"]
+        if winner is not None and _safe_int(winner) not in (0, 1):
+            continue
+        sides = [
+            (index, side)
+            for index, side in enumerate((match.get("a"), match.get("b")))
+            if isinstance(side, dict) and side.get("bot") == bot
+        ]
+        if len(sides) != 1:
+            continue
+        index, side = sides[0]
+        version = _safe_text(side.get("version")).strip()
+        if not version:
+            continue
+        seen.add(match_id)
+        totals = groups.setdefault(
+            version, {"bot": bot, "version": version, "matches": 0, "sets_won": 0, "sets_drawn": 0, "sets_lost": 0}
+        )
+        totals["matches"] += 1
+        outcome = "sets_drawn" if winner is None else "sets_won" if winner == index else "sets_lost"
+        totals[outcome] += 1
+    return list(groups.values())
+
+
 def build_mock_details(bot: str | None, limit: int) -> list[dict[str, Any]]:
     focal = bot or "house-starter"
     details: list[dict[str, Any]] = []
@@ -645,6 +684,7 @@ def build_mock_report(
     bot: str | None,
     limit: int,
     details: bool = False,
+    by_version: bool = False,
 ) -> dict[str, Any]:
     """Return a deterministic offline payload for CI and local smoke tests."""
     sample_matches = [
@@ -678,8 +718,10 @@ def build_mock_report(
         "bot_preview": json.dumps({"name": bot, "rating": 1200}) if bot else "",
         "live_preview": json.dumps({"active_matches": 2}),
     }
+    mock_details = build_mock_details(bot, limit) if details or by_version else []
+    if by_version and bot:
+        report["version_summaries"] = summarize_versions(mock_details, bot)
     if details:
-        mock_details = build_mock_details(bot, limit)
         report["match_details"] = mock_details
         report["bot_summary"] = summarize_bot_details(mock_details, bot or "house-starter")
         report["details_truncated"] = False
@@ -694,14 +736,18 @@ def run_probe(
     include_live: bool = False,
     api_key: str | None = None,
     details: bool = False,
+    by_version: bool = False,
 ) -> dict[str, Any]:
     """Load ORBIT's battle-training config entry and run a read-only MCP telemetry probe."""
     if not (1 <= limit <= 50):
         raise ValueError("limit must be between 1 and 50")
 
+    if by_version and (not bot or not bot.strip()):
+        raise ValueError("--by-version requires --bot")
+
     entry = load_orbit_server_entry(config_path)
     if mock:
-        return build_mock_report(entry, bot=bot, limit=limit, details=details)
+        return build_mock_report(entry, bot=bot, limit=limit, details=details, by_version=by_version)
 
     client = StreamableHTTPMCPClient(
         url=entry.url,
@@ -732,7 +778,8 @@ def run_probe(
     if include_live and "get_live" in available_ro:
         live_preview = extract_tool_text(client.call_read_only_tool("get_live", {}))[:400]
 
-    summaries = summarize_matches(matches_text, limit)
+    matches = _listed_matches(matches_text, limit)
+    summaries = _match_summaries(matches)
     report: dict[str, Any] = {
         "mode": "live",
         "server": {
@@ -751,6 +798,8 @@ def run_probe(
         "bot_preview": bot_preview,
         "live_preview": live_preview,
     }
+    if by_version and bot:
+        report["version_summaries"] = summarize_versions(matches, bot)
     if details:
         completed = [row for row in summaries if row.get("status") == "done" and row.get("id")]
         considered = completed[:MAX_DETAIL_MATCHES]
@@ -778,6 +827,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=f"Fetch get_match details for up to {MAX_DETAIL_MATCHES} completed sets and summarize them",
     )
+    parser.add_argument(
+        "--by-version",
+        action="store_true",
+        help="Group completed sets in list_matches by the selected bot's version (requires --bot)",
+    )
     parser.add_argument("--mock", action="store_true", help="Run offline without network calls")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
     return parser
@@ -794,6 +848,7 @@ def main(argv: list[str] | None = None) -> int:
             include_live=args.include_live,
             api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
             details=args.details,
+            by_version=args.by_version,
         )
     except (
         MCPToolError,
@@ -820,6 +875,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("Match:", json.dumps(row))
         elif report["matches_preview"]:
             print(f"Matches: {report['matches_preview'][:220]}")
+        if "version_summaries" in report:
+            if not report["version_summaries"]:
+                print("Version summary: no completed sets with version data")
+            for summary in report["version_summaries"]:
+                print("Version summary:", json.dumps(summary))
         if report.get("match_details"):
             for detail in report["match_details"]:
                 print(
