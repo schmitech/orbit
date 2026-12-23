@@ -431,3 +431,96 @@ async def test_missing_encryption_key_on_login_2fa_is_not_reported_as_invalid_co
     finally:
         if saved_key is not None:
             os.environ["ORBIT_MFA_ENCRYPTION_KEY"] = saved_key
+
+
+# ---------------------------------------------------------------------------
+# HTTP Basic on the metrics endpoints (GHSA-mqv8-x7rr-m2xh)
+# ---------------------------------------------------------------------------
+
+async def _basic_metrics_access(auth_service, username, password):
+    """Try Basic auth on all three metrics surfaces.
+
+    Returns ([/metrics status, /metrics/json status], websocket allowed).
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
+    from fastapi import FastAPI
+    from routes.auth_helpers import authenticate_websocket_admin
+    from routes.metrics_routes import create_metrics_router
+
+    app = FastAPI()
+    app.include_router(create_metrics_router())
+    app.state.auth_service = auth_service
+    app.state.metrics_service = MagicMock()
+    app.state.metrics_service.get_prometheus_metrics.return_value = "# metrics"
+    app.state.metrics_service.get_dashboard_metrics.return_value = {"ok": True}
+
+    creds = base64.b64encode(f"{username}:{password}".encode()).decode()
+    headers = {"authorization": f"Basic {creds}"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        statuses = [
+            (await client.get(path, headers=headers)).status_code
+            for path in ("/metrics", "/metrics/json")
+        ]
+
+    websocket = SimpleNamespace(app=app, headers=headers, close=AsyncMock())
+    return statuses, await authenticate_websocket_admin(websocket)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_metrics_basic_auth_rejects_enrolled_account(auth_service):
+    password = "Sup3r$ecretPass!"
+    user_id = await _create_user(auth_service, password=password, roles=["auditor"])
+    assert await _basic_metrics_access(auth_service, "alice", password) == ([200, 200], True)
+
+    await _enroll(auth_service, user_id, "alice")
+    assert await _basic_metrics_access(auth_service, "alice", password) == ([401, 401], False)
+
+    # The password re-check used by POST /auth/mfa/disable must keep working.
+    assert (await auth_service.verify_credentials("alice", password))[0] is True
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_metrics_basic_auth_rejects_unenrolled_required_role(auth_service):
+    password = "Sup3r$ecretPass!"
+    await _create_user(auth_service, username="bob", password=password, roles=["admin"])
+    assert await _basic_metrics_access(auth_service, "bob", password) == ([401, 401], False)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_metrics_basic_auth_rejects_wrong_password_and_missing_permission(auth_service):
+    password = "Sup3r$ecretPass!"
+    await _create_user(auth_service, username="carol", password=password, roles=["auditor"])
+    await _create_user(auth_service, username="dave", password=password, roles=["user"])
+    assert await _basic_metrics_access(auth_service, "carol", "wrong") == ([401, 401], False)
+    assert await _basic_metrics_access(auth_service, "dave", password) == ([401, 401], False)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_basic_auth_fails_closed_when_mfa_lookup_errors(auth_service, monkeypatch):
+    password = "Sup3r$ecretPass!"
+    await _create_user(auth_service, password=password, roles=["auditor"])
+
+    async def broken_lookup(user_id):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(auth_service.mfa, "is_enabled", broken_lookup)
+    assert await _basic_metrics_access(auth_service, "alice", password) == ([401, 401], False)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_metrics_basic_auth_unaffected_when_2fa_disabled(auth_service):
+    password = "Sup3r$ecretPass!"
+    await _create_user(auth_service, username="bob", password=password, roles=["admin"])
+    auth_service.mfa.enabled = False
+    assert await _basic_metrics_access(auth_service, "bob", password) == ([200, 200], True)

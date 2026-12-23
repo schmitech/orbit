@@ -205,7 +205,7 @@ email domain.
 **Enforcement point.** Rules are evaluated in `AuthService` at every place a
 credential becomes an identity: `validate_token` (both the opaque-session and
 external-JWT branches), `authenticate_user` (password login), and
-`verify_credentials` (WebSocket basic auth). `_find_or_create_external_user`
+`verify_credentials` (HTTP Basic auth on the metrics endpoints). `_find_or_create_external_user`
 also refuses to provision a blacklisted identity, so no row is created for them.
 
 **This only blocks callers who present an identity.** On the admin panel a
@@ -1469,6 +1469,13 @@ changing your own password):
 those roles who hasn't enrolled yet, rather than forcing enrollment mid-login
 - simpler to reason about, at the cost of needing an administrator to assist
 a never-enrolled account.
+
+**HTTP Basic on the metrics endpoints** (`/metrics`, `/metrics/json`,
+`/ws/metrics`) can't carry a second factor, so while 2FA is enabled it is
+refused for any account that is enrolled or in one of the `required_for_roles`.
+Those users can still use a session. For Prometheus, create a separate local
+account with the `auditor` role and a strong password, don't enroll it, and
+keep `auditor` out of `required_for_roles`.
 
 **Admin recovery**: an administrator with `users.manage` can reset (disable)
 a user's 2FA via `DELETE /auth/users/{user_id}/mfa` when they've lost both

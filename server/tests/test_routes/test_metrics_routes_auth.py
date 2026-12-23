@@ -24,7 +24,7 @@ def _build_app():
     auth_service = MagicMock()
     auth_service._initialized = True
     auth_service.validate_token = AsyncMock(return_value=(False, None))
-    auth_service.verify_credentials = AsyncMock(return_value=(False, None))
+    auth_service.authenticate_basic = AsyncMock(return_value=(False, None))
     app.state.auth_service = auth_service
 
     return app, auth_service
@@ -50,7 +50,7 @@ def test_metrics_allows_valid_cookie_session(path):
 @pytest.mark.parametrize("path", ["/metrics", "/metrics/json"])
 def test_metrics_allows_basic_admin_credentials(path):
     app, auth_service = _build_app()
-    auth_service.verify_credentials = AsyncMock(
+    auth_service.authenticate_basic = AsyncMock(
         return_value=(True, {"permissions": ["metrics.read"]})
     )
     creds = base64.b64encode(b"admin:password").decode()

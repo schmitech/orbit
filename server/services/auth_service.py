@@ -653,6 +653,10 @@ class AuthService:
     async def verify_credentials(self, username: str, password: str) -> tuple[bool, Optional[dict[str, Any]]]:
         """
         Verify username/password without creating a session token.
+
+        Checks the password only, not 2FA. Use it to re-check the password of
+        an already signed-in user; to authenticate a request, use
+        ``authenticate_basic``.
         """
         try:
             user = await self.database.find_one(
@@ -692,7 +696,32 @@ class AuthService:
         except Exception as e:  # noqa: BLE001 - last-resort catch after specific DB/value errors; auth operations must fail safe, not crash
             logger.error(f"Unexpected error verifying credentials for {username}: {e!s}")
             return False, None
-    
+
+    async def authenticate_basic(self, username: str, password: str) -> tuple[bool, Optional[dict[str, Any]]]:
+        """
+        Authenticate an HTTP Basic request, which has no way to carry a second factor.
+
+        Refuses any account that password login wouldn't sign in on the
+        password alone: enrolled in 2FA, or in a role that requires it.
+        """
+        success, user_info = await self.verify_credentials(username, password)
+        if not success or not user_info:
+            return False, None
+
+        if self.mfa and self.mfa.enabled:
+            try:
+                needs_2fa = self.mfa.role_requires_2fa(user_info["roles"]) or await self.mfa.is_enabled(
+                    user_info["id"]
+                )
+            except Exception as e:  # noqa: BLE001 - auth operations must fail safe, not crash
+                logger.error(f"Error checking 2FA status for {username}: {e!s}")
+                return False, None
+            if needs_2fa:
+                logger.warning(f"Basic auth refused for {username}: account is subject to 2FA")
+                return False, None
+
+        return True, user_info
+
     async def authenticate_user(
         self,
         username: str,

@@ -893,4 +893,5 @@ The dashboard requires HTTP Basic authentication:
 - When accessing through a browser, you'll be prompted for credentials
 - The dashboard sets a `dashboard_token` cookie for subsequent requests
 - WebSocket connections use either Basic auth or the session cookie
+- With 2FA enabled, Basic auth is refused for accounts subject to it; see [Two-Factor Authentication](../authentication.md#two-factor-authentication-2fatotp)
 

@@ -465,7 +465,7 @@ async def authenticate_websocket_admin(websocket: WebSocket) -> bool:
         await websocket.close(code=4401, reason="Invalid basic auth header")
         return False
 
-    success, user_info = await auth_service.verify_credentials(username, password)
+    success, user_info = await auth_service.authenticate_basic(username, password)
     if not success or not user_info or not has_permission(user_info, "metrics.read"):
         await websocket.close(code=4403, reason="Admin credentials required")
         return False
@@ -509,7 +509,7 @@ async def require_metrics_auth(request: Request) -> dict[str, Any]:
                 status_code=401, detail="Invalid basic auth header",
                 headers={"WWW-Authenticate": 'Basic realm="orbit-metrics"'},
             )
-        success, user_info = await auth_service.verify_credentials(username, password)
+        success, user_info = await auth_service.authenticate_basic(username, password)
         if success and user_info and has_permission(user_info, "metrics.read"):
             return user_info
 
