@@ -8,6 +8,7 @@
 ### Bug Fixes
 - **File indexing timeouts are reported to the uploader**: a file that times out during processing now shows `failed` with the timeout message in its status. Other errors show a generic message. ([#498](https://github.com/schmitech/orbit/issues/498), [#499](https://github.com/schmitech/orbit/pull/499))
 - **Reprocessed files no longer show an old error**: reprocessing a file now clears the error from its previous run, and a failure stores its error before marking the file `failed`. A status check no longer reports an earlier timeout as the cause of a new failure.
+- **Semantic chunking no longer misses splits on empty embeddings**: with `use_advanced` on, an all-zero embedding produced a `NaN` similarity, so topic boundaries near it could be missed. It now counts as no similarity (`0.0`). ([#501](https://github.com/schmitech/orbit/pull/501))
 
 ## [2.3.5] - 2026-12-21
 
