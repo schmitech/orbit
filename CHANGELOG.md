@@ -3,24 +3,22 @@
 ## [Unreleased]
 
 ### Security
-- **Metrics endpoints accepted a password without 2FA**: with `auth.two_factor` enabled, HTTP Basic on `/metrics`, `/metrics/json` and `/ws/metrics` let in accounts enrolled in 2FA, or in a `required_for_roles` role, on their password alone. These accounts are now refused and must use a session. ([GHSA-mqv8-x7rr-m2xh](https://github.com/schmitech/orbit/security/advisories/GHSA-mqv8-x7rr-m2xh))
-  - **Breaking:** a Prometheus scraper using such an account will get 401. Give it its own `auditor` account without 2FA. [Details](docs/authentication.md#two-factor-authentication-2fatotp)
-- **TOTP codes could be reused**: with `auth.two_factor` enabled, someone with an account's password and a current code could reuse that code to open more sessions, and simultaneous requests could complete one pending login several times. Each code, including the one that confirms enrollment, now works once, and each pending login creates one session. The new `mfa_used_totp` table is created at startup; no upgrade step. ([GHSA-9pqm-3gq6-v9cw](https://github.com/schmitech/orbit/security/advisories/GHSA-9pqm-3gq6-v9cw))
-- **Revoked API keys could still delete their files**: `DELETE /admin/conversations/{session_id}` deleted files without checking that the key was still active, unexpired and allowed for the caller. It now returns 401 before deleting anything, like `/api/files/*`.
-- **Conversation deletes ignored the login requirement**: `DELETE /admin/conversations/{session_id}` and `DELETE /admin/chat-history/{session_id}` accepted an API key alone even when `auth.require_authenticated_user`, or the adapter's `requires_authenticated_user`, requires a user. They now return 401 without a valid user token; an adapter that opts out still allows anonymous deletes. An invalid key on the chat-history route now returns 401 instead of 500.
-- **Query cache could return another caller's reply**: with `internal_services.cache.query_cache.enabled` on (the shipped default is off), two callers sending the same message to the same adapter within the TTL (30s by default) shared one cached reply, which could contain the first caller's conversation history. Entries are now reused only for the same API key, user and session, and streamed replies are no longer served to non-streaming requests. The cache is also off when `query_cache.enabled` is not set; it used to be on. ([GHSA-7wgm-pv9g-hm9x](https://github.com/schmitech/orbit/security/advisories/GHSA-7wgm-pv9g-hm9x))
+- **Metrics 2FA bypass**: HTTP Basic on the metrics endpoints now refuses accounts that have, or must have, 2FA. ([GHSA-mqv8-x7rr-m2xh](https://github.com/schmitech/orbit/security/advisories/GHSA-mqv8-x7rr-m2xh))
+  - **Breaking:** a Prometheus scraper using such an account gets 401; give it an `auditor` account without 2FA. [Details](docs/authentication.md#two-factor-authentication-2fatotp)
+- **TOTP code reuse**: each code now works once, and each pending login creates one session. ([GHSA-9pqm-3gq6-v9cw](https://github.com/schmitech/orbit/security/advisories/GHSA-9pqm-3gq6-v9cw))
+- **Query cache leak between callers**: cached replies are now reused only for the same API key, user and session. The cache is off unless `query_cache.enabled` is set. ([GHSA-7wgm-pv9g-hm9x](https://github.com/schmitech/orbit/security/advisories/GHSA-7wgm-pv9g-hm9x))
+- **Operator access to adapter credentials**: toggling or deleting an adapter now returns 422 if it would change anything else in the file, such as activating a hidden `auth` block. ([GHSA-3qg7-3r6w-vhq2](https://github.com/schmitech/orbit/security/advisories/GHSA-3qg7-3r6w-vhq2))
+- **Conversation deletes**: `DELETE /admin/conversations/{session_id}` now rejects revoked API keys before deleting files. It and `DELETE /admin/chat-history/{session_id}` now return 401 when a required user login is missing.
 
 ### Core Features
-- **SearchApi web search provider**: Added `searchapi` as an external search backend for Google results (`server/web_search/providers/searchapi.py`, registered in `registry.py`), with a disabled `web-search-searchapi` adapter. Requires `SEARCHAPI_API_KEY`. No default changes.
+- **SearchApi web search provider**: added `searchapi` for Google results, with a disabled `web-search-searchapi` adapter. Requires `SEARCHAPI_API_KEY`.
 
 ### Bug Fixes
-- **Query cache returned the wrong reply for changed requests**: with `query_cache.enabled` on, regenerating a reply, or repeating a message with another `language`, `source_language` or `target_language`, or with `return_audio`, within the TTL returned the earlier cached reply. Regenerating now always produces a new reply, languages are cached separately, and audio requests skip the cache.
-- **Deleting a conversation kept its messages for user-restricted keys**: with an API key limited by `allowed_user_ids` or `allowed_emails`, history was never cleared, although `DELETE /admin/conversations/{session_id}` reported success. The logged-in user is now passed along, so messages, and the vector chunks of the conversation's files, are deleted.
-- **Failed conversation deletes no longer report success**: `DELETE /admin/conversations/{session_id}` returned 200 when the messages could not be deleted, for example on a database error. It now returns 500; files already deleted stay deleted, and the request can be retried.
-- **File deletes and reprocessing for email-restricted keys**: with an API key limited by `allowed_emails`, the `/api/files` delete and reprocess routes could not resolve the key's adapter, so they used the global provider settings and could leave old vector chunks behind.
-- **File indexing timeouts are reported to the uploader**: a file that times out during processing now shows `failed` with the timeout message in its status. Other errors show a generic message. ([#498](https://github.com/schmitech/orbit/issues/498), [#499](https://github.com/schmitech/orbit/pull/499))
-- **Reprocessed files no longer show an old error**: reprocessing a file now clears the error from its previous run, and a failure stores its error before marking the file `failed`. A status check no longer reports an earlier timeout as the cause of a new failure.
-- **Semantic chunking no longer misses splits on empty embeddings**: with `use_advanced` on, an all-zero embedding produced a `NaN` similarity, so topic boundaries near it could be missed. It now counts as no similarity (`0.0`). ([#501](https://github.com/schmitech/orbit/pull/501))
+- **Query cache**: regenerated replies, language changes and audio requests no longer return an earlier cached reply.
+- **Conversation deletes**: messages are now deleted for user-restricted API keys, and a failed delete returns 500 instead of 200.
+- **Email-restricted API keys**: file delete and reprocess now use the key's adapter settings, so old vector chunks are no longer left behind.
+- **File processing status**: timeouts are now reported to the uploader, and reprocessing clears the previous error. ([#498](https://github.com/schmitech/orbit/issues/498), [#499](https://github.com/schmitech/orbit/pull/499))
+- **Semantic chunking**: all-zero embeddings no longer cause missed topic splits. ([#501](https://github.com/schmitech/orbit/pull/501))
 
 ## [2.3.5] - 2026-12-21
 

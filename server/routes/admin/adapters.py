@@ -181,6 +181,24 @@ def _require_admin_for_adapter_secrets(
             raise HTTPException(status_code=403, detail=detail)
 
 
+def _validate_line_edit(new_content: str, expected: list) -> None:
+    """Raise 422 unless a toggle or delete left exactly the `expected` adapters.
+
+    Rewriting or removing a line can end a multi-line quoted value and turn its
+    contents into live config: top-level keys (GHSA-95j5-cvrx-mpcq) or an auth
+    block and url (GHSA-3qg7-3r6w-vhq2). This applies to admins too, who would
+    otherwise activate what a non-admin hid in the file.
+    """
+    _validate_adapter_file_content(new_content)
+    entries = safe_load_bounded(new_content)["adapters"]
+    _adapter_leaves(entries, [_ADAPTER_MAX_NODES])  # rejects alias cycles and bombs, so `!=` below is bounded
+    if entries != expected:
+        raise HTTPException(
+            status_code=422,
+            detail="This edit would change more than the requested adapter setting; edit the file directly",
+        )
+
+
 @router.get("/adapters/capabilities", dependencies=[adapters_auth])
 async def get_adapter_capabilities(
     request: Request,
@@ -334,6 +352,10 @@ async def toggle_adapter_enabled(
     adapters_dir = _get_adapters_dir(request)
     file_path, lines, start, end = _locate_adapter_block_or_404(adapters_dir, adapter_name)
 
+    expected = yaml.safe_load("\n".join(lines))["adapters"]
+    index = next(i for i, a in enumerate(expected) if isinstance(a, dict) and a.get("name") == adapter_name)
+    expected[index] = {**expected[index], "enabled": bool(enabled)}
+
     enabled_str = "true" if enabled else "false"
     found_enabled = False
     for i in range(start, end):
@@ -350,9 +372,7 @@ async def toggle_adapter_enabled(
         lines.insert(start + 1, f"{indent}enabled: {enabled_str}")
 
     new_content = "\n".join(lines)
-    # Rewriting a line can end a multi-line quoted value and expose its contents
-    # as top-level keys, so check the whole result (GHSA-95j5-cvrx-mpcq).
-    _validate_adapter_file_content(new_content)
+    _validate_line_edit(new_content, expected)
     _write_adapter_config(file_path, new_content)
 
     state = "enabled" if enabled else "disabled"
@@ -1175,9 +1195,9 @@ async def delete_adapter(
                        "could not be located; edit the file directly."
             )
         new_content = "\n".join(lines[:start] + lines[end:])
-        # Removing lines can end a multi-line quoted value and expose its contents
-        # as top-level keys, so check the whole result (GHSA-95j5-cvrx-mpcq).
-        _validate_adapter_file_content(new_content)
+        expected = list(parsed["adapters"])
+        del expected[next(i for i, a in enumerate(expected) if isinstance(a, dict) and a.get("name") == adapter_name)]
+        _validate_line_edit(new_content, expected)
         _write_adapter_config(file_path, new_content)
     else:
         try:

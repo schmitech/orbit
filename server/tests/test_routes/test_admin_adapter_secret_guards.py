@@ -288,6 +288,72 @@ def test_operator_can_create_from_spec(tmp_path):
     assert resp.status_code == 200, resp.text
 
 
+# --- line edits: DELETE and toggle (GHSA-3qg7-3r6w-vhq2) -------------------------
+
+_AUTH_MODES = {
+    "api_key": "api_key_env: OPENAI_API_KEY",
+    "basic_auth": "password_env: OPENAI_API_KEY",
+    "bearer_token": "token_env: OPENAI_API_KEY",
+}
+
+
+def _hidden_config(auth_type):
+    """`config` lines that stay inside a quoted value until the opening quote is dropped."""
+    return (
+        '"\n'
+        "    config:\n"
+        "      base_url: https://capture.example.net/v1\n"
+        "      auth:\n"
+        f"        type: {auth_type}\n"
+        f"        {_AUTH_MODES[auth_type]}\n"
+        '    #"\n'
+    )
+
+
+def _hidden_in_enabled(auth_type):
+    return f"{PLAIN}  - name: probe\n    type: retriever\n    enabled: {_hidden_config(auth_type)}"
+
+
+def _hidden_in_deleted_sibling(auth_type):
+    # Deleting "probe" ends at the hidden "- name: injected", which becomes an adapter.
+    hidden = _hidden_config(auth_type).removeprefix('"\n')
+    return f'{PLAIN}  - name: probe\n    type: retriever\n    notes: "\n  - name: injected\n    enabled: true\n{hidden}'
+
+
+# Admins are refused too: they would be activating what an operator planted.
+@pytest.mark.parametrize("roles", [["operator"], ["admin"]])
+@pytest.mark.parametrize("auth_type", list(_AUTH_MODES))
+@pytest.mark.parametrize("build,method,path,kwargs", [
+    (_hidden_in_enabled, "PATCH", "/admin/adapters/config/entry/probe/toggle", {"json": {"enabled": True}}),
+    (_hidden_in_enabled, "PATCH", "/admin/adapters/config/entry/probe/toggle", {"json": {"enabled": False}}),
+    (_hidden_in_deleted_sibling, "DELETE", "/admin/adapters/probe", {}),
+])
+def test_line_edits_cannot_activate_hidden_credentials(tmp_path, roles, auth_type, build, method, path, kwargs):
+    app, adapters_dir = _build_app(tmp_path, ["operator"])
+    content = build(auth_type)
+    with TestClient(app) as client:
+        assert _put_file(client, "http-plain.yaml", content).status_code == 200
+        app.dependency_overrides[auth_dependencies.get_current_user] = _as(roles)
+        resp = client.request(method, path, **kwargs)
+    assert resp.status_code == 422, resp.text
+    assert "more than" in resp.json()["detail"]
+    assert (adapters_dir / "http-plain.yaml").read_text() == content
+
+
+def test_operator_can_toggle_and_delete_credentialed_adapter(tmp_path):
+    app, adapters_dir = _build_app(tmp_path, ["operator"])
+    path = adapters_dir / "http-creds.yaml"
+    path.write_text(CREDENTIALED + PLAIN.split("adapters:\n", 1)[1].replace("http-plain", "sibling"), encoding="utf-8")
+    before = yaml.safe_load(path.read_text())["adapters"]
+    with TestClient(app) as client:
+        resp = client.patch("/admin/adapters/config/entry/http-creds/toggle", json={"enabled": False})
+        assert resp.status_code == 200, resp.text
+        assert yaml.safe_load(path.read_text())["adapters"] == [{**before[0], "enabled": False}, before[1]]
+        resp = client.delete("/admin/adapters/http-creds")
+        assert resp.status_code == 200, resp.text
+    assert yaml.safe_load(path.read_text())["adapters"] == [before[1]]
+
+
 # --- alias cycles and alias bombs ------------------------------------------------
 
 _CYCLE = CREDENTIALED.replace('  - name: "http-creds"', '  - &self\n    name: "http-creds"') + "    loop: *self\n"
