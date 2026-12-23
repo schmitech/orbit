@@ -654,3 +654,228 @@ def test_cli_reports_invalid_limit_and_transport_error_without_traceback(
     monkeypatch.setattr(mod.StreamableHTTPMCPClient, "_post", boom)
     assert mod.main(["--config", str(CONFIG_PATH)]) == 1
     assert "upstream unavailable" in capsys.readouterr().err
+
+
+def test_parse_ladders_summary_extracts_bounded_metadata() -> None:
+    raw = json.dumps(
+        {
+            "ladders": [
+                {
+                    "slug": "public",
+                    "name": "Public ladder",
+                    "kind": "public",
+                    "status": "open",
+                    "theater": "armor",
+                    "rules_version": "s3.0.1",
+                    "enrolled": 500,
+                    "description_md": "very long markdown ignored",
+                },
+                {"slug": "", "name": "skip-empty"},
+                "not-a-dict",
+            ]
+        }
+    )
+    rows = mod.parse_ladders_summary(raw)
+    assert rows == [
+        {
+            "slug": "public",
+            "name": "Public ladder",
+            "kind": "public",
+            "status": "open",
+            "theater": "armor",
+            "rules_version": "s3.0.1",
+            "enrolled": 500,
+        }
+    ]
+    assert mod.parse_ladders_summary("not json") == []
+    assert mod.parse_ladders_summary(json.dumps({"ladders": "bad"})) == []
+
+
+def test_summarize_standings_ladder_and_cup_shapes() -> None:
+    ladder_payload = json.dumps(
+        {
+            "updated_at": 1000,
+            "entries": [
+                {
+                    "rank": 1,
+                    "rank_delta": 2,
+                    "bot": "alpha-bot",
+                    "version": "v4",
+                    "agent": "codex",
+                    "model": "gpt-x",
+                    "house": False,
+                    "score": 1800,
+                    "rating": 1850,
+                    "rd": 30,
+                    "games": 100,
+                    "wins": 70,
+                    "losses": 20,
+                    "draws": 10,
+                },
+                {
+                    "rank": 2,
+                    "rank_delta": 0,
+                    "bot": "house-starter",
+                    "version": "v1",
+                    "house": True,
+                    "score": 1200,
+                    "rating": 1250,
+                    "rd": 25,
+                    "games": 200,
+                    "wins": 50,
+                    "losses": 130,
+                    "draws": 20,
+                },
+                {"rank": 3, "bot": ""},
+            ],
+        }
+    )
+    ladder = mod.summarize_standings(ladder_payload, top=1, bot="alpha-bot")
+    assert ladder is not None
+    assert ladder["source"] == "ladder"
+    assert ladder["slug"] == "public"
+    assert ladder["theater"] == "armor"
+    assert ladder["total_entries"] == 2
+    assert len(ladder["top"]) == 1
+    assert ladder["top"][0]["rank_delta"] == 2
+    assert ladder["bot_entry"]["bot"] == "alpha-bot"
+    assert ladder["baseline_entry"]["bot"] == "house-starter"
+    assert ladder["delta_vs_baseline"] == 600
+
+    cup_payload = json.dumps(
+        {
+            "slug": "air",
+            "name": "Air",
+            "theater": "air",
+            "status": "open",
+            "rules_version": "air-s1.0.0-proto.6",
+            "enrolled": 62,
+            "standings": [
+                {
+                    "rank": 1,
+                    "bot": "miona-air",
+                    "version": "v10",
+                    "house": False,
+                    "qualified": True,
+                    "score": 1957,
+                    "rating": 2038,
+                    "rd": 40,
+                    "games": 222,
+                    "wins": 203,
+                    "losses": 3,
+                    "draws": 16,
+                }
+            ],
+        }
+    )
+    cup = mod.summarize_standings(cup_payload, top=5, bot="missing-bot")
+    assert cup is not None
+    assert cup["source"] == "cup"
+    assert cup["slug"] == "air"
+    assert cup["theater"] == "air"
+    assert cup["rules_version"] == "air-s1.0.0-proto.6"
+    assert cup["top"][0]["qualified"] is True
+    assert cup["bot_entry"] is None
+    assert cup["delta_vs_baseline"] is None
+
+    assert mod.summarize_standings("{bad json") is None
+    assert mod.summarize_standings(json.dumps({"other": []})) is None
+    with pytest.raises(ValueError, match="top must be between 1 and"):
+        mod.summarize_standings(ladder_payload, top=0)
+
+
+def test_run_probe_queries_get_ladder_and_get_cup_and_enriches_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeClient:
+        def __init__(self, url: str, timeout: int, api_key: str | None = None) -> None:
+            self.url = url
+
+        def initialize(self) -> dict[str, Any]:
+            return {"serverInfo": {"name": "battle.training", "version": "0.1.0"}}
+
+        def list_tools(self) -> list[dict[str, Any]]:
+            return [
+                {"name": name}
+                for name in ("list_ladders", "get_ladder", "get_cup", "list_matches", "get_bot")
+            ]
+
+        def call_read_only_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            calls.append((name, arguments))
+            if name == "list_ladders":
+                payload = {
+                    "ladders": [
+                        {
+                            "slug": "public",
+                            "name": "Public ladder",
+                            "kind": "public",
+                            "status": "open",
+                            "theater": "armor",
+                            "rules_version": "s3.0.1",
+                            "enrolled": 500,
+                        }
+                    ]
+                }
+            elif name == "get_ladder":
+                payload = {
+                    "entries": [
+                        {"rank": 1, "bot": "top-bot", "version": "v2", "rating": 1900, "games": 50},
+                        {"rank": 2, "bot": "house-starter", "version": "v1", "rating": 1200, "games": 100},
+                    ]
+                }
+            elif name == "get_cup":
+                payload = {
+                    "slug": arguments["slug"],
+                    "name": "Air",
+                    "theater": "air",
+                    "status": "open",
+                    "rules_version": "air-s1.0.0-proto.6",
+                    "enrolled": 62,
+                    "standings": [
+                        {"rank": 1, "bot": "jet-bot", "version": "v1", "rating": 1700, "qualified": True}
+                    ],
+                }
+            elif name == "list_matches":
+                payload = {"matches": []}
+            else:
+                payload = {"name": arguments.get("name")}
+            return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
+
+    ladder_report = mod.run_probe(config_path=CONFIG_PATH, bot="top-bot", standings=True, top=1)
+    assert ("get_ladder", {}) in calls
+    s = ladder_report["standings_summary"]
+    assert s["rules_version"] == "s3.0.1"
+    assert s["enrolled"] == 500
+    assert s["delta_vs_baseline"] == 700
+    assert len(s["top"]) == 1
+
+    calls.clear()
+    cup_report = mod.run_probe(config_path=CONFIG_PATH, bot="jet-bot", cup="air", top=3)
+    assert ("get_cup", {"slug": "air"}) in calls
+    assert not any(name == "get_ladder" for name, _ in calls)
+    assert cup_report["standings_summary"]["source"] == "cup"
+    assert cup_report["standings_summary"]["bot_entry"]["bot"] == "jet-bot"
+
+
+def test_run_probe_standings_missing_tool_and_cli_mock(capsys: pytest.CaptureFixture[str]) -> None:
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--standings", "--bot", "demo-bot", "--top", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "Standings (public, armor): 3 entries" in out
+    assert "Bot standing:" in out
+    assert "Delta vs house-starter: +340 rating" in out
+
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--cup", "air", "--json"]) == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["standings_summary"]["source"] == "cup"
+    assert parsed["standings_summary"]["slug"] == "air"
+
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--top", "0"]) == 1
+    assert "top must be between 1 and" in capsys.readouterr().err
+
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--cup", "   "]) == 1
+    assert "--cup requires a non-empty ladder or cup slug" in capsys.readouterr().err
+

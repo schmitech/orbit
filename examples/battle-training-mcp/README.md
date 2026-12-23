@@ -2,7 +2,7 @@
 
 This example verifies ORBIT's opt-in `battle-training` entry in `config/mcp_clients.yaml` against the hosted Streamable HTTP MCP endpoint (`https://api.battle.training/mcp`).
 
-Read-only ladder and match telemetry works without an API key. All tool calls in this script are constrained to an explicit read-only allowlist (`list_ladders`, `get_ladder`, `list_matches`).
+Read-only ladder and match telemetry works without an API key. All tool calls in this script are constrained to an explicit read-only allowlist (`list_ladders`, `get_ladder`, `get_cup`, `list_matches`, `get_bot`, `get_live`, `get_match`).
 
 ## Quick Start
 
@@ -74,3 +74,16 @@ python examples/battle-training-mcp/battle_training_mcp.py --bot selfgain --limi
 When `--bot` is supplied, `bot_summary` aggregates those completed sets from that bot's side: sets and games won/lost/drawn, fires, hits, accuracy, damage dealt and taken, units lost and killed, refused orders, blocked ticks, timeouts and exceptions. In text mode each detail prints a compact `Detail:` line followed by `Bot summary:`. In mock mode `--details` uses deterministic sample details so the behavior can be tested offline.
 
 If the server does not advertise `get_match`, the probe still succeeds and returns empty `match_details`; a tool error from `get_match` keeps the existing fail-closed behavior (exit status 1, empty stdout).
+
+### Ladder and cup standings
+
+Pass `--standings` to query `get_ladder` for the public Armor ladder, or `--cup <slug>` (for example `air`, `space`, or `silent-service`) to query `get_cup`. Use `--top <N>` (1–50, default 5) to control how many top entries are returned. When `--bot` is provided, the summary includes `bot_entry` and `delta_vs_baseline` relative to `house-starter` when both are present.
+
+```bash
+python examples/battle-training-mcp/battle_training_mcp.py --standings --top 5 --bot house-starter
+python examples/battle-training-mcp/battle_training_mcp.py --cup air --top 5 --json
+python examples/battle-training-mcp/battle_training_mcp.py --mock --standings --bot demo-bot --json
+```
+
+In text mode each entry prints a compact `Standing:` line, followed by `Bot standing:` and `Delta vs house-starter:` when available. If `get_ladder` lacks metadata fields like `rules_version` or `enrolled`, the probe fills them from the `list_ladders` response when present.
+
