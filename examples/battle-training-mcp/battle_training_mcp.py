@@ -30,10 +30,14 @@ PROTOCOL_VERSION = "2025-03-26"
 CLIENT_NAME = "orbit-battle-training-example"
 CLIENT_VERSION = "1.0.0"
 
-READ_ONLY_TOOLS = frozenset({"list_ladders", "get_ladder", "list_matches", "get_bot", "get_live", "get_match"})
+READ_ONLY_TOOLS = frozenset(
+    {"list_ladders", "get_ladder", "get_cup", "list_matches", "get_bot", "get_live", "get_match"}
+)
+BASELINE_BOT = "house-starter"
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_ERROR_BYTES = 4_096
 MAX_DETAIL_MATCHES = 10
+MAX_STANDINGS_TOP = 50
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "mcp_clients.yaml"
 
@@ -614,6 +618,184 @@ def summarize_versions(matches: list[dict[str, Any]], bot: str) -> list[dict[str
     return list(groups.values())
 
 
+def parse_ladders_summary(text: str) -> list[dict[str, Any]]:
+    """Extract compact ladder metadata from a list_ladders JSON payload."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("ladders"), list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in data["ladders"]:
+        if not isinstance(item, dict):
+            continue
+        slug = _safe_text(item.get("slug")).strip()
+        if not slug:
+            continue
+        rows.append(
+            {
+                "slug": slug,
+                "name": _safe_text(item.get("name")),
+                "kind": _safe_text(item.get("kind")),
+                "status": _safe_text(item.get("status")),
+                "theater": _safe_text(item.get("theater")),
+                "rules_version": _safe_text(item.get("rules_version")),
+                "enrolled": _safe_int(item.get("enrolled")),
+            }
+        )
+    return rows
+
+
+def _normalize_standing_entry(row: Any) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    bot_name = _safe_text(row.get("bot")).strip()
+    if not bot_name:
+        return None
+    entry: dict[str, Any] = {
+        "rank": _safe_int(row.get("rank")),
+        "bot": bot_name,
+        "version": _safe_text(row.get("version")),
+        "agent": _safe_text(row.get("agent")),
+        "model": _safe_text(row.get("model")),
+        "house": row.get("house") is True,
+        "score": _safe_int(row.get("score")),
+        "rating": _safe_int(row.get("rating")),
+        "rd": _safe_int(row.get("rd")),
+        "games": _safe_int(row.get("games")),
+        "wins": _safe_int(row.get("wins")),
+        "losses": _safe_int(row.get("losses")),
+        "draws": _safe_int(row.get("draws")),
+    }
+    if "rank_delta" in row:
+        entry["rank_delta"] = _safe_int(row.get("rank_delta"))
+    if isinstance(row.get("qualified"), bool):
+        entry["qualified"] = row["qualified"]
+    return entry
+
+
+def summarize_standings(
+    text: str,
+    top: int = 5,
+    bot: str | None = None,
+    slug: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse get_ladder (entries) or get_cup (standings) into bounded standings telemetry."""
+    if not (1 <= top <= MAX_STANDINGS_TOP):
+        raise ValueError(f"top must be between 1 and {MAX_STANDINGS_TOP}")
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    is_cup = isinstance(data.get("standings"), list)
+    raw_rows = data.get("standings") if is_cup else data.get("entries")
+    if not isinstance(raw_rows, list):
+        return None
+
+    entries = [row for row in (_normalize_standing_entry(item) for item in raw_rows) if row is not None]
+    target_bot = bot.strip() if isinstance(bot, str) and bot.strip() else None
+
+    bot_entry = next((e for e in entries if e["bot"] == target_bot), None) if target_bot else None
+    baseline_entry = next((e for e in entries if e["bot"] == BASELINE_BOT), None)
+
+    delta_vs_baseline: int | None = None
+    if (
+        bot_entry is not None
+        and baseline_entry is not None
+        and bot_entry["rating"] is not None
+        and baseline_entry["rating"] is not None
+    ):
+        delta_vs_baseline = bot_entry["rating"] - baseline_entry["rating"]
+
+    summary: dict[str, Any] = {
+        "source": "cup" if is_cup else "ladder",
+        "slug": _safe_text(data.get("slug")) or (slug.strip() if slug else "public"),
+        "name": _safe_text(data.get("name")) or ("Public ladder" if not is_cup else ""),
+        "theater": _safe_text(data.get("theater")) or ("armor" if not is_cup else ""),
+        "status": _safe_text(data.get("status")),
+        "rules_version": _safe_text(data.get("rules_version")),
+        "enrolled": _safe_int(data.get("enrolled")),
+        "total_entries": len(entries),
+        "top": entries[:top],
+        "bot_entry": bot_entry,
+        "baseline_entry": baseline_entry,
+        "delta_vs_baseline": delta_vs_baseline,
+    }
+    return summary
+
+
+def build_mock_standings(top: int, bot: str | None = None, cup: str | None = None) -> dict[str, Any]:
+    """Build deterministic mock standings matching get_ladder / get_cup shapes."""
+    focal = bot.strip() if isinstance(bot, str) and bot.strip() else "demo-bot"
+    is_cup = bool(cup)
+    rows = [
+        {
+            "rank": 1,
+            "bot": focal,
+            "version": "v2",
+            "agent": "orbit-demo",
+            "model": "demo-model",
+            "house": False,
+            "score": 1540,
+            "rating": 1590,
+            "rd": 40,
+            "games": 40,
+            "wins": 26,
+            "losses": 9,
+            "draws": 5,
+        },
+        {
+            "rank": 2,
+            "bot": "hunter",
+            "version": "v1",
+            "agent": "",
+            "model": "",
+            "house": True,
+            "score": 1410,
+            "rating": 1460,
+            "rd": 35,
+            "games": 60,
+            "wins": 30,
+            "losses": 22,
+            "draws": 8,
+        },
+        {
+            "rank": 3,
+            "bot": BASELINE_BOT,
+            "version": "v1",
+            "agent": "",
+            "model": "",
+            "house": True,
+            "score": 1200,
+            "rating": 1250,
+            "rd": 30,
+            "games": 80,
+            "wins": 24,
+            "losses": 44,
+            "draws": 12,
+        },
+    ]
+    if is_cup:
+        payload: dict[str, Any] = {
+            "slug": cup,
+            "name": f"Mock {cup}",
+            "theater": cup if cup in {"air", "space", "sub"} else "armor",
+            "status": "open",
+            "rules_version": "mock-s1.0.0",
+            "enrolled": len(rows),
+            "standings": [{**row, "qualified": True} for row in rows],
+        }
+    else:
+        payload = {"entries": [{**row, "rank_delta": 0} for row in rows]}
+    parsed = summarize_standings(json.dumps(payload), top=top, bot=bot, slug=cup)
+    assert parsed is not None
+    return parsed
+
+
 def build_mock_details(bot: str | None, limit: int) -> list[dict[str, Any]]:
     focal = bot or "house-starter"
     details: list[dict[str, Any]] = []
@@ -685,6 +867,9 @@ def build_mock_report(
     limit: int,
     details: bool = False,
     by_version: bool = False,
+    standings: bool = False,
+    cup: str | None = None,
+    top: int = 5,
 ) -> dict[str, Any]:
     """Return a deterministic offline payload for CI and local smoke tests."""
     sample_matches = [
@@ -725,6 +910,8 @@ def build_mock_report(
         report["match_details"] = mock_details
         report["bot_summary"] = summarize_bot_details(mock_details, bot or "house-starter")
         report["details_truncated"] = False
+    if standings or cup:
+        report["standings_summary"] = build_mock_standings(top=top, bot=bot, cup=cup)
     return report
 
 
@@ -737,17 +924,36 @@ def run_probe(
     api_key: str | None = None,
     details: bool = False,
     by_version: bool = False,
+    standings: bool = False,
+    cup: str | None = None,
+    top: int = 5,
 ) -> dict[str, Any]:
     """Load ORBIT's battle-training config entry and run a read-only MCP telemetry probe."""
     if not (1 <= limit <= 50):
         raise ValueError("limit must be between 1 and 50")
+
+    if not (1 <= top <= MAX_STANDINGS_TOP):
+        raise ValueError(f"top must be between 1 and {MAX_STANDINGS_TOP}")
+
+    cup_slug = cup.strip() if isinstance(cup, str) else None
+    if cup is not None and not cup_slug:
+        raise ValueError("--cup requires a non-empty ladder or cup slug")
 
     if by_version and (not bot or not bot.strip()):
         raise ValueError("--by-version requires --bot")
 
     entry = load_orbit_server_entry(config_path)
     if mock:
-        return build_mock_report(entry, bot=bot, limit=limit, details=details, by_version=by_version)
+        return build_mock_report(
+            entry,
+            bot=bot,
+            limit=limit,
+            details=details,
+            by_version=by_version,
+            standings=standings,
+            cup=cup_slug,
+            top=top,
+        )
 
     client = StreamableHTTPMCPClient(
         url=entry.url,
@@ -759,9 +965,9 @@ def run_probe(
     tool_names = [str(tool.get("name", "")) for tool in tools if isinstance(tool, dict)]
     available_ro = sorted(name for name in tool_names if name in READ_ONLY_TOOLS)
 
-    ladders_preview = ""
+    ladders_text = ""
     if "list_ladders" in available_ro:
-        ladders_preview = extract_tool_text(client.call_read_only_tool("list_ladders", {}))[:400]
+        ladders_text = extract_tool_text(client.call_read_only_tool("list_ladders", {}))
 
     matches_text = ""
     if "list_matches" in available_ro:
@@ -792,7 +998,7 @@ def run_probe(
         },
         "tool_count": len(tool_names),
         "read_only_tools_available": available_ro,
-        "ladders_preview": ladders_preview,
+        "ladders_preview": ladders_text[:400],
         "matches_preview": matches_text[:400],
         "match_summaries": summaries,
         "bot_preview": bot_preview,
@@ -800,6 +1006,24 @@ def run_probe(
     }
     if by_version and bot:
         report["version_summaries"] = summarize_versions(matches, bot)
+    if standings or cup_slug:
+        if cup_slug and "get_cup" in available_ro:
+            raw_standings = extract_tool_text(client.call_read_only_tool("get_cup", {"slug": cup_slug}))
+            parsed_standings = summarize_standings(raw_standings, top=top, bot=bot, slug=cup_slug)
+        elif not cup_slug and "get_ladder" in available_ro:
+            raw_standings = extract_tool_text(client.call_read_only_tool("get_ladder", {}))
+            parsed_standings = summarize_standings(raw_standings, top=top, bot=bot)
+        else:
+            parsed_standings = None
+        if parsed_standings is not None:
+            ladders = parse_ladders_summary(ladders_text)
+            if ladders and not parsed_standings["rules_version"]:
+                match_ladder = next((row for row in ladders if row["slug"] == parsed_standings["slug"]), None)
+                if match_ladder:
+                    parsed_standings["rules_version"] = match_ladder["rules_version"]
+                    parsed_standings["status"] = parsed_standings["status"] or match_ladder["status"]
+                    parsed_standings["enrolled"] = parsed_standings["enrolled"] or match_ladder["enrolled"]
+        report["standings_summary"] = parsed_standings
     if details:
         completed = [row for row in summaries if row.get("status") == "done" and row.get("id")]
         considered = completed[:MAX_DETAIL_MATCHES]
@@ -832,6 +1056,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Group completed sets in list_matches by the selected bot's version (requires --bot)",
     )
+    parser.add_argument(
+        "--standings",
+        action="store_true",
+        help="Query get_ladder (or get_cup with --cup) and summarize top entries and baseline delta",
+    )
+    parser.add_argument(
+        "--cup",
+        type=str,
+        default=None,
+        help="Query get_cup for a specific ladder/cup slug (e.g. air, space, silent-service)",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=5,
+        help=f"Number of top entries to include in standings output (1-{MAX_STANDINGS_TOP})",
+    )
     parser.add_argument("--mock", action="store_true", help="Run offline without network calls")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
     return parser
@@ -849,6 +1090,9 @@ def main(argv: list[str] | None = None) -> int:
             api_key=os.environ.get("BATTLE_TRAINING_API_KEY"),
             details=args.details,
             by_version=args.by_version,
+            standings=args.standings,
+            cup=args.cup,
+            top=args.top,
         )
     except (
         MCPToolError,
@@ -875,6 +1119,21 @@ def main(argv: list[str] | None = None) -> int:
                 print("Match:", json.dumps(row))
         elif report["matches_preview"]:
             print(f"Matches: {report['matches_preview'][:220]}")
+        if "standings_summary" in report:
+            standings_info = report["standings_summary"]
+            if not standings_info:
+                print("Standings: unavailable")
+            else:
+                print(
+                    f"Standings ({standings_info['slug']}, {standings_info['theater'] or 'unknown'}): "
+                    f"{standings_info['total_entries']} entries"
+                )
+                for row in standings_info["top"]:
+                    print("Standing:", json.dumps(row))
+                if standings_info["bot_entry"] is not None:
+                    print("Bot standing:", json.dumps(standings_info["bot_entry"]))
+                if standings_info["delta_vs_baseline"] is not None:
+                    print(f"Delta vs {BASELINE_BOT}: {standings_info['delta_vs_baseline']:+d} rating")
         if "version_summaries" in report:
             if not report["version_summaries"]:
                 print("Version summary: no completed sets with version data")
