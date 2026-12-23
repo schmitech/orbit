@@ -281,3 +281,63 @@ async def test_process_file_uses_upload_time_encryption_decision(encrypted_servi
     assert len(chunks) > 0
     for chunk in chunks:
         assert json.loads(chunk['chunk_metadata']).get('encrypted') is True
+
+
+# ---------------------------------------------------------------------------
+# Stale error metadata across reprocess (follow-up to PR #499 / issue #498)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_reprocess_replaces_previous_timeout_error(service, monkeypatch):
+    file_id = await service.quick_upload(FILE_DATA, FILENAME, MIME_TYPE, API_KEY)
+
+    async def _times_out(*args, **kwargs):
+        raise TimeoutError("simulated timeout")
+
+    monkeypatch.setattr(service, "_extract_content", _times_out)
+    await service.process_file_content(file_id, FILE_DATA, FILENAME, MIME_TYPE, API_KEY)
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(service, "_extract_content", _boom)
+
+    # Every write that marks the file failed must see the new error already stored
+    seen_errors = []
+    original_update_status = service.metadata_store.update_processing_status
+
+    async def _record_status(fid, status, *args, **kwargs):
+        if status == 'failed':
+            info = await service.metadata_store.get_file_info(fid)
+            seen_errors.append(info['metadata'].get('error'))
+        return await original_update_status(fid, status, *args, **kwargs)
+
+    monkeypatch.setattr(service.metadata_store, "update_processing_status", _record_status)
+
+    await service.reprocess_file(file_id, API_KEY)
+
+    assert seen_errors == ["provider exploded"]
+    file_info = await service.metadata_store.get_file_info(file_id)
+    assert file_info['processing_status'] == 'failed'
+    assert file_info['metadata']['error'] == "provider exploded"
+
+
+@pytest.mark.asyncio
+async def test_reprocess_clears_previous_error_on_success(service, monkeypatch):
+    file_id = await service.quick_upload(FILE_DATA, FILENAME, MIME_TYPE, API_KEY)
+
+    original_extract = service._extract_content
+
+    async def _times_out(*args, **kwargs):
+        raise TimeoutError("simulated timeout")
+
+    monkeypatch.setattr(service, "_extract_content", _times_out)
+    await service.process_file_content(file_id, FILE_DATA, FILENAME, MIME_TYPE, API_KEY)
+
+    monkeypatch.setattr(service, "_extract_content", original_extract)
+    await service.reprocess_file(file_id, API_KEY)
+
+    file_info = await service.metadata_store.get_file_info(file_id)
+    assert file_info['processing_status'] == 'completed'
+    assert file_info['metadata'].get('error') is None
+    assert file_info['metadata'].get('failed_at') is None

@@ -999,14 +999,8 @@ class FileProcessingService:
             error_message = str(e)
             logger.error(f"Error processing file content for {file_id}: {error_message}")
 
-            # Update status to failed with error details
-            await self.metadata_store.update_processing_status(
-                file_id,
-                'failed',
-                chunk_count=0
-            )
-
-            # Store error message in file metadata for user feedback
+            # Store the error before marking the file failed, so a status poll
+            # never pairs 'failed' with an older error from a previous run
             try:
                 await self.metadata_store.update_file_metadata(
                     file_id,
@@ -1014,6 +1008,12 @@ class FileProcessingService:
                 )
             except Exception as meta_error:  # noqa: BLE001 - best-effort error-metadata write on an already-failed background task
                 logger.warning(f"Failed to store error metadata for {file_id}: {meta_error}")
+
+            await self.metadata_store.update_processing_status(
+                file_id,
+                'failed',
+                chunk_count=0
+            )
 
             # Don't raise - let background task complete gracefully
             # The file is now marked as "failed" so users can see the error
@@ -2045,7 +2045,9 @@ class FileProcessingService:
         # Remove previously-extracted chunks so re-processing does not duplicate them
         await self._delete_file_chunks(file_id, api_key, current_user_id=current_user_id)
 
-        # Reset status and re-run extraction/chunking/indexing with live providers
+        # Clear any error from a previous run, reset status, and re-run
+        # extraction/chunking/indexing with live providers
+        await self.metadata_store.update_file_metadata(file_id, {'error': None, 'failed_at': None})
         await self.metadata_store.update_processing_status(file_id, 'processing', chunk_count=0)
         await self.process_file_content(
             file_id=file_id,
