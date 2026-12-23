@@ -1459,7 +1459,9 @@ changing your own password):
 2. `POST /auth/login/2fa` with that `pending_token` and a TOTP or recovery
    code completes the login and returns a real session token. This is rate
    limited independently of the password-login buckets (`auth.two_factor.rate_limit`),
-   since a 6-digit code has much lower entropy than a password.
+   since a 6-digit code has much lower entropy than a password. Each TOTP
+   code works once, including the one used to confirm enrollment: to sign in
+   again straight away, wait for the app's next code.
 3. Optionally pass `remember_device: true` to receive a `device_token` in the
    response - present it as the `X-Device-Token` header on a future
    `POST /auth/login` from the same device to skip the second factor until it

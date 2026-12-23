@@ -13,6 +13,7 @@ Orbit uses SQLite as an alternative backend to MongoDB for data persistence. The
 - `admin_ip_rules` - CIDR ranges allowed to reach `/admin/*` and admin-scoped `/auth/*` routes
 - `user_mfa` - Per-user TOTP (2FA) enrollment, recovery codes, and remembered devices
 - `mfa_pending` - Short-lived intermediate tokens for a login awaiting its second factor
+- `mfa_used_totp` - TOTP codes already used, so each is accepted only once
 - `api_keys` - API keys for authentication
 - `system_prompts` - System prompts for chat
 - `tool_skills` - Admin-authored procedural playbooks bound to MCP tools
@@ -184,6 +185,25 @@ CREATE TABLE IF NOT EXISTS mfa_pending (
 
 **Indexes:**
 - `idx_mfa_pending_token` unique on `token` — created by `AuthService.initialize()`
+
+---
+
+### mfa_used_totp
+
+TOTP time steps each user has already used, so a code is accepted only once.
+
+```sql
+CREATE TABLE IF NOT EXISTS mfa_used_totp (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    time_step INTEGER NOT NULL
+)
+```
+
+**Fields:**
+- `id` (TEXT, PK): `<user_id>:<time_step>`; a second use of the same code fails on this key
+- `user_id` (TEXT): The user who submitted the code
+- `time_step` (INTEGER): The code's 30-second step since the Unix epoch. Old steps are deleted when the user's next code is accepted
 
 ---
 
@@ -1174,6 +1194,9 @@ chmod 600 orbit.db  # Owner read/write only
 ---
 
 ## Version History
+
+- **Unreleased**: Single-use TOTP codes (matches Postgres; GHSA-9pqm-3gq6-v9cw)
+  - Added the `mfa_used_totp` table. It is created at startup, so existing databases need no manual step
 
 - **v2.3.3** (2026-12-18): Authorization version (matches Postgres v2.3.3; GHSA-gv84-pf58-vjf8)
   - Added `users.authz_version` and `sessions.authz_version`. A role change increments the user's version in the same write; a session stores the version it was created under and is rejected once they differ. Delegated user-management changes apply only while the target still has the version they were checked against

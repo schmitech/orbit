@@ -24,8 +24,9 @@ from typing import Any, Optional
 
 import pyotp
 import qrcode
+from pyotp.utils import strings_equal
 
-from services.database_service import DatabaseService
+from services.database_service import DatabaseDuplicateKeyError, DatabaseService
 from services.file_storage.encryption import FileEncryptor
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ class MfaService:
     """Manages per-user TOTP enrollment, verification, and recovery codes."""
 
     COLLECTION = "user_mfa"
+    USED_TOTP_COLLECTION = "mfa_used_totp"
 
     def __init__(self, config: dict[str, Any], database_service: DatabaseService):
         self.config = config
@@ -165,7 +167,7 @@ class MfaService:
             return None
 
         secret = self._decrypt_secret(str(user_id), record["totp_secret_encrypted"])
-        if not pyotp.TOTP(secret).verify(code, valid_window=1):
+        if not await self._consume_totp(user_id, secret, code):
             return None
 
         recovery_codes = _generate_recovery_codes(self.recovery_codes_count)
@@ -185,12 +187,51 @@ class MfaService:
         return recovery_codes
 
     async def verify_totp(self, user_id: str, code: str) -> bool:
-        """Verify a 6-digit TOTP code against the user's confirmed secret."""
+        """Verify a 6-digit TOTP code against the user's confirmed secret.
+
+        Consumes the code: it is accepted once, then refused.
+        """
         record = await self.get_record(user_id)
         if not record or not record.get("enabled"):
             return False
         secret = self._decrypt_secret(str(user_id), record["totp_secret_encrypted"])
-        return pyotp.TOTP(secret).verify(code, valid_window=1)
+        return await self._consume_totp(user_id, secret, code)
+
+    async def _consume_totp(self, user_id: str, secret: str, code: str) -> bool:
+        """Accept a code from the current time step or one either side, once
+        per user and step (RFC 6238 section 5.2).
+
+        The row id is the user and step, so of several concurrent requests
+        with the same code only one insert succeeds, on every backend.
+        """
+        totp = pyotp.TOTP(secret)
+        current_step = totp.timecode(datetime.now(UTC))
+        step = next(
+            (s for s in range(current_step - 1, current_step + 2) if strings_equal(code, totp.generate_otp(s))),
+            None,
+        )
+        if step is None:
+            return False
+
+        user_id = str(user_id)
+        try:
+            inserted = await self.database.insert_one(
+                self.USED_TOTP_COLLECTION,
+                {"_id": f"{user_id}:{step}", "user_id": user_id, "time_step": step},
+            )
+        except DatabaseDuplicateKeyError:
+            logger.warning(f"Refused reuse of a TOTP code for user {user_id}")
+            return False
+        if not inserted:
+            return False
+
+        # Steps this old can no longer match; the margin allows for clock
+        # differences between servers.
+        await self.database.delete_many(
+            self.USED_TOTP_COLLECTION,
+            {"user_id": user_id, "time_step": {"$lt": current_step - 10}},
+        )
+        return True
 
     async def verify_recovery_code(self, user_id: str, code: str) -> bool:
         """Consume one recovery code. Each code is valid for exactly one use.
@@ -283,4 +324,9 @@ class MfaService:
         so a subsequent re-enrollment starts clean.
         """
         deleted = await self.database.delete_one(self.collection_name, {"user_id": str(user_id)})
+        if deleted:
+            # Used steps belong to the old secret; left behind, they could
+            # refuse the first code of an immediate re-enrollment. If the
+            # delete failed, the secret is still live and needs them.
+            await self.database.delete_many(self.USED_TOTP_COLLECTION, {"user_id": str(user_id)})
         return bool(deleted)

@@ -996,9 +996,12 @@ class AuthService:
             if not await self.mfa.verify_code_or_recovery(user["_id"], code):
                 return False, None, None, None
 
-            await self.database.delete_one(
+            # Only the request that deletes the pending row gets a session.
+            claimed = await self.database.delete_one(
                 self.mfa_pending_collection_name, {"token": pending_token}
             )
+            if not claimed:
+                return False, None, None, None
 
             token = await self.create_session(user, ip_address=ip_address, user_agent=user_agent)
             await self.database.update_one(

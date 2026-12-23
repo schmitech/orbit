@@ -189,6 +189,13 @@ class SQLiteService(DatabaseService):
                     expires TEXT NOT NULL
                 )
             ''',
+            'mfa_used_totp': '''
+                CREATE TABLE IF NOT EXISTS mfa_used_totp (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    time_step INTEGER NOT NULL
+                )
+            ''',
             'user_blacklist': '''
                 CREATE TABLE IF NOT EXISTS user_blacklist (
                     id TEXT PRIMARY KEY,
