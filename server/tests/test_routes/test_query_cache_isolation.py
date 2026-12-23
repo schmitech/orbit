@@ -43,7 +43,7 @@ def chat_app():
     runs = []
 
     def _run(ctx):
-        ctx.response = _reply(ctx.api_key, ctx.user_id, ctx.session_id)
+        ctx.response = _reply(ctx.api_key, ctx.user_id, ctx.session_id) + getattr(client.app.state, "reply_suffix", "")
         runs.append(ctx.response)
         return ctx
 
@@ -130,6 +130,34 @@ def test_streamed_reply_is_not_served_to_a_non_streaming_request(chat_app):
     response = _chat(client, "/v1/chat", headers=ALICE)
 
     assert response.json()["assistant_message_id"] == "msg-1"
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize("path, stream", ENDPOINTS)
+@pytest.mark.parametrize("change", [
+    {"language": "fr"},
+    {"source_language": "fr"},
+    {"target_language": "fr"},
+    {"return_audio": True},
+    {"regenerate_of_message_id": "msg-1"},
+], ids=lambda change: next(iter(change)))
+def test_request_asking_for_a_different_reply_is_not_served_from_the_cache(chat_app, change, path, stream):
+    client, runs = chat_app
+    _chat(client, "/v1/chat", headers=ALICE, stream=stream)
+
+    assert _chat(client, path, headers=ALICE, stream=stream, **change).status_code == 200
+
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_regenerated_reply_replaces_the_cached_one(chat_app, stream):
+    client, runs = chat_app
+    _chat(client, "/v1/chat", headers=ALICE, stream=stream)
+    client.app.state.reply_suffix = " regenerated"
+    _chat(client, "/v1/chat", headers=ALICE, stream=stream, regenerate_of_message_id="msg-1")
+
+    assert " regenerated" in _chat(client, "/v1/chat", headers=ALICE, stream=stream).text
     assert len(runs) == 2
 
 

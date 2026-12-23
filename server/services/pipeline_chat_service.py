@@ -450,6 +450,9 @@ class PipelineChatService:
         session_id: str | None,
         authenticated: bool,
         stream: bool,
+        language: str | None,
+        source_language: str | None,
+        target_language: str | None,
     ) -> str:
         """
         Build a deterministic cache key for query burst deduplication. An entry is
@@ -475,6 +478,9 @@ class PipelineChatService:
             'sid': session_id or '',
             'authed': authenticated,
             'stream': stream,
+            'lang': language or '',
+            'src_lang': source_language or '',
+            'tgt_lang': target_language or '',
         }, sort_keys=True)
         return f"qcache:{hashlib.sha256(key_data.encode()).hexdigest()[:32]}"
 
@@ -919,13 +925,15 @@ class PipelineChatService:
             await self.initialize()
 
             cache_key = None
-            if self._query_cache_enabled and not audio_input:
+            if self._query_cache_enabled and not audio_input and not return_audio:
                 cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
                     requested_model, skill, api_key=api_key, user_id=user_id,
                     session_id=session_id, authenticated=authenticated_user, stream=False,
+                    language=language, source_language=source_language, target_language=target_language,
                 )
-                cached = await self._get_cached_response(cache_key)
+                # Regenerating asks for a new reply; it then replaces the cached one.
+                cached = None if regenerate_of_message_id else await self._get_cached_response(cache_key)
                 if cached:
                     return cached
 
@@ -1154,13 +1162,15 @@ class PipelineChatService:
             )
             await self.initialize()
 
-            if self._query_cache_enabled and not audio_input:
+            if self._query_cache_enabled and not audio_input and not return_audio:
                 stream_cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
                     requested_model, skill, api_key=api_key, user_id=user_id,
                     session_id=session_id, authenticated=authenticated_user, stream=True,
+                    language=language, source_language=source_language, target_language=target_language,
                 )
-                cached = await self._get_cached_response(stream_cache_key)
+                # Regenerating asks for a new reply; it then replaces the cached one.
+                cached = None if regenerate_of_message_id else await self._get_cached_response(stream_cache_key)
                 if cached:
                     yield ResponseEvent(text=cached.get('response', ''), extra={"done": False})
                     yield DoneEvent(sources=cached.get("sources") or None, metadata=cached.get("metadata") or None)
