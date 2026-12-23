@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from models.schema import (
     AdapterSkillsResponse,
@@ -23,6 +23,7 @@ from models.schema import (
     SkillsResponse,
 )
 from routes.auth_helpers import check_service_availability, resolve_authenticated_user
+from routes.file_routes import require_valid_file_api_key
 from services.chat_history_service import ChatHistoryUnavailableError
 from utils import is_true_value, resolve_generation_provider_and_model
 
@@ -460,7 +461,9 @@ async def clear_chat_history(
     )
 
 
-@discovery_router.delete("/conversations/{session_id}")
+# This route deletes files, so it needs the same key-state check as /api/files/*:
+# file ownership only proves the key uploaded the file, not that it is still valid.
+@discovery_router.delete("/conversations/{session_id}", dependencies=[Depends(require_valid_file_api_key)])
 async def delete_conversation_with_files(
     session_id: str,
     request: Request,

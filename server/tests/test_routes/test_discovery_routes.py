@@ -6,6 +6,10 @@ name for the skill's own (LLM-less) adapter — matching how build_context()
 resolves the model override for such skills at request time.
 """
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -149,3 +153,50 @@ class TestSkillParamOwnLLMOrMedia:
         )
 
         assert resp.status_code == 404
+
+
+# --- DELETE /admin/conversations/{id}: revoked keys must not delete files ---
+
+def _delete_conversation(validate_api_key):
+    files = SimpleNamespace(
+        get_generated_file_ids_for_session=AsyncMock(return_value=["gen-1"]),
+        delete_file=AsyncMock(return_value=True),
+    )
+    history = SimpleNamespace(
+        ensure_available=lambda: None,
+        clear_conversation_history=AsyncMock(return_value={"success": True, "deleted_count": 2}),
+    )
+    app = FastAPI()
+    app.include_router(discovery_router)
+    app.state.file_processing_service = files
+    app.state.chat_history_service = history
+    app.state.api_key_service = SimpleNamespace(validate_api_key=validate_api_key)
+    response = TestClient(app).delete(
+        "/admin/conversations/sess-1",
+        params={"file_ids": "file-1"},
+        headers={"X-API-Key": "some-key"},
+    )
+    return response, files, history
+
+
+@pytest.mark.parametrize("validate_api_key", [
+    AsyncMock(return_value=(False, None, None)),
+    AsyncMock(side_effect=RuntimeError("boom")),
+], ids=["invalid-key", "validation-error"])
+def test_delete_conversation_rejects_invalid_key_before_deleting(validate_api_key):
+    response, files, history = _delete_conversation(validate_api_key)
+
+    assert response.status_code == 401
+    files.get_generated_file_ids_for_session.assert_not_awaited()
+    files.delete_file.assert_not_awaited()
+    history.clear_conversation_history.assert_not_awaited()
+
+
+def test_delete_conversation_allowed_for_valid_key():
+    response, files, history = _delete_conversation(AsyncMock(return_value=(True, "files", None)))
+
+    assert response.status_code == 200
+    assert response.json()["deleted_files"] == 2
+    assert response.json()["deleted_messages"] == 2
+    assert [c.args for c in files.delete_file.await_args_list] == [("file-1", "some-key"), ("gen-1", "some-key")]
+    history.clear_conversation_history.assert_awaited_once()
