@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.6] - 2026-12-23
 
 ### Security
 - **Metrics 2FA bypass**: HTTP Basic on the metrics endpoints now refuses accounts that have, or must have, 2FA. ([GHSA-mqv8-x7rr-m2xh](https://github.com/schmitech/orbit/security/advisories/GHSA-mqv8-x7rr-m2xh))
