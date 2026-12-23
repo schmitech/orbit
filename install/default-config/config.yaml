@@ -566,7 +566,8 @@ internal_services:
     provider: "sqlite"  # sqlite | redis | memcached
     # Cache startup behavior
     clear_cache_on_startup: true
-    # Query burst cache — absorbs repeated identical queries (e.g. user clicking retry)
+    # Query burst cache — absorbs repeated identical queries (e.g. user clicking retry).
+    # Entries are reused only for the same API key, user and session.
     query_cache:
       enabled: false
       ttl: 30                      # seconds to cache identical query results

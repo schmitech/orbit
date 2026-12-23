@@ -117,7 +117,7 @@ class PipelineChatService:
         self._pipeline_initialized = False
 
         query_cache_config = config.get('internal_services', {}).get('cache', {}).get('query_cache', {})
-        self._query_cache_enabled = query_cache_config.get('enabled', True)
+        self._query_cache_enabled = query_cache_config.get('enabled', False)
         self._query_cache_ttl = int(query_cache_config.get('ttl', 30))
         self._query_cache_max_memory = int(query_cache_config.get('max_memory_entries', 100))
         self._memory_cache: dict[str, tuple[dict[str, Any], float]] = {}
@@ -444,16 +444,23 @@ class PipelineChatService:
         system_prompt_id: ObjectId | None = None,
         requested_model: str | None = None,
         skill: str | None = None,
-        keyed: bool = False,
-        authenticated: bool = False,
+        *,
+        api_key: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        authenticated: bool,
+        stream: bool,
     ) -> str:
         """
-        Build a deterministic cache key for query burst deduplication. Keyed and
-        keyless requests never share an entry: the cache is read before skill
-        routing, so a keyless request must not receive a reply produced by a skill
-        adapter that refuses keyless callers (capabilities.requires_api_key).
-        Requests with and without an authenticated user are kept apart for the
-        same reason (requires_authenticated_user).
+        Build a deterministic cache key for query burst deduplication. An entry is
+        only ever reused by the same API key, user and session: the cache is read
+        before history loading, retrieval and skill routing, and a reply can depend
+        on all three (GHSA-7wgm-pv9g-hm9x).
+
+        user_id may be an unverified header, so requests with and without an
+        authenticated user are also kept apart (requires_authenticated_user).
+        Streamed entries hold only the response and sources, so they are not
+        shared with non-streaming requests.
         """
         key_data = json.dumps({
             'msg': message.strip().lower(),
@@ -463,8 +470,11 @@ class PipelineChatService:
             'pid': str(system_prompt_id) if system_prompt_id else '',
             'model': requested_model or '',
             'skill': skill or '',
-            'keyed': keyed,
+            'key': api_key or '',
+            'user': user_id or '',
+            'sid': session_id or '',
             'authed': authenticated,
+            'stream': stream,
         }, sort_keys=True)
         return f"qcache:{hashlib.sha256(key_data.encode()).hexdigest()[:32]}"
 
@@ -912,8 +922,8 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input:
                 cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill, keyed=bool(api_key),
-                    authenticated=authenticated_user,
+                    requested_model, skill, api_key=api_key, user_id=user_id,
+                    session_id=session_id, authenticated=authenticated_user, stream=False,
                 )
                 cached = await self._get_cached_response(cache_key)
                 if cached:
@@ -1147,8 +1157,8 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input:
                 stream_cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill, keyed=bool(api_key),
-                    authenticated=authenticated_user,
+                    requested_model, skill, api_key=api_key, user_id=user_id,
+                    session_id=session_id, authenticated=authenticated_user, stream=True,
                 )
                 cached = await self._get_cached_response(stream_cache_key)
                 if cached:
