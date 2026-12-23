@@ -151,6 +151,20 @@ class SemanticChunker(TextChunker):
             min_characters_per_sentence=self.min_characters_per_sentence
         )
     
+    @staticmethod
+    def _cosine_similarity(vec_a: Any, vec_b: Any) -> float:
+        """Compute cosine similarity, returning 0.0 when either vector has zero norm."""
+        if not NUMPY_AVAILABLE:
+            dot_product = sum(a * b for a, b in zip(vec_a, vec_b))
+            norm_a = sum(a * a for a in vec_a) ** 0.5
+            norm_b = sum(b * b for b in vec_b) ** 0.5
+            return float(dot_product / (norm_a * norm_b)) if (norm_a * norm_b) > 0 else 0.0
+
+        norm_product = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+        if norm_product <= 0.0:
+            return 0.0
+        return float(np.dot(vec_a, vec_b) / norm_product)
+
     def _get_similarity(self, sentences: list[str]) -> list[float]:
         """
         Get semantic similarity between window and sentence embeddings.
@@ -182,21 +196,10 @@ class SemanticChunker(TextChunker):
             )
             
             # Calculate similarities
-            similarities = []
-            if not NUMPY_AVAILABLE:
-                # Fallback: simple dot product without numpy
-                for w_emb, s_emb in zip(window_embeddings, sentence_embeddings):
-                    # Simple cosine similarity calculation
-                    dot_product = sum(a * b for a, b in zip(w_emb, s_emb))
-                    norm_w = sum(a * a for a in w_emb) ** 0.5
-                    norm_s = sum(a * a for a in s_emb) ** 0.5
-                    similarity = float(dot_product / (norm_w * norm_s)) if (norm_w * norm_s) > 0 else 0.0
-                    similarities.append(similarity)
-            else:
-                for w_emb, s_emb in zip(window_embeddings, sentence_embeddings):
-                    # Cosine similarity using numpy
-                    similarity = float(np.dot(w_emb, s_emb) / (np.linalg.norm(w_emb) * np.linalg.norm(s_emb)))
-                    similarities.append(similarity)
+            similarities = [
+                self._cosine_similarity(w_emb, s_emb)
+                for w_emb, s_emb in zip(window_embeddings, sentence_embeddings)
+            ]
             
             return similarities
         except Exception as e:  # noqa: BLE001 - sentence-transformers/numpy embedding calls have no documented, stable exception hierarchy
@@ -284,15 +287,7 @@ class SemanticChunker(TextChunker):
                 
                 # Find best merge candidate within skip window
                 for j in range(i + 1, min(skip_index + 1, len(sentence_groups))):
-                    if NUMPY_AVAILABLE:
-                        similarity = float(np.dot(embeddings[i], embeddings[j]) / 
-                                         (np.linalg.norm(embeddings[i]) * np.linalg.norm(embeddings[j])))
-                    else:
-                        # Fallback: simple cosine similarity
-                        dot_product = sum(a * b for a, b in zip(embeddings[i], embeddings[j]))
-                        norm_i = sum(a * a for a in embeddings[i]) ** 0.5
-                        norm_j = sum(a * a for a in embeddings[j]) ** 0.5
-                        similarity = float(dot_product / (norm_i * norm_j)) if (norm_i * norm_j) > 0 else 0.0
+                    similarity = self._cosine_similarity(embeddings[i], embeddings[j])
                     
                     if similarity >= self.threshold and similarity > best_similarity:
                         best_similarity = similarity

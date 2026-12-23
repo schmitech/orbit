@@ -272,6 +272,51 @@ def test_semantic_chunker_sentence_count():
         assert chunk.metadata["sentence_count"] > 0
 
 
+def test_semantic_chunker_zero_norm_embeddings_return_zero_similarity(monkeypatch):
+    """Zero-norm embeddings in advanced mode must yield 0.0 similarity, not NaN."""
+    import math
+
+    import numpy as np
+
+    from services.file_processing.chunking import semantic_chunker as sc
+
+    monkeypatch.setattr(sc, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    chunker = SemanticChunker(
+        use_advanced=True,
+        similarity_window=1,
+        threshold=0.8,
+        skip_window=1,
+        filter_window=5,
+    )
+
+    class _ZeroAwareModel:
+        def encode(self, texts, show_progress_bar=False):
+            vectors = []
+            for text in texts:
+                if "zero" in text.lower():
+                    vectors.append(np.array([0.0, 0.0], dtype=np.float32))
+                else:
+                    vectors.append(np.array([1.0, 0.0], dtype=np.float32))
+            return np.array(vectors)
+
+    chunker.model = _ZeroAwareModel()
+    sentences = [
+        "Zero vector sentence alpha.",
+        "Normal vector sentence beta.",
+        "Normal vector sentence gamma.",
+    ]
+
+    sims = chunker._get_similarity(sentences)
+    assert len(sims) == 2
+    assert all(math.isfinite(s) for s in sims)
+    assert sims == [0.0, 1.0]
+
+    merged = chunker._skip_and_merge([sentences[:1], sentences[1:2], sentences[2:]])
+    assert len(merged) == 2
+    assert merged[0] == sentences[:1]
+    assert merged[1] == sentences[1:]
+
+
 def test_chunk_id_generation():
     """Test chunk ID generation is unique"""
     chunker = FixedSizeChunker(chunk_size=50, overlap=10)
