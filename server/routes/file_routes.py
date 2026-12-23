@@ -359,15 +359,13 @@ def create_file_router() -> APIRouter:
             if not processing_service.metadata_store.verify_ownership(file_info, x_api_key):
                 raise HTTPException(status_code=403, detail="Access denied")
 
-            # Extract error message from metadata if processing failed
             error_message = None
-            if file_info['processing_status'] == 'failed' and file_info.get('metadata'):
-                try:
-                    import json
-                    metadata = json.loads(file_info['metadata'])
-                    error_message = metadata.get('error')
-                except (json.JSONDecodeError, TypeError, AttributeError):
-                    pass  # Ignore metadata parsing errors
+            if file_info['processing_status'] == 'failed':
+                metadata = file_info.get('metadata')
+                stored_error = metadata.get('error') if isinstance(metadata, dict) else None
+                error_message = "File processing failed. See server logs for details."
+                if isinstance(stored_error, str) and re.fullmatch(r"File processing timed out after [0-9]+s", stored_error):
+                    error_message = stored_error
 
             return FileInfoResponse(
                 file_id=file_info['file_id'],
