@@ -46,7 +46,7 @@ def get_processing_service(request: Request) -> FileProcessingService:
 async def require_valid_file_api_key(
     request: Request,
     x_api_key: str | None = Header(None, alias="X-API-Key"),
-) -> None:
+) -> str | None:
     """
     Require a currently valid X-API-Key on every file route.
 
@@ -55,18 +55,20 @@ async def require_valid_file_api_key(
     dependency enforces the key's current state (active, unexpired, allowlist,
     adapter enabled) so revoking a key also revokes access to its files
     (GHSA-36fr-cpmp-q22r).
+
+    Returns the name of the key's adapter (None without an API key service).
     """
     if not x_api_key:
         raise HTTPException(status_code=401, detail="API key required")
 
     api_key_service = getattr(request.app.state, 'api_key_service', None)
     if not api_key_service:
-        return
+        return None
 
     current_user = await resolve_authenticated_user(request)
     try:
         # Adapter manager lets validation check live configs (respects hot-reload)
-        is_valid, _, _ = await api_key_service.validate_api_key(
+        is_valid, adapter_name, _ = await api_key_service.validate_api_key(
             x_api_key,
             getattr(request.app.state, 'adapter_manager', None),
             current_user_id=current_user.get("id") if current_user else None,
@@ -78,6 +80,7 @@ async def require_valid_file_api_key(
     if not is_valid:
         # validate_api_key() already logs the rejection with a masked key
         raise HTTPException(status_code=401, detail="Invalid API key")
+    return adapter_name
 
 
 def _sanitize_upload_filename(filename: str | None) -> str:

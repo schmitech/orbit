@@ -327,7 +327,7 @@ async def test_clear_session_history_removes_generation_memory_stored_inside_thr
 
 
 class _DummyApiKeyService:
-  async def validate_api_key(self, api_key, adapter_manager=None):
+  async def validate_api_key(self, api_key, adapter_manager=None, **_):
     if api_key != "valid-key":
       return False, None, None
     return True, "intent-test", None
@@ -535,9 +535,39 @@ async def test_clear_conversation_history_invalid_api_key(chat_history_services)
   assert len(await services['db'].find_many('conversation_threads', {'parent_session_id': seeded['session_id']})) == 1
 
 
+@pytest.mark.asyncio
+async def test_clear_conversation_history_with_user_restricted_key(chat_history_services, monkeypatch):
+  """A key restricted to specific users clears history for an allowed caller only,
+  and the caller also reaches the deletion of files used by the session's threads."""
+  services = chat_history_services
+  seeded = await _seed_conversation_with_thread(services)
+  monkeypatch.setattr(services['dataset'], 'get_dataset', AsyncMock(
+    return_value=({}, [{"content": "Doc", "metadata": {"file_id": "file-1"}}])
+  ))
+
+  async def validate_api_key(api_key, adapter_manager=None, current_user_id=None, current_user_email=None):
+    allowed = current_user_id == "u1" and current_user_email == "alice@example.com"
+    return (True, "intent-test", None) if allowed else (False, None, None)
+
+  files = MagicMock(delete_file=AsyncMock(return_value=True))
+  monkeypatch.setattr(services['db'], 'app_state', MagicMock(file_processing_service=files), raising=False)
+  services['chat_history'].api_key_service = MagicMock(validate_api_key=validate_api_key)
+  clear = services['chat_history'].clear_conversation_history
+
+  denied = await clear(session_id=seeded['session_id'], api_key="valid-key")
+  assert denied["success"] is False
+  files.delete_file.assert_not_awaited()
+
+  caller = {"current_user_id": "u1", "current_user_email": "alice@example.com"}
+  result = await clear(session_id=seeded['session_id'], api_key="valid-key", **caller)
+  assert result["success"] is True
+  assert result["deleted_count"] == 2
+  files.delete_file.assert_awaited_once_with("file-1", "valid-key", **caller)
+
+
 class _MultiTenantApiKeyService:
   """Treats every key starting with 'api_' as valid, so two tenants can coexist."""
-  async def validate_api_key(self, api_key, adapter_manager=None):
+  async def validate_api_key(self, api_key, adapter_manager=None, **_):
     if not api_key.startswith("api_"):
       return False, None, None
     return True, "intent-test", None

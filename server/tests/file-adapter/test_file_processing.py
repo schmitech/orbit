@@ -465,6 +465,25 @@ async def test_delete_file(processing_service):
 
 
 @pytest.mark.asyncio
+async def test_delete_file_resolves_adapter_config_as_caller(processing_service, monkeypatch):
+    """A user-restricted key only resolves its adapter (and vector store) with the caller's identity."""
+    result = await processing_service.process_file(
+        file_data=b"Delete me", filename="delete.txt", mime_type="text/plain", api_key="test_api_key"
+    )
+    seen = []
+
+    async def capture(api_key, **caller):
+        seen.append(caller)
+        return processing_service.config
+
+    monkeypatch.setattr(processing_service, "_get_adapter_config_for_api_key", capture)
+    caller = {"current_user_id": "u1", "current_user_email": "alice@example.com"}
+
+    assert await processing_service.delete_file(result["file_id"], "test_api_key", **caller) is True
+    assert seen == [caller]
+
+
+@pytest.mark.asyncio
 async def test_delete_file_wrong_api_key(processing_service):
     """Test deleting file with wrong API key"""
     file_data = b"Protected file"

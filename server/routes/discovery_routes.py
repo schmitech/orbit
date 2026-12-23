@@ -12,7 +12,7 @@ Includes:
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
@@ -22,7 +22,11 @@ from models.schema import (
     SkillInfo,
     SkillsResponse,
 )
-from routes.auth_helpers import check_service_availability, resolve_authenticated_user
+from routes.auth_helpers import (
+    check_service_availability,
+    require_authenticated_user,
+    resolve_authenticated_user,
+)
 from routes.file_routes import require_valid_file_api_key
 from services.chat_history_service import ChatHistoryUnavailableError
 from utils import is_true_value, resolve_generation_provider_and_model
@@ -387,12 +391,28 @@ async def list_adapter_skills(
 # Conversation management (X-API-Key authenticated, not admin-gated)
 # ---------------------------------------------------------------------------
 
+async def _authorize_conversation_delete(
+    request: Request,
+    adapter_name: str | None = Depends(require_valid_file_api_key),
+) -> dict[str, Any] | None:
+    """
+    Require a currently valid API key, plus a logged-in user when the key's adapter
+    (or, if it sets no override, the global auth flag) requires one.
+
+    Returns the authenticated user, or None for a permitted anonymous caller.
+    """
+    adapter_manager = getattr(request.app.state, 'adapter_manager', None)
+    adapter_config = adapter_manager.get_adapter_config(adapter_name) if adapter_manager and adapter_name else None
+    return await require_authenticated_user(request, adapter_config=adapter_config)
+
+
 @discovery_router.delete("/chat-history/{session_id}", response_model=ChatHistoryClearResponse)
 async def clear_chat_history(
     session_id: str,
     request: Request,
     x_api_key: str = Header(..., alias="X-API-Key"),
-    x_session_id: Optional[str] = Header(None, alias="X-Session-ID")
+    x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
+    current_user: dict[str, Any] | None = Depends(_authorize_conversation_delete),
 ):
     """Clear chat history for a specific session."""
     config = getattr(request.app.state, 'config', {})
@@ -434,7 +454,9 @@ async def clear_chat_history(
     result = await chat_history_service.clear_conversation_history(
         session_id=session_id,
         api_key=x_api_key,
-        api_key_service=api_key_service
+        api_key_service=api_key_service,
+        current_user_id=current_user.get("id") if current_user else None,
+        current_user_email=current_user.get("email") if current_user else None,
     )
 
     if not result.get("success"):
@@ -463,13 +485,14 @@ async def clear_chat_history(
 
 # This route deletes files, so it needs the same key-state check as /api/files/*:
 # file ownership only proves the key uploaded the file, not that it is still valid.
-@discovery_router.delete("/conversations/{session_id}", dependencies=[Depends(require_valid_file_api_key)])
+@discovery_router.delete("/conversations/{session_id}")
 async def delete_conversation_with_files(
     session_id: str,
     request: Request,
     x_api_key: str = Header(..., alias="X-API-Key"),
     x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
-    file_ids: str = Query(default="", description="Comma-separated list of file IDs to delete")
+    file_ids: str = Query(default="", description="Comma-separated list of file IDs to delete"),
+    current_user: dict[str, Any] | None = Depends(_authorize_conversation_delete),
 ):
     """
     Delete a conversation and all associated files.
@@ -501,6 +524,10 @@ async def delete_conversation_with_files(
     if chat_history_service:
         chat_history_service.ensure_available()
 
+    # A key restricted to specific users only resolves when the caller is passed along.
+    current_user_id = current_user.get("id") if current_user else None
+    current_user_email = current_user.get("email") if current_user else None
+
     file_ids_list = [fid.strip() for fid in file_ids.split(',') if fid.strip()] if file_ids else []
 
     deleted_files_count = 0
@@ -520,7 +547,10 @@ async def delete_conversation_with_files(
             logger.debug("Deleting %s file(s) for session %s", len(all_file_ids), session_id)
         for file_id in all_file_ids:
             try:
-                success = await file_processing_service.delete_file(file_id, x_api_key)
+                success = await file_processing_service.delete_file(
+                    file_id, x_api_key,
+                    current_user_id=current_user_id, current_user_email=current_user_email
+                )
                 if success:
                     deleted_files_count += 1
                     logger.debug("Deleted file %s", file_id)
@@ -537,7 +567,9 @@ async def delete_conversation_with_files(
             result = await chat_history_service.clear_conversation_history(
                 session_id=session_id,
                 api_key=x_api_key,
-                api_key_service=api_key_service
+                api_key_service=api_key_service,
+                current_user_id=current_user_id,
+                current_user_email=current_user_email
             )
             if result.get("success"):
                 deleted_messages_count = result.get("deleted_count", 0)

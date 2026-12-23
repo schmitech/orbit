@@ -1883,7 +1883,9 @@ class ChatHistoryService:
         deleted_message_ids: set[str],
         memory_scopes: tuple[Optional[str], ...],
         api_key: Optional[str] = None,
-        delete_files: bool = False
+        delete_files: bool = False,
+        current_user_id: str | None = None,
+        current_user_email: str | None = None,
     ) -> dict[str, int]:
         """
         Delete threads, datasets, thread messages, and optionally files for a session.
@@ -1903,6 +1905,8 @@ class ChatHistoryService:
             memory_scopes: Generation-memory scopes the delete made unreachable
             api_key: API key (required if delete_files=True)
             delete_files: Whether to also delete uploaded files from vector stores
+            current_user_id: Authenticated caller, so a user-restricted key resolves its adapter
+            current_user_email: Authenticated caller's email, same purpose
 
         Returns:
             Dict with counts: threads_deleted, datasets_deleted, thread_messages_deleted, files_deleted
@@ -1968,7 +1972,10 @@ class ChatHistoryService:
                     if file_processing_service:
                         async def _delete_file(file_id: str) -> bool:
                             try:
-                                return await file_processing_service.delete_file(file_id, api_key)
+                                return await file_processing_service.delete_file(
+                                    file_id, api_key,
+                                    current_user_id=current_user_id, current_user_email=current_user_email
+                                )
                             except Exception as e:  # noqa: BLE001 - best-effort cleanup of one item must not abort cleanup of the rest
                                 logger.warning("Error deleting file %s: %s", file_id, e)
                                 return False
@@ -2310,6 +2317,8 @@ class ChatHistoryService:
         record: dict[str, Any],
         api_key: Optional[str] = None,
         delete_files: bool = False,
+        current_user_id: str | None = None,
+        current_user_email: str | None = None,
     ) -> tuple[int, dict[str, int]]:
         """
         After _start_new_epoch(session_id, record) succeeded: physically remove what
@@ -2325,6 +2334,8 @@ class ChatHistoryService:
             (None, self._memory_scope(record["owner"], epoch)),
             api_key=api_key,
             delete_files=delete_files,
+            current_user_id=current_user_id,
+            current_user_email=current_user_email,
         )
         return deleted_count, cascade_result
 
@@ -2333,7 +2344,9 @@ class ChatHistoryService:
         session_id: str,
         api_key: str,
         user_id: Optional[str] = None,
-        api_key_service=None
+        api_key_service=None,
+        current_user_id: str | None = None,
+        current_user_email: str | None = None,
     ) -> dict[str, Any]:
         """
         Clear conversation history for a specific session with mandatory API key validation.
@@ -2343,6 +2356,8 @@ class ChatHistoryService:
             api_key: API key for validation and authorization (required)
             user_id: Optional user ID for additional validation
             api_key_service: API key service for validation (preferred over self.api_key_service)
+            current_user_id: Authenticated caller, checked against the key's user allowlist
+            current_user_email: Authenticated caller's email, checked against the same allowlist
 
         Returns:
             Dictionary containing operation result and statistics
@@ -2368,7 +2383,10 @@ class ChatHistoryService:
                 if hasattr(self, 'database_service') and hasattr(self.database_service, 'app_state'):
                     adapter_manager = getattr(self.database_service.app_state, 'adapter_manager', None)
 
-                is_valid, adapter_name, _ = await _api_key_svc.validate_api_key(api_key, adapter_manager)
+                is_valid, adapter_name, _ = await _api_key_svc.validate_api_key(
+                    api_key, adapter_manager,
+                    current_user_id=current_user_id, current_user_email=current_user_email
+                )
                 if not is_valid:
                     return _fail("Invalid API key")
             else:
@@ -2394,7 +2412,8 @@ class ChatHistoryService:
 
             if record:
                 deleted_count, cascade_result = await self._delete_bumped_session(
-                    session_id, record, api_key=api_key, delete_files=True
+                    session_id, record, api_key=api_key, delete_files=True,
+                    current_user_id=current_user_id, current_user_email=current_user_email
                 )
             else:
                 # New session: no owner and no rows, so nothing was bumped and there is

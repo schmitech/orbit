@@ -500,6 +500,7 @@ async def test_conversation_delete_refuses_before_deleting_files(db_path):
     app = FastAPI()
     app.include_router(discovery_router)
     RouteConfigurator({}, logging.getLogger(__name__))._configure_error_handlers(app)
+    app.state.config = {}
     app.state.chat_history_service = history
     app.state.file_processing_service = files
     response = TestClient(app).delete("/admin/conversations/old?file_ids=f1,f2", headers={"X-API-Key": KEY_A})

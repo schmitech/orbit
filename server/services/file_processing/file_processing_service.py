@@ -1934,12 +1934,18 @@ class FileProcessingService:
         storage = self._select_storage_for_read(file_info)
         return await storage.get_file(storage_key)
     
-    async def delete_file(self, file_id: str, api_key: str, current_user_id: str | None = None) -> bool:
+    async def delete_file(
+        self, file_id: str, api_key: str, current_user_id: str | None = None, current_user_email: str | None = None
+    ) -> bool:
         """Delete a file without racing its background processor."""
         async with self._get_file_operation_lock(file_id):
-            return await self._delete_file_locked(file_id, api_key, current_user_id=current_user_id)
+            return await self._delete_file_locked(
+                file_id, api_key, current_user_id=current_user_id, current_user_email=current_user_email
+            )
 
-    async def _delete_file_locked(self, file_id: str, api_key: str, current_user_id: str | None = None) -> bool:
+    async def _delete_file_locked(
+        self, file_id: str, api_key: str, current_user_id: str | None = None, current_user_email: str | None = None
+    ) -> bool:
         """Delete file and all associated chunks from vector store, storage, and metadata store."""
         file_info = await self.metadata_store.get_file_info(file_id)
 
@@ -1950,7 +1956,9 @@ class FileProcessingService:
             raise PermissionError("Access denied")
 
         # 1. Delete chunks from vector store and metadata store
-        chunks_already_deleted = await self._delete_file_chunks(file_id, api_key, current_user_id=current_user_id)
+        chunks_already_deleted = await self._delete_file_chunks(
+            file_id, api_key, current_user_id=current_user_id, current_user_email=current_user_email
+        )
 
         # 2. Delete file from storage (filesystem)
         try:
@@ -1971,7 +1979,9 @@ class FileProcessingService:
         
         return metadata_deleted
     
-    async def _delete_file_chunks(self, file_id: str, api_key: str, current_user_id: str | None = None) -> bool:
+    async def _delete_file_chunks(
+        self, file_id: str, api_key: str, current_user_id: str | None = None, current_user_email: str | None = None
+    ) -> bool:
         """
         Delete a file's chunks from the vector store and metadata store.
 
@@ -1980,7 +1990,9 @@ class FileProcessingService:
         """
         try:
             # Get adapter-specific config for this API key (includes embedding provider override)
-            adapter_aware_config = await self._get_adapter_config_for_api_key(api_key, current_user_id=current_user_id)
+            adapter_aware_config = await self._get_adapter_config_for_api_key(
+                api_key, current_user_id=current_user_id, current_user_email=current_user_email
+            )
 
             # Get or create cached file retriever with adapter-aware config to delete chunks from vector store
             from services.retriever_cache import get_retriever_cache

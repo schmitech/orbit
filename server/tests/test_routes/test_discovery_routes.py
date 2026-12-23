@@ -171,6 +171,7 @@ def _delete_conversation(validate_api_key):
     app.state.file_processing_service = files
     app.state.chat_history_service = history
     app.state.api_key_service = SimpleNamespace(validate_api_key=validate_api_key)
+    app.state.config = {}
     response = TestClient(app).delete(
         "/admin/conversations/sess-1",
         params={"file_ids": "file-1"},
@@ -200,3 +201,75 @@ def test_delete_conversation_allowed_for_valid_key():
     assert response.json()["deleted_messages"] == 2
     assert [c.args for c in files.delete_file.await_args_list] == [("file-1", "some-key"), ("gen-1", "some-key")]
     history.clear_conversation_history.assert_awaited_once()
+
+
+# --- Conversation deletes: caller identity and login requirement ---
+
+USER = {"id": "u1", "email": "alice@example.com"}
+DELETE_PATHS = ["/admin/conversations/sess-1?file_ids=file-1", "/admin/chat-history/sess-1"]
+
+
+def _identity_client(global_strict=False, adapter_override=None):
+    async def validate_token(token):
+        return (True, USER) if token == "good-token" else (False, None)
+
+    capabilities = {} if adapter_override is None else {"requires_authenticated_user": adapter_override}
+    files = SimpleNamespace(
+        get_generated_file_ids_for_session=AsyncMock(return_value=[]),
+        delete_file=AsyncMock(return_value=True),
+    )
+    history = SimpleNamespace(
+        ensure_available=lambda: None,
+        clear_conversation_history=AsyncMock(
+            return_value={"success": True, "deleted_count": 2, "timestamp": "2026-01-01T00:00:00"}
+        ),
+    )
+    app = FastAPI()
+    app.include_router(discovery_router)
+    app.state.config = {
+        "auth": {"require_authenticated_user": global_strict},
+        "adapters": [{"name": "chat", "adapter": "conversational"}],
+    }
+    app.state.auth_service = SimpleNamespace(validate_token=validate_token)
+    app.state.adapter_manager = FakeAdapterManager({"chat": {"capabilities": capabilities}}, {})
+    app.state.api_key_service = SimpleNamespace(validate_api_key=AsyncMock(return_value=(True, "chat", None)))
+    app.state.file_processing_service = files
+    app.state.chat_history_service = history
+    return TestClient(app), files, history
+
+
+@pytest.mark.parametrize("path", DELETE_PATHS)
+@pytest.mark.parametrize("global_strict,adapter_override,token,expected", [
+    (True, None, None, 401),
+    (True, None, "bad-token", 401),
+    (True, None, "good-token", 200),
+    (True, False, None, 200),   # public adapter opts out of global strict mode
+    (False, True, None, 401),   # sensitive adapter opts in
+    (False, None, None, 200),
+])
+def test_conversation_deletes_apply_login_requirement(path, global_strict, adapter_override, token, expected):
+    client, files, history = _identity_client(global_strict, adapter_override)
+    headers = {"X-API-Key": "some-key"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    response = client.delete(path, headers=headers)
+
+    assert response.status_code == expected
+    if expected == 401:
+        files.delete_file.assert_not_awaited()
+        history.clear_conversation_history.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", DELETE_PATHS)
+def test_conversation_deletes_pass_caller_identity(path):
+    client, files, history = _identity_client()
+
+    response = client.delete(path, headers={"X-API-Key": "some-key", "Authorization": "Bearer good-token"})
+
+    assert response.status_code == 200
+    calls = history.clear_conversation_history.await_args_list + files.delete_file.await_args_list
+    assert calls
+    for call in calls:
+        assert call.kwargs["current_user_id"] == USER["id"]
+        assert call.kwargs["current_user_email"] == USER["email"]
