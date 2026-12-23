@@ -10,6 +10,7 @@ import pytest_asyncio
 import sys
 import warnings
 import types
+from unittest.mock import AsyncMock
 from pathlib import Path
 
 # Suppress SWIG-related deprecation warnings from dependencies (FAISS, numpy, etc.)
@@ -481,6 +482,23 @@ async def test_delete_file_resolves_adapter_config_as_caller(processing_service,
 
     assert await processing_service.delete_file(result["file_id"], "test_api_key", **caller) is True
     assert seen == [caller]
+
+
+@pytest.mark.asyncio
+async def test_reprocess_file_runs_as_caller(processing_service, monkeypatch):
+    """Both the old chunks' removal and the new extraction resolve the key as the caller."""
+    result = await processing_service.process_file(
+        file_data=b"Redo me", filename="redo.txt", mime_type="text/plain", api_key="test_api_key"
+    )
+    delete_chunks, process = AsyncMock(return_value=True), AsyncMock()
+    monkeypatch.setattr(processing_service, "_delete_file_chunks", delete_chunks)
+    monkeypatch.setattr(processing_service, "process_file_content", process)
+    caller = {"current_user_id": "u1", "current_user_email": "alice@example.com"}
+
+    await processing_service.reprocess_file(result["file_id"], "test_api_key", **caller)
+
+    for call in (delete_chunks.await_args, process.await_args):
+        assert {k: call.kwargs[k] for k in caller} == caller
 
 
 @pytest.mark.asyncio

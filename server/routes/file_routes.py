@@ -18,7 +18,6 @@ from services.file_processing.magika_detector import FileValidationError
 from routes.auth_helpers import (
     require_authenticated_user_dependency,
     resolve_authenticated_user,
-    resolve_authenticated_user_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -486,7 +485,9 @@ def create_file_router() -> APIRouter:
             if not x_api_key:
                 raise HTTPException(status_code=401, detail="API key required")
 
-            current_user_id = await resolve_authenticated_user_id(request)
+            current_user = await resolve_authenticated_user(request)
+            current_user_id = current_user.get("id") if current_user else None
+            current_user_email = current_user.get("email") if current_user else None
 
             # List all files for this API key using the processing service's metadata store
             files = await processing_service.metadata_store.list_files(x_api_key)
@@ -498,7 +499,8 @@ def create_file_router() -> APIRouter:
             for file in files:
                 try:
                     success = await processing_service.delete_file(
-                        file['file_id'], x_api_key, current_user_id=current_user_id
+                        file['file_id'], x_api_key,
+                        current_user_id=current_user_id, current_user_email=current_user_email
                     )
                     if success:
                         deleted_count += 1
@@ -559,8 +561,12 @@ def create_file_router() -> APIRouter:
                 raise HTTPException(status_code=403, detail="Access denied")
 
             # Delete file
-            current_user_id = await resolve_authenticated_user_id(request)
-            success = await processing_service.delete_file(file_id, x_api_key, current_user_id=current_user_id)
+            current_user = await resolve_authenticated_user(request)
+            current_user_id = current_user.get("id") if current_user else None
+            current_user_email = current_user.get("email") if current_user else None
+            success = await processing_service.delete_file(
+                file_id, x_api_key, current_user_id=current_user_id, current_user_email=current_user_email
+            )
 
             if not success:
                 raise HTTPException(status_code=500, detail="Failed to delete file")
@@ -622,12 +628,15 @@ def create_file_router() -> APIRouter:
                 file_id, 'processing', chunk_count=0
             )
 
-            current_user_id = await resolve_authenticated_user_id(request)
+            current_user = await resolve_authenticated_user(request)
+            current_user_id = current_user.get("id") if current_user else None
+            current_user_email = current_user.get("email") if current_user else None
             background_tasks.add_task(
                 processing_service.reprocess_file,
                 file_id,
                 x_api_key,
                 current_user_id=current_user_id,
+                current_user_email=current_user_email,
             )
 
             logger.info(f"File re-processing started: {file_id}")
@@ -673,7 +682,9 @@ def create_file_router() -> APIRouter:
             if not x_api_key:
                 raise HTTPException(status_code=401, detail="API key required")
 
-            current_user_id = await resolve_authenticated_user_id(request)
+            current_user = await resolve_authenticated_user(request)
+            current_user_id = current_user.get("id") if current_user else None
+            current_user_email = current_user.get("email") if current_user else None
             files = await processing_service.metadata_store.list_files(x_api_key)
             queued = []
             for file in files:
@@ -688,6 +699,7 @@ def create_file_router() -> APIRouter:
                     file['file_id'],
                     x_api_key,
                     current_user_id=current_user_id,
+                    current_user_email=current_user_email,
                 )
                 queued.append(file['file_id'])
 

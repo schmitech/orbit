@@ -275,3 +275,25 @@ def test_file_content_allowed_for_valid_api_key():
     assert response.status_code == 200
     assert response.content == b"CANARY"
     api_key_service.validate_api_key.assert_awaited_once()
+
+
+@pytest.mark.parametrize("method,path,service_method", [
+    ("delete", "/api/files", "delete_file"),
+    ("delete", "/api/files/file-123", "delete_file"),
+    ("post", "/api/files/file-123/reprocess", "reprocess_file"),
+    ("post", "/api/files/reprocess", "reprocess_file"),
+])
+def test_file_changes_pass_caller_identity(method, path, service_method):
+    """A key restricted by email only resolves its adapter (and vector store) with the caller's email."""
+    client, service, _ = _client_with_key_validity(True)
+    service.metadata_store.list_files.return_value = [{"file_id": "file-123", "mime_type": "image/png"}]
+    service.reprocess_file = AsyncMock()
+    user = {"id": "u1", "email": "alice@example.com"}
+    client.app.state.auth_service = SimpleNamespace(validate_token=AsyncMock(return_value=(True, user)))
+
+    response = client.request(method, path, headers={"X-API-Key": "valid", "Authorization": "Bearer token"})
+
+    assert response.status_code in (200, 202)
+    getattr(service, service_method).assert_awaited_once_with(
+        "file-123", "valid", current_user_id="u1", current_user_email="alice@example.com"
+    )

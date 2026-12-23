@@ -562,6 +562,8 @@ async def delete_conversation_with_files(
                 file_deletion_errors.append(file_id)
 
     if chat_history_service:
+        history_cleared = False
+        history_error = None
         try:
             api_key_service = getattr(request.app.state, 'api_key_service', None)
             result = await chat_history_service.clear_conversation_history(
@@ -572,16 +574,24 @@ async def delete_conversation_with_files(
                 current_user_email=current_user_email
             )
             if result.get("success"):
+                history_cleared = True
                 deleted_messages_count = result.get("deleted_count", 0)
                 logger.debug("Cleared %s messages for session %s", deleted_messages_count, session_id)
             elif result.get('error') == "Access denied":
                 raise HTTPException(status_code=403, detail="Access denied")
             else:
-                logger.warning("Failed to clear conversation history: %s", result.get('error'))
+                history_error = result.get('error')
         except (HTTPException, ChatHistoryUnavailableError):
             raise
-        except Exception as e:  # noqa: BLE001 - chat-history backend boundary, must not fail the file-deletion result
-            logger.error("Error clearing conversation history: %s", e)
+        except Exception as e:  # noqa: BLE001 - chat-history backend boundary, reported as a 500 below
+            history_error = repr(e)
+        if not history_cleared:
+            # The files are already gone, but the messages are not: don't report success.
+            logger.error("Failed to clear conversation history for session %s: %s", session_id, history_error or "no error detail")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to clear conversation history ({deleted_files_count} file(s) deleted)"
+            )
 
     message_parts = []
     if deleted_messages_count > 0:

@@ -14,6 +14,8 @@
 
 ### Bug Fixes
 - **Deleting a conversation kept its messages for user-restricted keys**: with an API key limited by `allowed_user_ids` or `allowed_emails`, history was never cleared, although `DELETE /admin/conversations/{session_id}` reported success. The logged-in user is now passed along, so messages, and the vector chunks of the conversation's files, are deleted.
+- **Failed conversation deletes no longer report success**: `DELETE /admin/conversations/{session_id}` returned 200 when the messages could not be deleted, for example on a database error. It now returns 500; files already deleted stay deleted, and the request can be retried.
+- **File deletes and reprocessing for email-restricted keys**: with an API key limited by `allowed_emails`, the `/api/files` delete and reprocess routes could not resolve the key's adapter, so they used the global provider settings and could leave old vector chunks behind.
 - **File indexing timeouts are reported to the uploader**: a file that times out during processing now shows `failed` with the timeout message in its status. Other errors show a generic message. ([#498](https://github.com/schmitech/orbit/issues/498), [#499](https://github.com/schmitech/orbit/pull/499))
 - **Reprocessed files no longer show an old error**: reprocessing a file now clears the error from its previous run, and a failure stores its error before marking the file `failed`. A status check no longer reports an earlier timeout as the cause of a new failure.
 - **Semantic chunking no longer misses splits on empty embeddings**: with `use_advanced` on, an all-zero embedding produced a `NaN` similarity, so topic boundaries near it could be missed. It now counts as no similarity (`0.0`). ([#501](https://github.com/schmitech/orbit/pull/501))

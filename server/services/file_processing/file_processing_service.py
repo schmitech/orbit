@@ -2013,7 +2013,8 @@ class FileProcessingService:
         file_id: str,
         api_key: str,
         vision_prompt: str | None = None,
-        current_user_id: str | None = None
+        current_user_id: str | None = None,
+        current_user_email: str | None = None
     ) -> None:
         """
         Re-extract and re-index an already-uploaded file using the currently
@@ -2055,7 +2056,9 @@ class FileProcessingService:
         file_data = await storage.get_file(storage_key)
 
         # Remove previously-extracted chunks so re-processing does not duplicate them
-        await self._delete_file_chunks(file_id, api_key, current_user_id=current_user_id)
+        await self._delete_file_chunks(
+            file_id, api_key, current_user_id=current_user_id, current_user_email=current_user_email
+        )
 
         # Clear any error from a previous run, reset status, and re-run
         # extraction/chunking/indexing with live providers
@@ -2069,6 +2072,7 @@ class FileProcessingService:
             api_key=api_key,
             vision_prompt=vision_prompt,
             current_user_id=current_user_id,
+            current_user_email=current_user_email,
         )
 
     async def list_files(self, api_key: str) -> list[dict[str, Any]]:

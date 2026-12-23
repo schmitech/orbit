@@ -273,3 +273,20 @@ def test_conversation_deletes_pass_caller_identity(path):
     for call in calls:
         assert call.kwargs["current_user_id"] == USER["id"]
         assert call.kwargs["current_user_email"] == USER["email"]
+
+
+@pytest.mark.parametrize("outcome", [
+    {"return_value": {"success": False, "error": "secret db detail", "deleted_count": 0}},
+    {"return_value": {"success": False, "error": "", "deleted_count": 0}},  # e.g. str(TimeoutError())
+    {"side_effect": RuntimeError("secret db detail")},
+    {"side_effect": TimeoutError()},
+], ids=["failure-result", "failure-without-message", "exception", "exception-without-message"])
+def test_delete_conversation_reports_failed_history_cleanup(outcome):
+    client, files, history = _identity_client()
+    history.clear_conversation_history = AsyncMock(**outcome)
+
+    response = client.delete(DELETE_PATHS[0], headers={"X-API-Key": "some-key"})
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Failed to clear conversation history (1 file(s) deleted)"
+    files.delete_file.assert_awaited_once()
