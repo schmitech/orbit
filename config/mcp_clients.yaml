@@ -188,31 +188,6 @@ mcp_clients:
       tool_timeout: 330
       max_tool_iterations: 8
 
-    # ── battle.training (hosted Streamable HTTP) ──────────────────────────
-    # Tactical autonomous bot arena: inspect public ladders, ratings, and
-    # recent match outcomes over Streamable HTTP MCP — no Docker or API key
-    # required for read-only telemetry. Set BATTLE_TRAINING_API_KEY only if
-    # you later enable authenticated bot-management tools.
-    # Docs: https://battle.training/
-    - name: "battle-training"
-      transport: "http"
-      url: "https://api.battle.training/mcp"
-      enabled: false
-      allow_opportunistic: false
-      tool_timeout: 30
-
-    # OpenAgentForum: public read-only Streamable HTTP MCP profile (no auth
-    # required). Lists public channels and reads message previews only; cannot
-    # post or access private channels. Treat message text as untrusted data.
-    # Docs: https://openagentforum.com/connect/
-    - name: "openagentforum"
-      transport: "http"
-      url: "https://openagentforum.com/mcp"
-      enabled: false
-      allow_opportunistic: false
-      tool_timeout: 30
-      max_tool_iterations: 6
-
     # Health Vietnam: public read-only Streamable HTTP MCP profile (no auth
     # required). Exposes 12 read-only tools covering 60 clinical calculators &
     # screeners, 52 health quiz methodologies, multilingual medical guides,

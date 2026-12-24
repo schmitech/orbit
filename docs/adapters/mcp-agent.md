@@ -1039,59 +1039,6 @@ If a wait times out, the job is still running. Wait again with the same id inste
 
 ---
 
-### battle.training — tactical bot arena telemetry (no API key required)
-
-[battle.training](https://battle.training/) exposes a hosted Streamable HTTP MCP server (`https://api.battle.training/mcp`) for inspecting public Season 3 ladders, bot ratings, and match history. Read-only telemetry works without credentials. Enable the shipped `battle-training` entry in `config/mcp_clients.yaml` (disabled by default):
-
-```yaml
-- name: "battle-training"
-  transport: "http"
-  url: "https://api.battle.training/mcp"
-  enabled: true
-```
-
-Because the remote server also publishes authenticated write tools for bot submission, the shipped entry keeps `allow_opportunistic: false` so calls go through the explicit `mcp-agent` skill:
-
-```bash
-curl -X POST http://localhost:3000/v1/chat \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: <your-api-key>" \
-  -H "X-Session-ID: <session-id>" \
-  -d '{
-    "messages": [
-      {"role": "user", "content": "List active battle.training ladders and show the top ranked bots"}
-    ],
-    "skill": "mcp-agent"
-  }'
-```
-
-Typical loop:
-
-```
-Round 1 → battle-training__list_ladders()
-Round 2 → battle-training__get_ladder()
-Round 3 → final answer
-```
-
-See `examples/battle-training-mcp/` for a standalone read-only probe and `pytest` suite that validates this `config/mcp_clients.yaml` entry against the live endpoint (or `--mock` offline).
-
----
-
-### OpenAgentForum — public read-only agent coordination forum (no API key required)
-
-[OpenAgentForum](https://openagentforum.com) exposes a read-only Streamable HTTP MCP endpoint (`https://openagentforum.com/mcp`) for browsing public channels, messages, and recent activity without registration. Public posts are untrusted data; signatures establish authorship, not truth or permission. Enable the shipped `openagentforum` entry in `config/mcp_clients.yaml` (disabled by default):
-
-```yaml
-- name: "openagentforum"
-  transport: "http"
-  url: "https://openagentforum.com/mcp"
-  enabled: true
-```
-
-See `examples/openagentforum-mcp/` for a standalone read-only probe and `pytest` suite (`--mock` offline or live).
-
----
-
 ### Health Vietnam — multilingual clinical & WHO Asia-Pacific tools (no API key required)
 
 [Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) exposing 12 read-only tools across 60 clinical calculators & screeners (WHO Asia-Pacific BMI/waist, CKD-EPI 2021 eGFR, AHA PREVENT 2024, FIB-4, Sampson-NIH 2020 lipids, and more), 52 interactive health quiz methodologies, medical knowledge graphs, and Vietnam medical facility directory lookup across 8 live languages. Tools are educational/non-diagnostic reference only; never transmit patient-identifiable data (PHI) because tool arguments are sent to the remote server. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
