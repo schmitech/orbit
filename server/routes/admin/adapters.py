@@ -66,6 +66,9 @@ def _validate_adapter_file_content(content: str) -> None:
 # change such a value, nor change a destination of an adapter that has one
 # (GHSA-xv37-8qqc-j674).
 _ADAPTER_DESTINATION_KEY_PARTS = ("url", "uri", "host", "endpoint")
+# A file-backed datasource opens whatever file `database` names, so choosing it is
+# admin-only too (GHSA-v8m8-2f8v-rcqg).
+_ADAPTER_DATABASE_KEYS = ("database", "database_path", "db_path")
 _MISSING = object()
 
 
@@ -110,6 +113,10 @@ def _is_destination_leaf(path: tuple, value: Any) -> bool:
         return False
     key = next((k for k in reversed(path) if isinstance(k, str)), "").lower()
     return "://" in value or any(part in key for part in _ADAPTER_DESTINATION_KEY_PARTS)
+
+
+def _is_database_leaf(path: tuple) -> bool:
+    return any(key in _ADAPTER_DATABASE_KEYS for key in path)
 
 
 def _adapter_entries_by_name(content: str | None, *, require_list: bool = False) -> tuple[dict[Any, Any], set[str]]:
@@ -171,6 +178,11 @@ def _require_admin_for_adapter_secrets(
         if removed or any(_is_secret_leaf(p, v) for p, v in changed):
             detail = f"Admin access required to add, change or remove a '${{...}}' value, '*_env' key or auth " \
                      f"field in adapter '{name}'"
+        # Removing it switches the adapter to the datasource's own database.
+        elif any(_is_database_leaf(p) for p, _ in changed) or any(
+            _is_database_leaf(p) for p in old_leaves if p not in new_leaves
+        ):
+            detail = f"Admin access required to add, change or remove the database of adapter '{name}'"
         elif any(_is_secret_leaf(p, v) for p, v in old_leaves.items()) and any(
             _is_destination_leaf(p, v) for p, v in changed
         ):

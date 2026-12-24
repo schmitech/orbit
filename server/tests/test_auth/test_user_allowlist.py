@@ -354,7 +354,7 @@ async def test_removing_a_rule_denies_an_opaque_sso_session(auth_service):
     assert valid is False
     assert resolved is None
     # The session row is still there - it is the per-request check that denies.
-    assert await auth_service.database.find_one("sessions", {"token": token}) is not None
+    assert await auth_service.database.find_one("sessions", {"token": auth_service._hash_token(token)}) is not None
 
 
 @pytest.mark.asyncio

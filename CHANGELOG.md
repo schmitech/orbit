@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.7] - 2026-12-24
+
+### Security
+- **Operator role could become admin through an adapter**: an adapter could open ORBIT's own SQLite file and read session tokens, password hashes and conversations. ([GHSA-v8m8-2f8v-rcqg](https://github.com/schmitech/orbit/security/advisories/GHSA-v8m8-2f8v-rcqg))
+  - Only `admin` may now add, change or remove an adapter's `database`; other roles get 403.
+  - SQLite and DuckDB datasources refuse ORBIT's own database and cache files, whoever configures them.
+  - The QA SQL retriever accepts only a plain table name, and no longer loads if the table doesn't exist.
+  - Adapters can no longer load template or domain files from the upload directory, where uploaded SQL would have been trusted.
+  - Session and pending 2FA tokens are now stored as SHA-256 hashes. **Breaking:** everyone must sign in again after upgrading.
+
 ## [2.3.6] - 2026-12-23
 
 ### Security

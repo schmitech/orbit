@@ -15,6 +15,7 @@ from ai_services.factory import AIServiceFactory, ServiceType
 from embeddings.base import EmbeddingServiceFactory
 from services.adapter_capabilities import uses_retrieval_services
 from adapters.capabilities import AdapterCapabilities
+from utils.internal_files import refuse_uploaded_templates
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +450,7 @@ class AdapterLoader:
         # Create domain adapter
         from adapters.registry import ADAPTER_REGISTRY
         adapter_config_params = adapter_config.get('config') or {}
+        refuse_uploaded_templates(adapter_config_params, self.config)
         domain_adapter = None
 
         if domain_adapter_name:

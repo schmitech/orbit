@@ -862,6 +862,13 @@ class AuthService:
                 failure_context["reason"] = "invalid_credentials"
             return False, None, None
 
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        """Hash a session or pending-login token for storage and lookup, so that
+        reading the database does not yield a usable token (GHSA-v8m8-2f8v-rcqg).
+        The tokens are 256-bit random values, so a plain SHA-256 is enough."""
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
     async def create_session(
         self,
         user: dict[str, Any],
@@ -880,7 +887,7 @@ class AuthService:
             raise RuntimeError(self._authz_schema_error)
         token = secrets.token_hex(32)
         session_doc = {
-            "token": token,
+            "token": self._hash_token(token),
             "user_id": user["_id"],
             # The authorization version this session was granted under; a role
             # change increments the user's, which invalidates the session.
@@ -912,7 +919,7 @@ class AuthService:
         now = datetime.now(UTC)
         await self._purge_expired_mfa_pending(now)
         await self.database.insert_one(self.mfa_pending_collection_name, {
-            "token": token,
+            "token": self._hash_token(token),
             "user_id": user["_id"],
             "created_at": now,
             "expires": now + timedelta(seconds=self._MFA_PENDING_TTL_SECONDS),
@@ -948,7 +955,7 @@ class AuthService:
         already knows the password an unlimited fresh TOTP-guessing budget.
         """
         pending = await self.database.find_one(
-            self.mfa_pending_collection_name, {"token": pending_token}
+            self.mfa_pending_collection_name, {"token": self._hash_token(pending_token)}
         )
         if not pending:
             return None
@@ -975,7 +982,7 @@ class AuthService:
         """
         try:
             pending = await self.database.find_one(
-                self.mfa_pending_collection_name, {"token": pending_token}
+                self.mfa_pending_collection_name, {"token": self._hash_token(pending_token)}
             )
             if not pending:
                 return False, None, None, None
@@ -983,7 +990,7 @@ class AuthService:
             expires = self._as_utc_datetime(pending.get("expires"))
             if not expires or expires < datetime.now(UTC):
                 await self.database.delete_one(
-                    self.mfa_pending_collection_name, {"token": pending_token}
+                    self.mfa_pending_collection_name, {"token": self._hash_token(pending_token)}
                 )
                 return False, None, None, None
 
@@ -998,7 +1005,7 @@ class AuthService:
 
             # Only the request that deletes the pending row gets a session.
             claimed = await self.database.delete_one(
-                self.mfa_pending_collection_name, {"token": pending_token}
+                self.mfa_pending_collection_name, {"token": self._hash_token(pending_token)}
             )
             if not claimed:
                 return False, None, None, None
@@ -1006,7 +1013,7 @@ class AuthService:
             token = await self.create_session(user, ip_address=ip_address, user_agent=user_agent)
             await self.database.update_one(
                 self.sessions_collection_name,
-                {"token": token},
+                {"token": self._hash_token(token)},
                 {"$set": {"mfa_verified_until": datetime.now(UTC)}},
             )
 
@@ -1168,7 +1175,7 @@ class AuthService:
             # Find session
             session = await self.database.find_one(
                 self.sessions_collection_name,
-                {"token": token}
+                {"token": self._hash_token(token)}
             )
             
             if not session:
@@ -1262,7 +1269,7 @@ class AuthService:
         try:
             result = await self.database.delete_one(
                 self.sessions_collection_name,
-                {"token": token}
+                {"token": self._hash_token(token)}
             )
 
             if result:

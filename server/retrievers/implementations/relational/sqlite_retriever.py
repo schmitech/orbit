@@ -123,6 +123,7 @@ class SQLiteRetriever(BaseSQLDatabaseRetriever):
             query_tokens = self._tokenize_text(query)
             if query_tokens:
                 # Use SQLite FTS if enabled
+                self._validate_collection_name(collection_name)
                 search_config = {
                     "sql": f"""
                         SELECT * FROM {collection_name}_fts 

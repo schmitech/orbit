@@ -423,7 +423,7 @@ CREATE TABLE IF NOT EXISTS thread_datasets (
 ```sql
 CREATE TABLE IF NOT EXISTS uploaded_files (
     id TEXT PRIMARY KEY,
-    api_key TEXT NOT NULL,
+    api_key TEXT,
     api_key_hash TEXT,
     filename TEXT NOT NULL,
     mime_type TEXT,
@@ -695,6 +695,9 @@ Password storage (PBKDF2, 600,000 iterations, SHA-256) and API key handling (has
 - Restrict database user permissions to only the schema Orbit needs; avoid using a Postgres superuser for the application connection.
 
 ## Version History
+
+- **v2.3.7** (2026-12-24): Hashed session tokens (matches SQLite v2.3.7; GHSA-v8m8-2f8v-rcqg)
+  - `sessions.token` and `mfa_pending.token` now hold a SHA-256 hash. No schema change; existing sessions stop working and users sign in again
 
 - **Unreleased**: Single-use TOTP codes (matches SQLite; GHSA-9pqm-3gq6-v9cw)
   - Added the `mfa_used_totp` table. It is created at startup, so existing databases need no manual step

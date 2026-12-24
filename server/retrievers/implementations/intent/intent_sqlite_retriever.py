@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - optional dependency for tests
 
 from retrievers.base.intent_sql_base import IntentSQLRetriever
 from retrievers.base.base_retriever import RetrieverFactory
+from utils.internal_files import refuse_internal_database
 from retrievers.base.sql_param_binding import convert_named_style, detect_placeholder_style
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class IntentSQLiteRetriever(IntentSQLRetriever):
 
             # SQLite uses a file path instead of host/port
             self.database_path = self.resolve_file_database_path(self.datasource_config, self.connection_params)
+            refuse_internal_database(self.database_path, self.config)
 
             # Create connection
             connection = sqlite3.connect(

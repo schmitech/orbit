@@ -141,6 +141,7 @@ class MySQLRetriever(BaseSQLDatabaseRetriever, MySQLConnectionMixin):
             
             if query_tokens:
                 # Use MySQL's FULLTEXT search with MATCH() AGAINST()
+                self._validate_collection_name(collection_name)
                 search_config = {
                     "sql": f"""
                         SELECT *, 

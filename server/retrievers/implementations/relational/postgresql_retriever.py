@@ -135,6 +135,7 @@ class PostgreSQLRetriever(BaseSQLDatabaseRetriever, PostgreSQLConnectionMixin):
             
             if query_tokens:
                 # Use PostgreSQL's full-text search
+                self._validate_collection_name(collection_name)
                 search_config = {
                     "sql": f"""
                         SELECT *, 

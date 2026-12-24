@@ -4,6 +4,7 @@ SQLite Datasource Implementation
 
 import logging
 import sqlite3
+from utils.internal_files import refuse_internal_database
 from ...base.base_datasource import BaseDatasource
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ class SQLiteDatasource(BaseDatasource):
         sqlite_config = self.config.get('datasources', {}).get('sqlite', {})
         database = sqlite_config.get('database', 'sqlite_db.db')
         
+        refuse_internal_database(database, self.config)
         logger.debug(f"Initializing SQLite connection to {database}")
 
         try:

@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 **Fields:**
 - `id` (TEXT, PK): Unique session ID (UUID)
-- `token` (TEXT, UNIQUE): Session token
+- `token` (TEXT, UNIQUE): SHA-256 hash of the session token; the token itself is never stored
 - `user_id` (TEXT): ID of the user this session belongs to
 - `username` (TEXT): Username for quick reference
 - `expires` (TEXT): ISO format timestamp when session expires
@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS mfa_pending (
 
 **Fields:**
 - `id` (TEXT, PK): Unique row ID (UUID)
-- `token` (TEXT, UNIQUE): The intermediate token returned by `POST /auth/login`, submitted back to `POST /auth/login/2fa` — carries no session capabilities
+- `token` (TEXT, UNIQUE): SHA-256 hash of the intermediate token returned by `POST /auth/login`, submitted back to `POST /auth/login/2fa` — carries no session capabilities
 - `user_id` (TEXT): The user awaiting second-factor verification
 - `created_at` (TEXT): ISO format timestamp of the password check
 - `expires` (TEXT): ISO format timestamp after which the pending login must be restarted (5 minutes)
@@ -681,7 +681,7 @@ Stores uploaded file metadata for retrieval and file adapter workflows.
 ```sql
 CREATE TABLE IF NOT EXISTS uploaded_files (
     id TEXT PRIMARY KEY,
-    api_key TEXT NOT NULL,
+    api_key TEXT,
     api_key_hash TEXT,
     filename TEXT NOT NULL,
     mime_type TEXT,
@@ -1195,8 +1195,12 @@ chmod 600 orbit.db  # Owner read/write only
 
 ## Version History
 
+- **v2.3.7** (2026-12-24): Hashed session tokens (matches Postgres v2.3.7; GHSA-v8m8-2f8v-rcqg)
+  - `sessions.token` and `mfa_pending.token` now hold a SHA-256 hash. No schema change; existing sessions stop working and users sign in again
+
 - **Unreleased**: Single-use TOTP codes (matches Postgres; GHSA-9pqm-3gq6-v9cw)
   - Added the `mfa_used_totp` table. It is created at startup, so existing databases need no manual step
+  - `install/orbit.db.default` updated in place to include the table
 
 - **v2.3.3** (2026-12-18): Authorization version (matches Postgres v2.3.3; GHSA-gv84-pf58-vjf8)
   - Added `users.authz_version` and `sessions.authz_version`. A role change increments the user's version in the same write; a session stores the version it was created under and is rejected once they differ. Delegated user-management changes apply only while the target still has the version they were checked against

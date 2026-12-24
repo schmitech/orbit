@@ -70,10 +70,9 @@ class QASSQLRetriever(SQLiteRetriever):
         # was set from adapter config and get_relevant_context never calls
         # set_collection (which is the only place field detection normally runs).
         if self.collection and self.connection:
-            try:
-                await self.set_collection(self.collection)
-            except Exception as e:  # noqa: BLE001 - best-effort field reconciliation must not block set_collection callers
-                logger.warning(f"Could not reconcile search fields for table '{self.collection}': {e}")
+            # An invalid or missing table must stop the adapter from loading:
+            # the name goes into the SQL text (GHSA-v8m8-2f8v-rcqg).
+            await self.set_collection(self.collection)
 
         # Check for QA-specific search_tokens table optimization
         try:
@@ -98,15 +97,16 @@ class QASSQLRetriever(SQLiteRetriever):
         """
         if not collection_name:
             raise ValueError("Collection name cannot be empty")
-            
-        # Set the collection name
-        self.collection = collection_name
-        logger.debug(f"Switched to QA collection (table): {collection_name}")
-            
+        self._validate_collection_name(collection_name)
+
         # Verify the table exists using parent method
         if self.connection:
             cursor = self.connection.cursor()
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (collection_name,))
+            # NOCASE because SQLite resolves table names case-insensitively
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name=? COLLATE NOCASE",
+                (collection_name,),
+            )
             if not cursor.fetchone():
                 error_msg = f"Table '{collection_name}' not found in the database"
                 logger.error(error_msg)
@@ -128,6 +128,9 @@ class QASSQLRetriever(SQLiteRetriever):
                         self.default_search_fields.append(field)
             
             logger.debug(f"Using QA search fields: {self.default_search_fields}")
+
+        self.collection = collection_name
+        logger.debug(f"Switched to QA collection (table): {collection_name}")
 
     def _get_search_query(self, query: str, collection_name: str, query_tokens: Optional[list[str]] = None) -> dict[str, Any]:
         """
@@ -313,6 +316,7 @@ class QASSQLRetriever(SQLiteRetriever):
                 await self.set_collection(collection_name)
             elif self.collection:
                 # Use table from adapter config (new adapter system)
+                self._validate_collection_name(self.collection)
                 logger.debug(f"Using table from adapter config: {self.collection}")
                 # No need to call set_collection since it's already set from config
             else:

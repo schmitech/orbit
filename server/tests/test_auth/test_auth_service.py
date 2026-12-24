@@ -708,7 +708,9 @@ async def test_list_sessions_excludes_expired_sessions(auth_service: AuthService
     assert success
 
     # Force the session this login created into the past.
-    session = await database_service.find_one(auth_service.sessions_collection_name, {"token": token})
+    session = await database_service.find_one(
+        auth_service.sessions_collection_name, {"token": auth_service._hash_token(token)}
+    )
     await database_service.update_one(
         auth_service.sessions_collection_name,
         {"_id": session["_id"]},

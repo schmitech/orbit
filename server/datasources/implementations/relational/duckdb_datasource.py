@@ -4,6 +4,7 @@ DuckDB Datasource Implementation
 
 import logging
 import duckdb
+from utils.internal_files import refuse_internal_database
 from ...base.base_datasource import BaseDatasource
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class DuckDBDatasource(BaseDatasource):
         access_mode = duckdb_config.get('access_mode', 'automatic')
         threads = duckdb_config.get('threads', None)
         
+        refuse_internal_database(database, self.config)
         logger.debug(f"Initializing DuckDB connection to {database}")
         
         try:

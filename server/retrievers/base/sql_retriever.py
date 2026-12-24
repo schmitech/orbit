@@ -266,6 +266,12 @@ class AbstractSQLRetriever(BaseRetriever):
         # Log successful query with basic stats
         logger.debug(f"Query executed: {execution_time:.2f}s, {row_count} rows")
 
+    @staticmethod
+    def _validate_collection_name(collection_name: Any) -> None:
+        """Raise ValueError unless the name is safe to place in SQL text."""
+        if not isinstance(collection_name, str) or not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_.]*', collection_name):
+            raise ValueError(f"Invalid collection name: {collection_name}")
+
     def _get_search_query(self, query: str, collection_name: str) -> dict[str, Any]:
         """
         Get domain-specific SQL search query with granularity strategy validation.
@@ -283,8 +289,7 @@ class AbstractSQLRetriever(BaseRetriever):
             search_config = self.domain_adapter.get_search_conditions(query, collection_name)
         else:
             # Default simple search - validate collection name to prevent SQL injection
-            if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_.]*$', collection_name):
-                raise ValueError(f"Invalid collection name: {collection_name}")
+            self._validate_collection_name(collection_name)
             search_config = {
                 "sql": f'SELECT * FROM "{collection_name}" LIMIT ?',
                 "params": [self.max_results],
