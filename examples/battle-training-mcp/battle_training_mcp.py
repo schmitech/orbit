@@ -618,6 +618,36 @@ def summarize_versions(matches: list[dict[str, Any]], bot: str) -> list[dict[str
     return list(groups.values())
 
 
+def summarize_version_details(details: list[dict[str, Any]], bot: str | None) -> list[dict[str, Any]]:
+    """Aggregate completed match details per version of one bot, without mixing versions."""
+    if not bot:
+        return []
+    groups: dict[str, list[dict[str, Any]]] = {}
+    seen: set[str] = set()
+    for detail in details:
+        match_id = _safe_text(detail.get("id"))
+        if not match_id or match_id in seen:
+            continue
+        sides = [
+            side
+            for side in (detail.get("a"), detail.get("b"))
+            if isinstance(side, dict) and _safe_text(side.get("bot")) == bot
+        ]
+        if len(sides) != 1:
+            continue
+        version = _safe_text(sides[0].get("version")).strip()
+        if not version:
+            continue
+        seen.add(match_id)
+        groups.setdefault(version, []).append(detail)
+    summaries: list[dict[str, Any]] = []
+    for version, items in groups.items():
+        summary = summarize_bot_details(items, bot)
+        if summary is not None:
+            summaries.append({**summary, "version": version})
+    return summaries
+
+
 def parse_ladders_summary(text: str) -> list[dict[str, Any]]:
     """Extract compact ladder metadata from a list_ladders JSON payload."""
     try:
@@ -906,6 +936,8 @@ def build_mock_report(
     mock_details = build_mock_details(bot, limit) if details or by_version else []
     if by_version and bot:
         report["version_summaries"] = summarize_versions(mock_details, bot)
+    if details and by_version and bot:
+        report["version_details_summary"] = summarize_version_details(mock_details, bot)
     if details:
         report["match_details"] = mock_details
         report["bot_summary"] = summarize_bot_details(mock_details, bot or "house-starter")
@@ -1037,6 +1069,8 @@ def run_probe(
         report["match_details"] = match_details
         report["bot_summary"] = summarize_bot_details(match_details, bot)
         report["details_truncated"] = len(completed) > len(considered)
+        if by_version and bot:
+            report["version_details_summary"] = summarize_version_details(match_details, bot)
     return report
 
 
@@ -1139,6 +1173,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("Version summary: no completed sets with version data")
             for summary in report["version_summaries"]:
                 print("Version summary:", json.dumps(summary))
+        if "version_details_summary" in report:
+            if not report["version_details_summary"]:
+                print("Version details summary: no completed details with version data")
+            for summary in report["version_details_summary"]:
+                print("Version details summary:", json.dumps(summary))
         if report.get("match_details"):
             for detail in report["match_details"]:
                 print(

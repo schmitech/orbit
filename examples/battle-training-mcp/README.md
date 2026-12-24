@@ -62,6 +62,14 @@ window, even when combined with `--details`. Each completed set ID counts
 once. Rows without a unique bot side, a version or a valid result are skipped.
 A null winner means a draw. If no rows qualify, the JSON array is empty.
 
+When `--details` is also passed with `--bot`, the probe additionally aggregates
+the fetched match details per version into `version_details_summary` (printed
+as `Version details summary:` lines). Each entry contains the same fields as
+`bot_summary` plus `version`, counting every completed match detail once, from
+the named bot's side only, and skipping duplicate IDs, missing versions and
+ambiguous sides. With only one of `--by-version` or `--details`, the field is
+omitted and `--by-version` makes no extra `get_match` calls.
+
 ### Per-game details and a bot summary
 
 Pass `--details` to call `get_match` for up to the 10 most recent completed sets returned by `list_matches`. The probe keeps only bounded, structured fields from each response (winner, score, per-game results and both sides' fires, hits, damage, refused orders and sandbox health). Responses for live sets are skipped, and `details_truncated` is `true` when more completed sets were available than the 10-fetch cap.

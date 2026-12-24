@@ -879,3 +879,113 @@ def test_run_probe_standings_missing_tool_and_cli_mock(capsys: pytest.CaptureFix
     assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--cup", "   "]) == 1
     assert "--cup requires a non-empty ladder or cup slug" in capsys.readouterr().err
 
+
+
+def test_version_details_split_versions_and_reject_ambiguous_entries() -> None:
+    def detail(match_id: str, version: Any, winner: Any, *, bot_side: str = "a") -> dict[str, Any]:
+        blue = {"bot": "blue", "version": version}
+        red = {"bot": "red", "version": "v9"}
+        stats = [
+            {"fires": 10, "hits": 5, "damage_dealt": 100, "damage_taken": 50, "units_lost": 1, "kills": [1]},
+            {"fires": 99, "hits": 99, "damage_dealt": 999, "damage_taken": 1, "units_lost": 0, "kills": []},
+        ]
+        if bot_side == "b":
+            stats.reverse()
+        return {
+            "id": match_id,
+            "status": "done",
+            "winner": winner,
+            "a": blue if bot_side == "a" else red,
+            "b": red if bot_side == "a" else blue,
+            "games": [{"winner": winner}],
+            "stats": stats,
+        }
+
+    details = [
+        detail("m1", "v2", 0),
+        detail("m1", "v2", 0),
+        detail("m2", "v1", 1, bot_side="b"),
+        detail("m3", None, 0),
+        detail("m4", "  ", 0),
+        {**detail("m5", "v2", 0), "b": {"bot": "blue", "version": "v3"}},
+    ]
+    summaries = mod.summarize_version_details(details, "blue")
+    assert [row["version"] for row in summaries] == ["v2", "v1"]
+    v2, v1 = summaries
+    assert (v2["matches"], v2["sets_won"], v2["sets_lost"], v2["games_won"]) == (1, 1, 0, 1)
+    assert (v2["damage_dealt"], v2["accuracy"]) == (100, 0.5)
+    assert (v1["matches"], v1["sets_won"], v1["sets_lost"], v1["damage_dealt"]) == (1, 1, 0, 100)
+    assert mod.summarize_version_details(details, None) == []
+    assert mod.summarize_version_details(details, "") == []
+
+
+def test_run_probe_details_and_by_version_returns_separate_version_summaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    rows = [
+        {"id": "m1", "status": "done", "winner": 0, "a": {"bot": "blue", "version": "v2"}, "b": {"bot": "red"}},
+        {"id": "m2", "status": "done", "winner": 1, "a": {"bot": "red"}, "b": {"bot": "blue", "version": "v1"}},
+        {"id": "m3", "status": "live", "a": {"bot": "blue", "version": "v3"}, "b": {"bot": "red"}},
+    ]
+
+    def payload(match_id: str, winner: int, version: str, side: str) -> str:
+        blue = {"bot": "blue", "version": version}
+        red = {"bot": "red"}
+        return json.dumps(
+            {
+                "id": match_id,
+                "status": "done",
+                "winner": winner,
+                "a": blue if side == "a" else red,
+                "b": red if side == "a" else blue,
+                "games": [{"winner": winner}],
+                "stats": [{"fires": 10, "hits": 5}, {"fires": 20, "hits": 10}],
+            }
+        )
+
+    class FakeClient:
+        def __init__(self, url: str, timeout: int = 30, api_key: str | None = None) -> None:
+            pass
+
+        def initialize(self) -> dict[str, object]:
+            return {}
+
+        def list_tools(self) -> list[dict[str, object]]:
+            return [{"name": "list_matches"}, {"name": "get_match"}]
+
+        def call_read_only_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, object]:
+            args = arguments or {}
+            calls.append((name, args))
+            if name == "list_matches":
+                return {"content": [{"type": "text", "text": json.dumps({"matches": rows})}]}
+            if args["id"] == "m1":
+                text = payload("m1", 0, "v2", "a")
+            else:
+                text = payload("m2", 1, "v1", "b")
+            return {"content": [{"type": "text", "text": text}]}
+
+    monkeypatch.setattr(mod, "StreamableHTTPMCPClient", FakeClient)
+    report = mod.run_probe(bot="blue", limit=10, details=True, by_version=True)
+    assert [args["id"] for name, args in calls if name == "get_match"] == ["m1", "m2"]
+    assert report["version_summaries"] == [
+        {"bot": "blue", "version": "v2", "matches": 1, "sets_won": 1, "sets_drawn": 0, "sets_lost": 0},
+        {"bot": "blue", "version": "v1", "matches": 1, "sets_won": 1, "sets_drawn": 0, "sets_lost": 0},
+    ]
+    v2, v1 = report["version_details_summary"]
+    assert (v2["version"], v2["matches"], v2["accuracy"]) == ("v2", 1, 0.5)
+    assert (v1["version"], v1["matches"], v1["accuracy"]) == ("v1", 1, 0.5)
+    assert report["bot_summary"]["matches"] == 2
+
+
+def test_version_details_only_when_both_flags_are_active(capsys: pytest.CaptureFixture[str]) -> None:
+    entry = mod.load_orbit_server_entry(CONFIG_PATH)
+    assert "version_details_summary" not in mod.build_mock_report(entry, bot="blue", limit=2)
+    assert "version_details_summary" not in mod.build_mock_report(entry, bot="blue", limit=2, by_version=True)
+    assert "version_details_summary" not in mod.build_mock_report(entry, bot="blue", limit=2, details=True)
+    combined = mod.build_mock_report(entry, bot="blue", limit=2, details=True, by_version=True)
+    assert len(combined["version_details_summary"]) == 1
+    assert combined["version_details_summary"][0]["version"] == "v1"
+    assert mod.main(["--config", str(CONFIG_PATH), "--mock", "--bot", "blue", "--by-version", "--details", "--limit", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "Version details summary: " in out
