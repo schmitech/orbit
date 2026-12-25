@@ -1,16 +1,5 @@
 # Changelog
 
-## [Unreleased]
-
-### Security
-- **Admin IP rules**: only `admin` can now add or remove them. A `user-manager` could remove the admins' network and shut them out of the admin panel, or let other networks in; they can still list the rules. Only deployments with `auth.admin_ip_allowlist.enabled` were affected.
-
-### Bug Fixes
-- **Failed database writes (SQLite, Postgres)**: one failed write no longer affects later ones.
-  - On Postgres, a failed update or delete, such as a duplicate value, could make later queries on the same connection fail.
-  - On SQLite, it could lock other workers out of the database until the next successful write.
-- **Empty values (SQLite, Postgres)**: atomic updates now store an empty value as `NULL` instead of the text `None`.
-
 ## [2.3.8] - 2026-12-25
 
 ### Security
@@ -18,12 +7,17 @@
   - Changing a blacklist rule now returns 403 if it matches an account whose permissions the caller doesn't hold. So does an allowlist change that would revoke such an account's access.
   - Ending another user's session has the same check, and `DELETE /auth/sessions/{session_id}` now only ends the caller's own sessions.
   - Blacklist and allowlist edits and removals now run one at a time across workers; a conflicting request gets 503 and can be retried. This adds an `identity_rule_locks` table, created automatically at startup and included in `install/orbit.db.default`.
+  - **Admin IP rules**: only `admin` can now add or remove them. A `user-manager` could remove the admins' network and shut them out of the admin panel, or let other networks in; they can still list the rules. Only deployments with `auth.admin_ip_allowlist.enabled` were affected.
 
 ### Bug Fixes
 - **Response clean-up**: valid Markdown in chat replies, such as bullet lists, several bold words on one line and indented code blocks, is no longer altered. ([#504](https://github.com/schmitech/orbit/pull/504))
   - Without the optional text libraries, replies keep their line breaks, and `3.14` no longer becomes `3. 14`.
   - Inline code that contains backticks keeps the spaces it needs.
   - Bold and italic text with extra spaces inside its markers is also repaired when Chinese or Japanese text follows directly.
+- **Failed database writes (SQLite, Postgres)**: one failed write no longer affects later ones.
+  - On Postgres, a failed update or delete, such as a duplicate value, could make later queries on the same connection fail.
+  - On SQLite, it could lock other workers out of the database until the next successful write.
+- **Empty values (SQLite, Postgres)**: atomic updates now store an empty value as `NULL` instead of the text `None`.
 
 ## [2.3.7] - 2026-12-24
 
