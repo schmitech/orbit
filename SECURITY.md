@@ -6,13 +6,12 @@ Only the versions on the [Releases page](https://github.com/schmitech/orbit/rele
 
 | Version         | Supported          | Notes                                             |
 | --------------- | ------------------ | ------------------------------------------------- |
-| 2.3.6           | :white_check_mark: | Latest, recommended                               |
-| 2.3.3 – 2.3.5   | :white_check_mark: | Upgrade to 2.3.6 to get all current security fixes |
-| 2.3.2 and older | :x:                |                                                   |
+| 2.3.8           | :white_check_mark: | Latest, recommended                               |
+| 2.3.5 – 2.3.7   | :white_check_mark: | Upgrade to 2.3.8 to get all current security fixes |
 | 2.4.x – 2.23.x  | :x:                | Discontinued; **older** than 2.3.3 (see below)    |
 
 - **Security fixes ship in a new release.** They are not backported, so the fix for a supported version is to upgrade to the latest one.
-- **2.3.x replaces 2.23.x.** The 2.4.x – 2.23.x line was discontinued in December 2026 and development continued from 2.3.x. Although 2.23.2 looks newer than 2.3.6, it is not, and tools that sort by version number may get this wrong.
+- **2.3.x replaces 2.23.x.** The 2.4.x – 2.23.x line was discontinued in December 2026 and development continued from 2.3.x. Although 2.23.2 looks newer than 2.3.8, it is not, and tools that sort by version number may get this wrong.
 - **Before upgrading**, check the [changelog](CHANGELOG.md) for breaking changes and database upgrade steps.
 
 The OrbitChat client (`clients/orbitchat`) has its own version numbers and [changelog](clients/orbitchat/CHANGELOG.md). Use its latest version.

@@ -24,8 +24,10 @@ from datetime import datetime
 from services.database_service import (
     JSON_LIST_FIELDS,
     DatabaseDuplicateKeyError,
+    DatabaseLockLostError,
     DatabaseOperationError,
     DatabaseService,
+    LockClaim,
 )
 from services.sqlite_service import _make_json_serializable
 from utils.id_utils import generate_id, ensure_id, id_to_string
@@ -229,6 +231,13 @@ class PostgresService(DatabaseService):
                     reason TEXT,
                     created_by TEXT,
                     created_at TEXT NOT NULL
+                )
+            ''',
+            'identity_rule_locks': '''
+                CREATE TABLE IF NOT EXISTS identity_rule_locks (
+                    id TEXT PRIMARY KEY,
+                    token BIGINT NOT NULL,
+                    expires_at TEXT NOT NULL
                 )
             ''',
             'admin_ip_rules': '''
@@ -1845,6 +1854,48 @@ class PostgresService(DatabaseService):
                 doc[field] = True if doc[field] == 1 else False
 
         return doc
+
+    async def write_with_lock(
+        self,
+        claim: LockClaim,
+        collection_name: str,
+        record_id: Any,
+        set_fields: dict[str, Any] | None = None
+    ) -> bool:
+        """Write one record in a single statement that also checks the claim (see DatabaseService)."""
+        if not self._initialized:
+            await self.initialize()
+
+        if set_fields is None:
+            action, values = f"DELETE FROM {collection_name}", []
+        else:
+            columns = ", ".join(f'"{key}" = %s' for key in set_fields)
+            action = f"UPDATE {collection_name} SET {columns}"
+            # _convert_value_for_sql would store None as the text 'None'.
+            values = [None if v is None else self._convert_value_for_sql(v) for v in set_fields.values()]
+        # FOR UPDATE makes a new claim wait until this write commits, and makes this
+        # write see a claim that is just being committed.
+        sql = (
+            f'WITH held AS (SELECT 1 FROM {claim.collection} WHERE "id" = %s AND "token" = %s FOR UPDATE) '
+            f'{action} WHERE "id" = %s AND EXISTS (SELECT 1 FROM held)'
+        )
+        params = (claim.lock_id, claim.token, *values, id_to_string(record_id))
+        async with self._operation_scope():
+            try:
+                loop = asyncio.get_running_loop()
+                cursor = await loop.run_in_executor(self.executor, self._execute_sql, sql, params)
+            except Exception as e:  # noqa: BLE001 - psycopg database operation; same false-result fallback as update_one/delete_one
+                logger.error(f"Error writing to {collection_name}: {e!s}")
+                try:
+                    self.connection.rollback()
+                except Exception:  # noqa: BLE001 - best-effort rollback must not mask the original failure
+                    pass
+                return False
+        if cursor.rowcount > 0:
+            return True
+        if not await self.find_one(claim.collection, {"_id": claim.lock_id, "token": claim.token}):
+            raise DatabaseLockLostError(f"Lock {claim.lock_id} was claimed by another writer")
+        return False
 
     async def table_columns(self, collection_name: str) -> Optional[set[str]]:
         """The table's columns (empty if it does not exist); see DatabaseService."""

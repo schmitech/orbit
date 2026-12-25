@@ -20,7 +20,13 @@ from datetime import datetime
 from bson import ObjectId
 from bson.errors import InvalidId
 
-from services.database_service import DatabaseDuplicateKeyError, DatabaseOperationError, DatabaseService
+from services.database_service import (
+    DatabaseDuplicateKeyError,
+    DatabaseLockLostError,
+    DatabaseOperationError,
+    DatabaseService,
+    LockClaim,
+)
 from utils.id_utils import id_to_string
 
 logger = logging.getLogger(__name__)
@@ -851,6 +857,52 @@ class MongoDBService(DatabaseService):
                 raise ValueError(f"Invalid ObjectId format: {id_value}")
         return id_value
     
+    async def fence_collection(self, claim: LockClaim, collection_name: str) -> None:
+        """Mark every document with the claim's token (see DatabaseService).
+
+        A single-document write cannot also check the lock document, and a
+        standalone MongoDB has no transactions, so the token is kept on the
+        documents. It only ever grows, so a stale writer cannot lower it.
+        """
+        if not self._initialized:
+            await self.initialize()
+
+        try:
+            await self.get_collection(collection_name).update_many(
+                {"lock_token": {"$not": {"$gte": claim.token}}}, {"$set": {"lock_token": claim.token}}
+            )
+        except Exception as e:
+            logger.error(f"Error fencing {collection_name}: {e!s}")
+            raise DatabaseOperationError(str(e)) from e
+
+    async def write_with_lock(
+        self,
+        claim: LockClaim,
+        collection_name: str,
+        record_id: Any,
+        set_fields: Optional[dict[str, Any]] = None
+    ) -> bool:
+        """Write one document unless a newer claim marked it (see DatabaseService)."""
+        if not self._initialized:
+            await self.initialize()
+
+        by_id = self._convert_string_ids_to_objectid({"_id": record_id})
+        # Also matches a document added since fence_collection, which has no token.
+        query = {**by_id, "lock_token": {"$not": {"$gt": claim.token}}}
+        try:
+            collection = self.get_collection(collection_name)
+            if set_fields is None:
+                written = (await collection.delete_one(query)).deleted_count > 0
+            else:
+                written = (await collection.update_one(query, {"$set": set_fields})).matched_count > 0
+            superseded = not written and await collection.find_one(by_id) is not None
+        except Exception as e:  # noqa: BLE001 - motor/pymongo driver call; same false-result fallback as update_one/delete_one
+            logger.error(f"Error writing to {collection_name}: {e!s}")
+            return False
+        if superseded:
+            raise DatabaseLockLostError(f"Lock {claim.lock_id} was claimed by another writer")
+        return written
+
     def close(self) -> None:
         """Close the MongoDB connection"""
         if self.client:

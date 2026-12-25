@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from routes.auth_dependencies import get_auth_service, get_current_user, get_current_user_with_token, require_permission
 from services.auth_service import AuthService
+from services.database_service import DatabaseLockLostError, LockClaim
 from services.login_rate_limiter import (
     get_login_rate_limiter,
     login_rate_limited_response,
@@ -30,6 +31,7 @@ from services.user_blacklist_service import (
     normalize_pattern,
 )
 from services.admin_ip_allowlist_service import AdminIpRuleError
+from services.identity_rule_lock import IdentityRuleLockTimeout, identity_rule_lock
 from services.mfa_service import MfaError
 from services.file_storage.encryption import FileEncryptionError
 from utils.ip_utils import extract_ip, parse_trusted_networks
@@ -80,6 +82,76 @@ async def require_target_within_ceiling(
             detail="Cannot manage an account with permissions you do not hold"
         )
     return target.get("authz_version", 0)
+
+
+async def accounts_beyond_ceiling(
+    current_user: dict[str, Any], auth_service: AuthService
+) -> list[dict[str, Any]]:
+    """Every account the caller may not manage, for checking pattern-based rules.
+
+    Fails closed: ``list_users`` reports a database error as an empty list, so a
+    result without the caller's own account is refused rather than trusted.
+    """
+    if has_permission(current_user, "*"):
+        return []
+    users = await auth_service.list_users(limit=None)
+    if not any(user["id"] == current_user["id"] for user in users):
+        raise HTTPException(status_code=503, detail="Could not verify the affected accounts")
+    return [user for user in users if not can_manage_roles(current_user, user["roles"])]
+
+
+async def require_blacklist_rules_within_ceiling(
+    current_user: dict[str, Any], rules: list[dict[str, Any]], auth_service: AuthService
+) -> None:
+    """Refuse to add, change or lift blacklist rules matching an account beyond the ceiling."""
+    for user in await accounts_beyond_ceiling(current_user, auth_service):
+        if auth_service.blacklist.match_in(
+            rules, user_id=user["id"], email=user["email"], username=user["username"]
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="This rule matches an account with permissions you do not hold"
+            )
+
+
+async def require_clearance_loss_within_ceiling(
+    current_user: dict[str, Any], rule_id: str, prospective: list[dict[str, Any]], auth_service: AuthService
+) -> None:
+    """Refuse an allowlist change that withdraws access from an account beyond the ceiling.
+
+    ``rule_id`` is the stored id of the rule being changed.
+    """
+    accounts = await accounts_beyond_ceiling(current_user, auth_service)
+    if not accounts:
+        return
+    allowlist = auth_service.allowlist
+    current = await allowlist.list_rules()
+    # list_rules reports a database error as an empty list, which would read as
+    # "nobody was cleared, so nobody loses access".
+    if not any(str(rule["_id"]) == rule_id for rule in current):
+        raise HTTPException(status_code=503, detail="Could not verify the affected accounts")
+    for user in accounts:
+        if await allowlist.clears_under(current, user) and not await allowlist.clears_under(prospective, user):
+            raise HTTPException(
+                status_code=403,
+                detail="This change would revoke access for an account with permissions you do not hold"
+            )
+
+
+RULE_CHANGE_CONFLICT = "Another rule change is in progress. Try again."
+
+
+async def claim_identity_rule_lock(auth_service=Depends(get_auth_service)):
+    """Keep a rule change's ceiling check and write from interleaving with another's.
+
+    Yields the claim to pass to the write. Routes check ``require_permission`` in
+    the decorator, which runs first, so only permitted callers take the lock.
+    """
+    try:
+        async with identity_rule_lock(auth_service.database) as claim:
+            yield claim
+    except IdentityRuleLockTimeout:
+        raise HTTPException(status_code=503, detail=RULE_CHANGE_CONFLICT)
 
 
 @auth_router.get("/password-policy")
@@ -1101,10 +1173,14 @@ async def create_blacklist_rule(
 
     The rule is refused if it would match the requesting administrator, since
     the blacklist is enforced at token validation and would otherwise lock the
-    caller out of the admin panel they'd need to undo it.
+    caller out of the admin panel they'd need to undo it. It is also refused if
+    it matches an account whose permissions the caller does not hold.
     """
     blacklist = _require_blacklist(auth_service)
     normalized = _validate_rule_or_400(request, current_user)
+    await require_blacklist_rules_within_ceiling(
+        current_user, [{"pattern": normalized, "entry_type": request.entry_type}], auth_service
+    )
 
     try:
         rule = await blacklist.add_rule(
@@ -1133,20 +1209,32 @@ async def update_blacklist_rule(
     http_request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
     auth_service=Depends(get_auth_service),
+    claim: LockClaim = Depends(claim_identity_rule_lock),
 ):
     """Edit an existing rule, re-revoking sessions for whoever it now matches.
 
-    Subject to the same validation and self-lockout guard as creation.
+    Subject to the same validation and self-lockout guard as creation. The role
+    ceiling applies to both the old pattern (being lifted) and the new one.
     """
     blacklist = _require_blacklist(auth_service)
     normalized = _validate_rule_or_400(request, current_user)
 
     try:
+        current = await blacklist.get_rule(rule_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Blacklist rule not found")
+        await require_blacklist_rules_within_ceiling(
+            current_user,
+            [current, {"pattern": normalized, "entry_type": request.entry_type}],
+            auth_service,
+        )
+
         rule = await blacklist.update_rule(
             rule_id=rule_id,
             pattern=normalized,
             entry_type=request.entry_type,
             reason=request.reason,
+            claim=claim,
         )
         if rule is None:
             raise HTTPException(status_code=404, detail="Blacklist rule not found")
@@ -1156,6 +1244,8 @@ async def update_blacklist_rule(
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
+    except DatabaseLockLostError:
+        raise HTTPException(status_code=503, detail=RULE_CHANGE_CONFLICT)
     except Exception as e:  # noqa: BLE001 - route handler must not crash; convert to 5xx
         logger.error(f"Error updating blacklist rule: {type(e).__name__}: {e!s}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -1165,19 +1255,32 @@ async def update_blacklist_rule(
     "/blacklist/{rule_id}",
     dependencies=[Depends(require_permission("users.manage"))],
 )
-async def delete_blacklist_rule(rule_id: str, auth_service=Depends(get_auth_service)):
+async def delete_blacklist_rule(
+    rule_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    auth_service=Depends(get_auth_service),
+    claim: LockClaim = Depends(claim_identity_rule_lock),
+):
     """Remove a blacklist rule (users.manage permission required).
 
     Removing a rule restores the ability to authenticate; it does not restore
-    the sessions that were revoked when the rule was added.
+    the sessions that were revoked when the rule was added. Like activating an
+    account, it is limited to accounts within the caller's role ceiling.
     """
     blacklist = _require_blacklist(auth_service)
     try:
-        if not await blacklist.delete_rule(rule_id):
+        current = await blacklist.get_rule(rule_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Blacklist rule not found")
+        await require_blacklist_rules_within_ceiling(current_user, [current], auth_service)
+
+        if not await blacklist.delete_rule(rule_id, claim):
             raise HTTPException(status_code=404, detail="Blacklist rule not found")
         return {"status": "deleted", "id": rule_id}
     except HTTPException:
         raise
+    except DatabaseLockLostError:
+        raise HTTPException(status_code=503, detail=RULE_CHANGE_CONFLICT)
     except Exception as e:  # noqa: BLE001 - route handler must not crash; convert to 5xx
         logger.error(f"Error deleting blacklist rule: {type(e).__name__}: {e!s}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -1319,6 +1422,7 @@ async def update_allowlist_rule(
     http_request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
     auth_service=Depends(get_auth_service),
+    claim: LockClaim = Depends(claim_identity_rule_lock),
 ):
     """Edit an allowlist rule, revoking sessions it no longer covers.
 
@@ -1332,6 +1436,9 @@ async def update_allowlist_rule(
         current = await allowlist.get_rule(rule_id)
         if current is None:
             raise HTTPException(status_code=404, detail="Allowlist rule not found")
+        # MongoDB accepts other spellings of an id (uppercase hex), which
+        # rules_excluding's string comparison would miss.
+        rule_id = str(current["_id"])
 
         # Evaluate the post-edit rule set before writing it.
         prospective = await allowlist.rules_excluding(rule_id)
@@ -1339,12 +1446,14 @@ async def update_allowlist_rule(
             {**current, "pattern": normalized, "entry_type": request.entry_type}
         )
         await _guard_own_clearance(allowlist, current_user, prospective)
+        await require_clearance_loss_within_ceiling(current_user, rule_id, prospective, auth_service)
 
         rule = await allowlist.update_rule(
             rule_id=rule_id,
             pattern=normalized,
             entry_type=request.entry_type,
             reason=request.reason,
+            claim=claim,
         )
         if rule is None:
             raise HTTPException(status_code=404, detail="Allowlist rule not found")
@@ -1356,6 +1465,8 @@ async def update_allowlist_rule(
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
+    except DatabaseLockLostError:
+        raise HTTPException(status_code=503, detail=RULE_CHANGE_CONFLICT)
     except Exception as e:  # noqa: BLE001 - route handler must not crash; convert to 5xx
         logger.error(f"Error updating allowlist rule: {type(e).__name__}: {e!s}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -1369,6 +1480,7 @@ async def delete_allowlist_rule(
     rule_id: str,
     current_user: dict[str, Any] = Depends(get_current_user),
     auth_service=Depends(get_auth_service),
+    claim: LockClaim = Depends(claim_identity_rule_lock),
 ):
     """Remove an allowlist rule and revoke the sessions it was clearing.
 
@@ -1378,16 +1490,24 @@ async def delete_allowlist_rule(
     """
     allowlist = _require_allowlist(auth_service)
     try:
+        current = await allowlist.get_rule(rule_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Allowlist rule not found")
+        rule_id = str(current["_id"])  # as stored; see update_allowlist_rule
+
         prospective = await allowlist.rules_excluding(rule_id)
         await _guard_own_clearance(allowlist, current_user, prospective)
+        await require_clearance_loss_within_ceiling(current_user, rule_id, prospective, auth_service)
 
-        if not await allowlist.delete_rule(rule_id):
+        if not await allowlist.delete_rule(rule_id, claim):
             raise HTTPException(status_code=404, detail="Allowlist rule not found")
 
         revocation = await _revoke_uncleared(allowlist, prospective)
         return {"status": "deleted", "id": rule_id, **revocation}
     except HTTPException:
         raise
+    except DatabaseLockLostError:
+        raise HTTPException(status_code=503, detail=RULE_CHANGE_CONFLICT)
     except Exception as e:  # noqa: BLE001 - route handler must not crash; convert to 5xx
         logger.error(f"Error deleting allowlist rule: {type(e).__name__}: {e!s}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -1448,6 +1568,12 @@ async def revoke_my_session(
             headers={"WWW-Authenticate": "Bearer"},
         )
     try:
+        # revoke_session also accepts any session from a sessions.manage holder,
+        # which would bypass the role ceiling enforced by revoke_user_session.
+        sessions = await auth_service.list_sessions(current_user["id"])
+        if not any(session["id"] == session_id for session in sessions):
+            raise HTTPException(status_code=404, detail="Session not found")
+
         revoked = await auth_service.revoke_session(session_id, current_user)
         if not revoked:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -1486,6 +1612,8 @@ async def revoke_user_session(
 ):
     """Revoke another user's session (sessions.manage permission required)."""
     try:
+        await require_target_within_ceiling(current_user, user_id, auth_service)
+
         # Confirm session_id actually belongs to user_id before revoking, so
         # this route can't be used to revoke an unrelated user's session by
         # guessing/enumerating a session id.

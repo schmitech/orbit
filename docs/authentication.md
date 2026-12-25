@@ -249,6 +249,17 @@ validation and would otherwise lock the caller out of the panel they'd need in
 order to undo it. This guard checks only the requester — an administrator can
 still block a *different* administrator.
 
+**Role ceiling.** A caller without the `admin` role, such as a `user-manager`,
+gets a 403 when adding, editing or removing a rule that matches an existing
+account whose permissions it does not hold. See
+[Privilege ceiling](rbac-architecture.md#privilege-ceiling).
+
+**Concurrent changes.** Editing or removing blacklist and allowlist rules happens
+one request at a time across all workers, so two changes can't each pass the role
+ceiling and together cut off a protected account. A request that waits more than
+5 seconds returns 503 and can be retried. So does one that stalled for so long
+(over 60 seconds) that another request took its place; its change isn't applied.
+
 **Caching and multiple workers.** Because wildcard matching happens in Python
 rather than SQL, each worker caches the (small) rule set for
 `auth.blacklist.cache_ttl` seconds, default 30. Writes invalidate the writing
@@ -726,6 +737,7 @@ Add a rule (requires `users.manage`). Matching users' sessions are revoked immed
 
 Returns 400 if the pattern is empty, wildcard-only, longer than 320 characters,
 duplicates an existing rule, or would match the requesting administrator.
+Returns 403 if it matches an account whose permissions the caller does not hold.
 
 #### PUT /auth/blacklist/{rule_id}
 Edit a rule in place (requires `users.manage`). Takes the same body as `POST`
@@ -737,11 +749,14 @@ revocation against the new pattern's matches and reports `matched_users` /
 keep any sessions they still have — an edit never grants access, it only stops
 being the thing that denies them. Returns 404 for an unknown rule id, and 400
 if the new `(entry_type, pattern)` collides with a *different* existing rule
-(re-saving a row with its own values is allowed and is a no-op).
+(re-saving a row with its own values is allowed and is a no-op). Returns 403 if
+the old or new pattern matches an account whose permissions the caller does not
+hold.
 
 #### DELETE /auth/blacklist/{rule_id}
 Remove a rule (requires `users.manage`). Restores the ability to authenticate;
-does not restore sessions that were revoked when the rule was added.
+does not restore sessions that were revoked when the rule was added. Returns 403
+if the rule matches an account whose permissions the caller does not hold.
 
 ### Allowlist Endpoints
 
@@ -769,15 +784,17 @@ or a duplicate).
 Edit a rule in place (requires `users.manage`). Narrowing a rule *withdraws*
 access, so this revokes sessions for external users the new rule set no longer
 clears and reports `matched_users` / `revoked_sessions` accordingly. Returns 404
-for an unknown rule id, and 400 if the change would revoke the requesting
-administrator's own clearance.
+for an unknown rule id, 400 if the change would revoke the requesting
+administrator's own clearance, and 403 if it would revoke access for an account
+whose permissions the caller does not hold.
 
 #### DELETE /auth/allowlist/{rule_id}
 Remove a rule (requires `users.manage`). Unlike deleting a blacklist rule, this
 **withdraws** access: users cleared only by this rule are signed out at once
 rather than at token expiry, and the response reports the counts. Returns 400 if
 it would revoke the caller's own clearance — a local password administrator is
-never gated, so that guard only bites an external admin.
+never gated, so that guard only bites an external admin. Returns 403 if it would
+revoke access for an account whose permissions the caller does not hold.
 
 ### Session Endpoints
 
@@ -824,6 +841,7 @@ response shape as `GET /auth/sessions`.
 Revoke another user's session (requires `sessions.manage`). Returns 404 if
 the session doesn't exist or doesn't belong to `user_id`, so this endpoint
 can't be used to revoke an unrelated user's session by guessing a session id.
+Returns 403 if the account holds permissions the caller does not.
 Recorded in the admin audit ledger as `auth.session.revoke`.
 
 ### Admin IP Rules Endpoints

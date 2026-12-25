@@ -12,6 +12,7 @@ The database contains the following tables:
 - `sessions` - Active user sessions
 - `user_blacklist` - Pattern-based identity denial rules
 - `user_allowlist` - Pattern-based pre-clearing of external identities
+- `identity_rule_locks` - Lock held while a blacklist or allowlist rule is edited or removed
 - `admin_ip_rules` - CIDR ranges allowed to reach `/admin/*` and admin-scoped `/auth/*` routes
 - `user_mfa` - Per-user TOTP (2FA) enrollment, recovery codes, and remembered devices
 - `mfa_pending` - Short-lived intermediate tokens for a login awaiting its second factor
@@ -164,6 +165,27 @@ CREATE TABLE IF NOT EXISTS user_allowlist (
 ```
 
 **Indexes:** `idx_user_allowlist_entry_type_pattern` unique on `(entry_type, pattern)` — see [`docs/sqlite-schema.md#user_allowlist`](sqlite-schema.md#user_allowlist) for field descriptions, the deny-vs-allow semantics table, and the `auth.providers.access_control` gating.
+
+---
+
+### identity_rule_locks
+
+A single row, claimed while a `user_blacklist` or `user_allowlist` rule is being
+edited or removed, so that permission checks and writes from different workers
+don't interleave.
+
+```sql
+CREATE TABLE IF NOT EXISTS identity_rule_locks (
+    id TEXT PRIMARY KEY,
+    token BIGINT NOT NULL,
+    expires_at TEXT NOT NULL
+)
+```
+
+**Fields:**
+- `id` (TEXT, PK): Always `identity_rules`
+- `token` (BIGINT): Increases with every claim. A rule edit or removal is applied only if its own token is still the current one, so a request that stalled past `expires_at` can't write after another took over
+- `expires_at` (TEXT): ISO format timestamp after which another writer may claim the lock. Set to 1970 on release; otherwise a crashed worker's lock expires after 60 seconds
 
 ---
 

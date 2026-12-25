@@ -12,6 +12,7 @@ interface regardless of the underlying database technology.
 
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional, Union
 from collections.abc import Callable, Awaitable
@@ -51,6 +52,19 @@ class DatabaseDuplicateKeyError(DatabaseError):
 class DatabaseTimeoutError(DatabaseError):
     """Raised when a database operation times out"""
     pass
+
+
+class DatabaseLockLostError(DatabaseError):
+    """Raised when a write is refused because its lock was claimed by another writer"""
+    pass
+
+
+@dataclass(frozen=True)
+class LockClaim:
+    """One claim on a lock row, whose ``token`` column grows with every claim."""
+    collection: str
+    lock_id: str
+    token: int
 
 
 class DatabaseService(ABC):
@@ -487,6 +501,36 @@ class DatabaseService(ABC):
         identifier as a string literal instead of failing).
         """
         return None
+
+    async def fence_collection(self, claim: LockClaim, collection_name: str) -> None:
+        """
+        Make write_with_lock refuse writes to this collection under older claims.
+
+        Call after claiming a lock and before reading what the write depends on. A
+        no-op on SQL backends, whose write_with_lock reads the lock row itself.
+        """
+
+    @abstractmethod
+    async def write_with_lock(
+        self,
+        claim: LockClaim,
+        collection_name: str,
+        record_id: Any,
+        set_fields: Optional[dict[str, Any]] = None
+    ) -> bool:
+        """
+        Update one record, or delete it if set_fields is None, only if no newer claim exists.
+
+        The claim is checked in the same atomic operation as the write, so a writer
+        that stalled past its lease cannot write once another writer took over.
+
+        Returns:
+            True if the record was written, False if it doesn't exist or the write failed
+
+        Raises:
+            DatabaseLockLostError: If a newer claim exists; nothing was written
+        """
+        pass
 
     @abstractmethod
     def close(self) -> None:

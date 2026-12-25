@@ -28,9 +28,9 @@ Follow the main installation guide in the project root:
 
 ```bash
 # Download and extract the latest release
-curl -L https://github.com/schmitech/orbit/releases/download/v2.3.6/orbit-2.3.6.tar.gz -o orbit-2.3.6.tar.gz
-tar -xzf orbit-2.3.6.tar.gz
-cd orbit-2.3.6
+curl -L https://github.com/schmitech/orbit/releases/download/v2.3.8/orbit-2.3.8.tar.gz -o orbit-2.3.8.tar.gz
+tar -xzf orbit-2.3.8.tar.gz
+cd orbit-2.3.8
 
 # Install ORBIT
 ./install/setup.sh --profile default

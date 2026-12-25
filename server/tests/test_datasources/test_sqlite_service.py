@@ -713,3 +713,34 @@ async def test_uploaded_files_with_embedding_metadata(sqlite_service: SQLiteServ
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.asyncio
+async def test_write_with_lock_refuses_superseded_claim(sqlite_service, monkeypatch):
+    """A writer whose lock was taken over can neither update nor delete."""
+    from services import identity_rule_lock as lock
+    from services.database_service import DatabaseLockLostError
+
+    db, rules = sqlite_service, "test_rules"
+    monkeypatch.setattr(lock, "RULE_COLLECTIONS", (rules,))
+    monkeypatch.setattr(lock, "LEASE_SECONDS", 0)  # expires at once
+    ids = [await db.insert_one(rules, {"pattern": p, "reason": None}) for p in ("a", "b")]
+
+    async with lock.identity_rule_lock(db) as stale:
+        # Expired, but nobody took over: still the only writer.
+        assert await db.write_with_lock(stale, rules, ids[0], {"pattern": "a2", "reason": None})
+        async with lock.identity_rule_lock(db) as current:
+            assert current.token > stale.token
+            await db.fence_collection(stale, rules)  # must not lower the mark
+            with pytest.raises(DatabaseLockLostError):
+                await db.write_with_lock(stale, rules, ids[0], {"pattern": "stale"})
+            with pytest.raises(DatabaseLockLostError):
+                await db.write_with_lock(stale, rules, ids[0])
+            row = await db.find_one(rules, {"_id": ids[0]})
+            assert row["pattern"] == "a2" and row["reason"] is None
+
+            assert await db.write_with_lock(current, rules, ids[0])
+            assert not await db.write_with_lock(current, rules, ids[0])  # already gone
+            added = await db.insert_one(rules, {"pattern": "c", "reason": None})
+            assert await db.write_with_lock(current, rules, added, {"pattern": "c2"})
+    assert sorted(r["pattern"] for r in await db.find_many(rules, {})) == ["b", "c2"]

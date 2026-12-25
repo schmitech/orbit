@@ -1651,13 +1651,13 @@ class AuthService:
                 user = updated
         return user
 
-    async def list_users(self, filter_query: Optional[dict[str, Any]] = None, limit: int = 100, offset: int = 0) -> list:
+    async def list_users(self, filter_query: Optional[dict[str, Any]] = None, limit: Optional[int] = 100, offset: int = 0) -> list:
         """
         List all users with optional filtering and pagination
         
         Args:
             filter_query: Optional MongoDB filter query
-            limit: Maximum number of users to return
+            limit: Maximum number of users to return; None for no limit
             offset: Number of users to skip for pagination
             
         Returns:

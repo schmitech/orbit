@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.8] - 2026-12-25
+
+### Security
+- **User-manager could lock out admins**: a `user-manager` could block admins and operators with a blacklist rule, or end their sessions. ([GHSA-w673-r5q8-q376](https://github.com/schmitech/orbit/security/advisories/GHSA-w673-r5q8-q376))
+  - Changing a blacklist rule now returns 403 if it matches an account whose permissions the caller doesn't hold. So does an allowlist change that would revoke such an account's access.
+  - Ending another user's session has the same check, and `DELETE /auth/sessions/{session_id}` now only ends the caller's own sessions.
+  - Blacklist and allowlist edits and removals now run one at a time across workers; a conflicting request gets 503 and can be retried. This adds an `identity_rule_locks` table, created automatically at startup and included in `install/orbit.db.default`.
 
 ### Bug Fixes
 - **Response clean-up**: valid Markdown in chat replies, such as bullet lists, several bold words on one line and indented code blocks, is no longer altered. ([#504](https://github.com/schmitech/orbit/pull/504))

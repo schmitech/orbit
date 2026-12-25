@@ -34,6 +34,7 @@ from services.database_service import (
     DatabaseDuplicateKeyError,
     DatabaseOperationError,
     DatabaseTimeoutError,
+    LockClaim,
 )
 
 logger = logging.getLogger(__name__)
@@ -336,10 +337,13 @@ class UserBlacklistService:
         pattern: str,
         entry_type: str,
         reason: Optional[str] = None,
+        claim: Optional[LockClaim] = None,
     ) -> Optional[dict[str, Any]]:
         """Edit an existing rule in place, returning it with revocation counts.
 
-        Returns None if the rule id is unknown, so callers can 404.
+        Returns None if the rule id is unknown, so callers can 404. With an
+        identity-rule lock ``claim``, raises DatabaseLockLostError instead of
+        writing if another writer has taken over the lock.
 
         Editing a pattern changes *who* is blocked, so this re-runs the same
         session revocation as creation against the new pattern's matches. Users
@@ -375,15 +379,15 @@ class UserBlacklistService:
         # arrives here only as a falsy result. Treat that as a failed write:
         # reporting success would revoke sessions for a rule that was never
         # actually changed.
-        updated_ok = await self.database.update_one(
-            self.collection_name,
-            {"_id": current["_id"]},
-            {"$set": {
-                "pattern": normalized,
-                "entry_type": entry_type,
-                "reason": reason,
-            }},
-        )
+        fields = {"pattern": normalized, "entry_type": entry_type, "reason": reason}
+        if claim:
+            updated_ok = await self.database.write_with_lock(
+                claim, self.collection_name, current["_id"], fields
+            )
+        else:
+            updated_ok = await self.database.update_one(
+                self.collection_name, {"_id": current["_id"]}, {"$set": fields}
+            )
         if not updated_ok:
             # Distinguish the likely cause rather than blaming the caller for a
             # database outage: if another rule now holds this
@@ -418,8 +422,8 @@ class UserBlacklistService:
         )
         return updated
 
-    async def delete_rule(self, rule_id: str) -> bool:
-        """Remove a rule by id and invalidate the cache."""
+    async def delete_rule(self, rule_id: str, claim: Optional[LockClaim] = None) -> bool:
+        """Remove a rule by id and invalidate the cache. ``claim``: see update_rule."""
         # Let the backend coerce the id (ObjectId for Mongo, str elsewhere).
         # A malformed id is "not found", not a server error.
         try:
@@ -427,9 +431,12 @@ class UserBlacklistService:
         except ValueError:
             logger.warning(f"Invalid {self.LABEL} rule id format: {rule_id}")
             return False
-        deleted = await self.database.delete_one(
-            self.collection_name, {"_id": rule_id_converted}
-        )
+        if claim:
+            deleted = await self.database.write_with_lock(claim, self.collection_name, rule_id_converted)
+        else:
+            deleted = await self.database.delete_one(
+                self.collection_name, {"_id": rule_id_converted}
+            )
         if deleted:
             self.invalidate_cache()
             logger.info(f"{self.LABEL.capitalize()} rule removed: {rule_id}")
