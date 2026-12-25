@@ -474,7 +474,6 @@
 
 ### Bug Fixes
 - **Generation Follow-up Memory**: Restored prior prompt/spec context in the packaged image, video, and document rewrite templates so refinements in fresh installs and Docker images build on the previous generation.
-- **OrbitChat Skill Picker Discovery**: Restored the `/` skill menu by separating public adapter-skill discovery from the authenticated Tool Skill CRUD route, eliminating the `/admin/skills` route collision introduced in 2.17.2.
 - **MCP 2 / FastMCP 4 Outbound Client Compatibility**: Updated the external MCP client for MCP 2's two-stream HTTP transport and snake_case tool/result fields, while retaining MCP 1 compatibility. Fresh installs now resolve FastMCP 4 and MCP 2 within bounded major-version ranges, preventing the HTTP tool-discovery unpacking failure seen with unbounded upgrades.
 
 ## [2.17.2] - 2026-08-29
@@ -736,7 +735,7 @@
 - **Audit Call Types**: Added call-type classification to the audit ledger so inference, embedding, image, video, audio, and document calls can be reported, filtered, and displayed separately.
 - **Tenant Isolation**: Enforced API-key tenant ownership for chat history, thread access, reads, writes, and deletes across REST, OpenAI, A2A, and thread endpoints.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Panel**: Polished admin-panel controls, responsive layouts, accessibility states, design-token coverage, and table behavior.
 - **Costs Panel**: Extended cost reporting with call-type filtering and grouping so embedding spend can be reviewed separately from parent generation calls.
 
@@ -778,10 +777,9 @@
 - **Usage Reporting Pipeline**: Added tracked generation paths and a capability-gated usage sink across OpenAI, Anthropic, Gemini/Vertex, Ollama, and OpenAI-compatible providers, including streamed web-search branches and reasoning/thinking token visibility.
 - **SGLang Inference**: Added SGLang inference service support.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Costs**: Added admin-panel usage and cost visibility through expanded audit fields and a new Costs tab backed by aggregate usage metrics.
 - **Admin Panel**: Improved admin panel UX and general interface polish.
-- **General UX**: Applied additional user experience refinements across the client.
 
 ### Bug Fixes & Technical Improvements
 - **Usage Aggregation**: Added `GET /admin/observability/usage` aggregation support across SQLite, Postgres, MongoDB, and Elasticsearch backends.
@@ -799,10 +797,6 @@
 - **OpenAI MCP Tool Calls**: Migrated OpenAI MCP function calling from Chat Completions to the Responses API, enabling reasoning-enabled tool workflows and replay of reasoning/function-call context.
 - **MCP Mount**: Fixed the broken `/mcp` FastMCP mount path and chained its lifespan into the server lifecycle so real MCP requests initialize correctly.
 - **Docker Images**: Added missing OpenAI image-generation skill support and Gemini video-generation support to the relevant Docker images.
-
-### Chat-app & UI Improvements
-- **Paused Backend UX**: Display 503 paused-server chat responses as localized try-again-later warnings instead of application errors.
-- **orbitchat**: Published orbitchat v3.13.3.
 
 ### Bug Fixes & Technical Improvements
 - **MCP Discovery Recovery**: Failed MCP tool discovery now retries automatically after a configurable interval, using concurrent, short-lived discovery attempts while preserving cached tools from healthy servers; recovered MCP servers become available without restarting ORBIT.
@@ -822,7 +816,6 @@
 ## [2.11.0] - 2026-07-23
 
 ### Core System Updates
-- **Realtime Voice Conversations**: Added full-duplex realtime voice conversations with secure WebSocket proxying, microphone capture, interruptible playback, live transcripts, adapter capability detection, and responsive call controls.
 - **Voice History Persistence**: Persisted OpenAI Realtime and Gemini Live voice turns through the chat history service, returning message IDs so feedback can attach to voice messages and cleared conversations behave consistently.
 - **Realtime Voice Architecture**: Extracted shared realtime voice handler scaffolding into a base class so provider implementations only carry their protocol-specific bridge logic.
 - **Gemini OCR**: Added a native Gemini OCR backend for single-call document understanding without rasterization, with config wiring, documentation, and tests.
@@ -830,13 +823,8 @@
 - **Server Pause/Resume**: Added `orbit pause`/`orbit resume` and admin pause/resume APIs to reject new chat, A2A, and realtime voice requests without stopping the server.
 - **Multi-Worker Support**: Implemented real multi-worker startup with uvicorn's multiprocess supervisor and updated admin/CLI process controls for stop, shutdown, restart behavior, and force-stop safety.
 
-### Chat-app & UI Improvements
-- **Voice UX**: Added realtime voice conversation UI support with call status, duration, mute controls, localized errors, agent info, accessibility improvements, and light/dark styling.
-- **Upload UX**: Improved upload progress and cancellation for images, documents, pasted files, and conversation cleanup while reducing polling races and deletion-related 404 noise.
-
 ### Bug Fixes & Technical Improvements
 - **OpenAI Realtime Barge-In**: Lowered the OpenAI Realtime VAD threshold and fixed turn tracking so late transcription events no longer create duplicate or reordered voice messages.
-- **Upload Processing**: Fixed processing-state cleanup and preserved pasted files during multi-file uploads.
 - **Multi-Worker Startup**: Fixed a startup crash (`TypeError: Multiprocess.__init__() got an unexpected keyword argument 'target'`) on newer uvicorn releases (0.51+) that dropped the `target` parameter from its multiprocess supervisor API; the server now detects which API shape is installed and uses it accordingly.
 - **Multi-Worker Logging**: Fixed a log-rotation race under `performance.workers > 1` where every worker wrote to the same `orbit.log`, causing lost log lines when two processes rotated it independently. Each worker now logs to its own PID-scoped file, swept clean 24 hours after a crashed worker's replacement starts (capped at 20 retained dead-worker log families) so crash evidence survives long enough to be inspected without accumulating unbounded disk usage.
 - **Multi-Worker Adapter Reloads**: Fixed `POST /admin/reload-adapters`/`/admin/reload-templates` under `performance.workers > 1` only updating whichever single worker served the request, leaving every other worker on stale adapter config/templates until restarted. Each worker now polls a durable generation counter every 5s and fully reloads locally when a sibling's reload bumps it, with failed propagation attempts retried on every subsequent tick instead of being silently abandoned.
@@ -854,7 +842,7 @@
 - **Adapter SDK**: Added an adapter SDK and CLI for scaffolding valid adapter configs, validating required fields, rendering YAML templates, registering adapters, and optionally enriching metadata with AI.
 - **Realtime Audio Cleanup**: Removed the old websocket audio adapters in favor of the realtime STS provider architecture.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Dashboard**: Improved dashboard metric cards with clearer health states, trend handling, dual-axis request/error charts, better timestamp spacing, and an error-budget reliability indicator.
 - **Realtime Voice Client**: Redesigned the realtime voice test client with a provider-agnostic UI — a duplex signal strip and a dynamic provider/model readout — and renamed it from `openai-realtime-voice` to `realtime-voice`.
 
@@ -869,12 +857,6 @@
 - **SSO Role Handling**: Tightened SSO-provisioned account handling so password resets no longer create local hashes, locally assigned admin-panel roles persist for non-allowlisted identities, and allowlisted identities still resolve to admin.
 - **Feedback Input**: Added backend support for an optional free-text feedback field on thumbs-down reactions, with persistence and rehydration.
 - **Admin Panel**: Added feedback analytics to the admin panel, including trends, satisfaction metrics, adapter comparisons, and richer negative-feedback insights.
-
-### Chat-app & UI Improvements
-- **Feedback Input**: Added an optional free-text comment box to thumbs-down feedback, with live character counting, rehydration on reload, and edit support.
-- **Model Picker**: Redesigned the model selector with searchable details, clearer labeling, keyboard navigation, responsive styling, and improved combobox accessibility.
-- **orbitchat**: Published orbitchat 3.12.1.
-- **Mobile UX**: Improved the mobile composer and sidebar flow, keeping Skills visible, auto-closing the sidebar after clearing conversations, and highlighting the active conversation.
 
 ### Bug Fixes & Technical Improvements
 - **Feedback Service**: Updated feedback submission and rehydration paths to persist comments, keep reactions stable when a note is edited, and enforce the new comment length constraint.
@@ -891,15 +873,12 @@
 - **Voice Translation**: Added an OpenAI Realtime Translation adapter for stateless live voice translation with target-language switching.
 - **S3 Access**: Added dedicated IAM access for S3 file storage so uploads can use long-lived credentials independent of Bedrock access.
 
-### Chat-app & UI Improvements
-- **orbitchat**: Published orbitchat 3.11.11.
-- **Composer UX**: Improved upload-chip and attach-panel behavior, including paste handling, Escape dismissal, and duplicate-chip prevention.
+### UI Improvements
 - **Voice UI**: Added a target-language selector to the realtime translation client and updated the voice client flow.
 
 ### Bug Fixes & Technical Improvements
 - **Model Reporting**: Fixed the client-facing model label so chat, image, video, and TTS responses report the actual model that produced them.
 - **Conversation History**: Fixed the conversation history handler test expectation for regenerated messages.
-- **Markdown Preview**: Fixed light-mode markdown preview styling so dark-system preferences no longer force near-white text.
 
 ### Documentation & Configuration
 - **Config Updates**: Updated config files, environment examples, and docs to reflect the new S3 access flow and voice translation settings.
@@ -909,11 +888,6 @@
 
 ### Core System Updates
 - **Follow-Up Memory**: Added session memory for image, video, and document generation follow-ups so refinements build on the previous turn's effective prompt/spec.
-
-### Chat-app & UI Improvements
-- **orbitchat**: Published orbitchat 3.11.9.
-- **Intro Reload**: Fixed intro content reloading on page refresh instead of using stale cached content.
-- **Mobile Layout**: Corrected skill-pill and text alignment in the mobile orbitchat composer.
 
 ### Bug Fixes & Technical Improvements
 - **Chart Rendering**: Improved document chart rendering quality with higher-resolution output, clearer typography, wrapped labels, and better legend/grid styling.
@@ -927,17 +901,7 @@
 
 ### Core System Updates
 - **Skill Routing**: Added automatic skill intent detection and adapter-scoped embedding for routing plain user turns to the right skill without an explicit skill picker selection.
-- **File Handling**: Redesigned file attachment handling to prevent duplicate attachments and keep markdown/file context aligned.
 - **Model Selection**: Fixed single-model adapters so the model picker shows the plain model name instead of a provider-prefixed variant.
-
-### Chat-app & UI Improvements
-- **Composer UX**: Redesigned the file attachment UI with shared chips, thumbnails, and clearer progress indicators.
-- **Assistant Labels**: Added a “Generated by {model}” caption under assistant responses so the producing model is visible in chat.
-- **Link Rendering**: Fixed standalone URL rendering in user bubbles.
-- **orbitchat**: Published orbitchat v3.11.6.
-
-### Bug Fixes & Technical Improvements
-- **Conversation Init**: Fixed stray 422s for brand-new conversations and kept adapter info loading scoped to the conversation.
 
 ### Documentation & Configuration
 - **Config Reference**: Updated the repository to treat config files as the source of truth and refreshed config-related links and docs.
@@ -952,7 +916,7 @@
 - **Chunking Strategy**: Added a markdown-header-aware chunking strategy to keep sectioned content aligned with its headings.
 - **Model Discovery**: Fixed single-model adapters (no `allowed_models` configured) returning a provider-prefixed model name (e.g. `cohere-command-r7b-12-2024`) instead of the plain model name used by the multi-model path.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Tables**: Stabilized selectable-row checkbox behavior in admin tables by avoiding full re-renders, fixing dimensions, and refining checkbox styling and focus states.
 - **Architecture Diagram**: Updated the architecture diagram to reflect the new MQ async endpoint.
 
@@ -975,10 +939,6 @@
 - **Admin Panel**: Replaced settings tabs with a dropdown and added missing `secrets_management` and cache sections to the minimal Docker config.
 - **Tooling & Safety**: Fixed Gemini MCP schema handling by stripping unsupported `additionalProperties`, and tightened rate-limiting middleware behavior.
 
-### orbitchat
-- **Audio UX**: Improved audio playback controls and user-pill feedback states.
-- **orbitchat**: Published orbitchat 3.11.2 and added audio-related generation support in the client.
-
 ### Bug Fixes & Technical Improvements
 - **Generator/Adapter Flow**: Added context-aware rewriting for audio generation and fixed prompt handling across generation skills.
 - **Admin Tables**: Stabilized selectable-row checkbox behavior in admin tables to prevent first-selection jitter, with fixed checkbox sizing and refined custom checkbox states.
@@ -996,7 +956,7 @@
 - **Gemini Tool Calling**: Fixed Gemini MCP tool schemas by stripping unsupported `additionalProperties` fields.
 - **Rate Limiting**: Fixed throttling middleware behavior and preserved correct limit enforcement.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Panel**: Polished the admin panel with adapter auto-reload after save, capability-aware template reload visibility, export-button contrast fixes, topbar user identity display, and a dedicated email field in the Users panel.
 - **Model/Config Docs**: Updated BitNet settings and instructions.
 
@@ -1018,7 +978,7 @@
 - **Architecture Diagram**: Refreshed the README architecture section with the revised diagram and centered caption layout.
 - **Project Cleanup**: Removed the star history chart to simplify and declutter the project presentation.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Admin Panel**: Polished the admin panel with adapter auto-reload after save, capability-aware template reload visibility, and UI fixes for the overview export button, topbar user identity display, and user email fields.
 
 ## [2.8.2] - 2026-07-04
@@ -1027,7 +987,7 @@
 - **Authentication**: Added optional external identity provider support on top of local username/password auth, with config-driven OIDC providers and updated auth references.
 - **Admin SSO**: Fixed Entra SSO admin-auth issues and aligned API key collection resolution with the configured MongoDB layout.
 
-### Chat-app & UI Improvements
+### UI Improvements
 - **Settings Editor**: Split the admin Settings tab into sectioned category editors with a raw-file fallback, then refined the category layout and save/reload controls.
 - **Admin Controls**: Polished action buttons in the admin panel with icon-based save/reload/cancel controls and improved header text readability.
 
@@ -1046,11 +1006,7 @@
 - **PostgreSQL Backend**: Added PostgreSQL as a third internal-services database backend alongside SQLite and MongoDB, implementing a locked database service for transaction isolation, dedicated audit log storage, config/env var wiring, and a sqlite-to-postgres migration script.
 - **Opportunistic MCP Tool Calling**: Added a `capabilities.mcp_tools` adapter flag (gated by a new `mcp_client.allow_opportunistic` global switch) that lets any conversational/passthrough adapter call MCP tools inline on any turn, deciding on its own whether a tool is needed — no `skill: "mcp-agent"` field or adapter swap required. Reuses the same bounded, multi-step tool-calling loop as the explicit `mcp-agent` skill (extracted into a shared `run_tool_calling_loop()`), with zero external agent-framework dependency (no LangChain/AutoGen/CrewAI).
 
-### Chat-app & UI Improvements
-- **Internationalization (i18n)**: Introduced multi-language UI support via `react-i18next` with localStorage persistence, browser locale detection, and English/French translation bundles configurable via `orbitchat.yaml`.
-
 ### Bug Fixes & Technical Improvements
-- **Language Switch Routing**: Fixed a regression where changing languages triggered route synchronization and generated a new conversation.
 - **Generator Adapter Provider Resolution**: Fixed document/image/video generator adapters (`rewrite_provider`/`rewrite_model`) and voice adapters (`fetch`, `openai_realtime`) being incorrectly gated on the global `inference_provider`'s enabled status during preload, causing false "disabled provider" warnings and startup errors even though these adapters resolve their own provider independently; also fixed a regression where `fetch` adapters stopped returning any response after being excluded from LLM inference.
 
 ## [2.7.11] - 2026-06-30
@@ -1071,10 +1027,6 @@
 ### Core System Updates
 - **Chart Rendering**: Added chart rendering to generated PDF, DOCX, and PPTX documents, embedding section-level charts as higher-resolution PNG images with support for bar, line, pie, area, and composed dual-axis charts.
 - **Node API**: Brought the Node API client into parity with server routes by adding media fields, model and skill params, new response interfaces, and the corrected deactivate-api-key route.
-- **orbitchat v3.10.9**: Published the latest chat client release.
-
-### Chat-app & UI Improvements
-- **Export Toolbar**: Added copy-code and PNG export actions for charts and Mermaid diagrams, then extended the toolbar to SVG and ABC renderers.
 
 ### Bug Fixes & Technical Improvements
 - **Azure Tool Calling**: Implemented `generate_with_tools` in `AzureOpenAIInferenceService`, resolving a `NotImplementedError` when tool-calling was invoked with the Azure provider.
@@ -1108,18 +1060,11 @@
 - **Docker & Deployments**: Hardened the Docker build and publish flow with `uv` installation, configurable CUDA and UID/GID permissions, persisted cache directories, and content-aware health checks.
 - **Service Loading**: Optimized service loading and cleanup by adding a retrieval-capability helper to skip preloading/clearing embedding, reranker, and vision services for passthrough adapters, and aligned audio cleanup behavior.
 
-### Chat-app & UI Improvements
-- **Skills Invocation**: Configured skills to clear immediately after a single invocation, and limited skill availability to thread replies for threaded adapters.
-- **Streaming Experience**: Replaced the blinking cursor with a subtle pulsing dot at the end of streaming markdown content to improve text readability.
-- **UI Layout & Versioning**: Displayed the package version in settings, centered single agent cards in the list layout, and polished the about dialog.
-- **Out of Service Page**: Revamped the UI and user experience on the "out of service" page.
-- **orbitchat v3.10.3 & v3.10.5**: Published new client package releases and updated customer order adapter settings.
+### UI Improvements
+- **Adapter Settings**: Updated customer order adapter settings.
 
 ### Bug Fixes & Technical Improvements
-- **Security**: Patched 5 npm vulnerabilities by upgrading Vite to 6.4.3, react-syntax-highlighter to 15.6.6, and overriding prismjs to ^1.30.0.
-- **Build Optimization**: Split the 2MB main vendor bundle into named chunks (markdown, syntax, auth, charts) to enable independent browser caching.
 - **Azure Provider**: Switched to the async Azure AI inference client, corrected config field mapping (`base_url` to `endpoint`), corrected the system message parameter injection, and updated the default multimodal provider.
-- **DOCX Previews**: Normalized Word and symbol private-use bullet glyphs in DOCX previews to display correct bullet formatting instead of empty rectangles.
 - **Folder Renaming**: Updated client reference naming from `orbit-chat`/`chat-app` to `orbitchat` across the repository.
 
 ### Documentation & Configuration
@@ -1134,12 +1079,6 @@
 - **Circuit Breakers**: Hardened adapter circuit breaker resilience with safer event dispatching, locking, half-open probe gating, and added admin panel controls to view backoff states and reset circuits.
 - **Log Tailing**: Added an admin endpoint to list and select specific rotated log files for tailing, with a fallback to the newest log file.
 - **Admin Panel**: Added the ORBIT version number to the interface and introduced general UX refinements.
-
-### Orbitchat
-- **Authentication**: Added Microsoft Entra ID (Azure AD) as an authentication provider alongside Auth0, including a new `auth.provider` configuration field, MSAL integration, and support for Microsoft Entra ID environment variables.
-- **Model Picker**: Redesigned the model dropdown with a wider trigger, live search/filter input, and a `createPortal`-based menu that escapes parent overflow clipping and dynamically aligns using a `ResizeObserver`.
-- **Auth Controls**: Disassociated authentication controls from the header-enabled state, ensuring login/logout options render whenever authentication is enabled, and prevented duplicate controls on mobile.
-- **orbitchat v3.10.2**: Published latest client package releases.
 
 ## [2.7.6] - 2026-06-18
 
@@ -1156,9 +1095,8 @@
 - **Whisper Service**: Moved synchronous transcription work into a thread pool, preserved MIME-derived file extensions for FFmpeg, and hardened cleanup behavior.
 - **Cohere STT**: Fixed multipart field ordering so Cohere receives `model` and `language` before the uploaded file.
 
-### Chat-app & UI Improvements
-- **orbitchat v3.9.9**: Published the latest chat client package and enabled Markdown and CSV document adapters by default.
-- **Document Previews**: Added Markdown and CSV preview/download support, including Markdown modal rendering and capped CSV table previews.
+### UI Improvements
+- **Document Adapters**: Enabled Markdown and CSV document adapters by default.
 
 ### Documentation & Configuration
 - **Provider Matrix**: Added README matrices for inference providers, capabilities, data sources, vector databases, and integration types.
@@ -1187,10 +1125,6 @@
 ### Testing
 - **Whisper Tests**: Added `test_close_shuts_down_executor`, `test_speech_to_text_uses_mime_type_extension`, and `test_speech_to_text_raises_if_model_not_loaded`; extended `test_service_initialization` to assert `_executor` is set.
 
-### Chat-app & UI Improvements
-- **Document Previews**: Extended `DocumentDisplay` with inline preview and download support for Markdown (rendered via the existing `MarkdownRenderer` component) and CSV (parsed with papaparse, capped at 25 rows with a truncation notice when the file contains more); added `FileCode` icon for Markdown and reused `FileSpreadsheet` for CSV; Markdown also supports the full-screen modal preview.
-- **Dependencies**: Added `papaparse ^5.5.3` and `@types/papaparse` to orbitchat for CSV parsing.
-
 ### Documentation & Configuration
 - **Diagrams & Badges**: Updated architecture diagrams and replaced broken GitHub badges with static alternatives.
 - **Cleanup**: Removed the personaplex integration and refreshed related project files.
@@ -1214,10 +1148,6 @@
 - **Shared Utilities**: Consolidated IP extraction logic and path exclusion into shared utilities; hardened the rate limiter to correctly ignore proxy headers when `trusted_proxies` is empty.
 - **Domain Extraction**: Addressed code review findings in domain extraction, including email regex validation, negative integer handling, and percentage ratio formatting.
 
-### Chat-app & UI Improvements
-- **Clipboard Management**: Fixed image-to-clipboard functionality (#209) and disabled the copy-to-clipboard icon for video content.
-- **General UX**: Updated the author profile link and performed general code simplifications to improve maintainability.
-
 ### Bug Fixes & Technical Improvements
 - **Git Configuration**: Added `.gitattributes` to enforce LF line endings on all shell scripts.
 
@@ -1232,11 +1162,6 @@
 - Audio & STT: Implemented the Cohere STT service supporting FLAC, MP3, OGG, and WAV via the `/v2/audio/transcriptions` endpoint using the `cohere-transcribe-03-2026` model.
 - Adapter Lifecycle: Refactored the adapter reload system to resolve initialization deadlocks (init-storm lock re-entry) and stale datasource connections during configuration reloads.
 - Config Management: Hardened `config_manager.py` with improved relative path resolution for nested imports and more robust path-traversal guards.
-
-### Chat-app & UI Improvements
-- Model Picker: Relocated the model picker from the chat header to an inline pill within the message input bar.
-- Threading: Enabled independent model selection for individual thread composers, ensuring each thread reply uses its own selected model state.
-- UI Refinements: Extracted the shared model picker component with improved keyboard navigation (Escape dismissal) and focus management; improved mobile visibility and adapter-load synchronization.
 
 ### Bug Fixes & Technical Improvements
 - Language Detection: Enhanced detection accuracy for Persian (preventing misclassification as Arabic) and standardized confidence threshold logic.
@@ -1254,14 +1179,12 @@
 - Dependencies: Added the `chonkie` package for improved chunk tokenization (#201).
 - Templates: Updated various intent templates to align with the latest schema requirements.
 
-### Chat-app & UI Improvements
-- Windows Compatibility: Fixed several UI issues specific to Windows browsers, including the removal of layout-breaking vertical scrollbars and preventing agent descriptions from becoming scroll containers in Edge.
+### UI Improvements
 - Admin Panel: Refactored and deduplicated several UI helpers for API key management, persona editing, and error reporting.
 - Identity & UX: Fixed the "Copy to Clipboard" functionality for API keys (#200) and updated product descriptions to reflect broader support for forthcoming STS audio providers.
 
 ### Bug Fixes & Technical Improvements
 - Build: Resolved warnings related to missing dependencies in the tokenization pipeline.
-- Layout: Optimized the `AppHeader` by removing redundant sticky positioning logic.
 
 ## [2.7.0] - 2026-05-31
 
@@ -1284,18 +1207,6 @@
 - Adapter Management: Moved skill fields (`expose_as_skill`, `skill_name`, `skill_description`) under the `capabilities` block for all adapters (#192).
 - Services: Refactored `auth_service`, `autocomplete_service`, `dynamic_adapter_manager`, and `chat_history_service` to reduce duplication and expand unit test coverage.
 
-### Chat-app & UI Improvements
-- orbitchat v3.8.7: Published latest release with modularized store logic and UI refinements.
-- Sidebar: Added collapsible desktop sidebar with persisted state and improved toggle controls.
-- Mobile UX: Integrated model picker into the mobile chat header and removed redundant model selection from agent cards.
-- General UX: Improved conversation cards, delete dialogs, and settings interface; refined sidebar icon alignment.
-- Charts: Optimized `ChartRenderer` by deduplicating separator detection and simplifying series building.
-
-### Bug Fixes & Technical Improvements
-- Autocomplete: Fixed skill autocomplete routing by passing the active skill as a query parameter to avoid 404 errors during multimodal sessions.
-- File Uploads: Implemented graceful failure handling for image uploads, ensuring failed uploads are cleared from the state (#183).
-- Code Hygiene: Split the monolithic `chatStore.ts` into focused modules (helpers, persistence, store) and deduplicated response handlers.
-
 ### Documentation & Configuration
 - Documentation: Reorganized content structure and added new video demonstrations.
 
@@ -1307,12 +1218,6 @@
 - Adapter Management: Fixed capability re-registration during adapter hot-reloads (#167); updated sample adapter configurations with new settings.
 - Audit & Security: Hardened user ID resolution to ensure OAuth-authenticated requests retain proper user attribution in audit logs; updated admin audit UI for principal identity display.
 - Error Handling: Improved resilience by handling malformed YAML configurations gracefully.
-
-### Chat-app & UI Improvements
-- orbitchat v3.8.6: Published latest release with various UI refinements and UX improvements.
-- Document Previews: Integrated document generation previews (PDF, DOCX, XLSX) with lazy-loaded viewers and download support.
-- Skills UI: Improved skill picker UI; routed skill autocomplete through configured adapters and cleared stale routing on adapter change.
-- General UX: Improved model list background for dark mode; ensured footer visibility for agents and initial conversation states (#181).
 
 ### Bug Fixes & Technical Improvements
 - Audio & STT: Resolved STT issues affecting audio transcription reliability.
@@ -1329,16 +1234,14 @@
 - Refactoring: Extracted client-facing discovery endpoints into `discovery_routes.py`; centralized provider resolution logic in LLM inference
 - Adapters: Eliminated duplicate code by refactoring inheritance patterns (IntentAdapter, HttpAdapter, ChromaQAAdapter, QADocumentAdapter, MultimodalAdapter).
 
-### Chat-app & UI Improvements
-- orbitchat v3.8.0: Major UI updates; rendering of generated images in chat threads; collapsible prompt captions for images; improved chart rendering with new types (radar, funnel, radialbar, horizontal bar); fixed UI regressions (dark mode backgrounds for charts/renderers, persona text field expansion, x-axis label overlaps)
-- orbitchat 3.8.2: Published latest release with UI improvements.
+### UI Improvements
+- Admin panel: Fixed persona text field expansion
 
 ### Bug Fixes & Technical Improvements
 - Context Management: Resolved thread context loss by fixing session ID tracking; fixed history context issues during model switching
 - Performance & Correctness: Fixed Elasticsearch logs example; updated customer order samples; invalidated persona caches on admin mutations
-- Linting/Deps: Resolved ESLint errors; updated/fixed Gemini TTS model integration; fixed OpenAI GPT Image request parameters
+- Linting/Deps: Updated/fixed Gemini TTS model integration; fixed OpenAI GPT Image request parameters
 - HTTPS: Hardened TLS configuration, fixed HSTS header logic, added validation for certificates and key files, and added support for passphrase-protected private keys.
-- Hook Reliability: Fixed hook review issues across chat agent selection, autocomplete, skills, voice, and focus trap; improved transcript handling and cleanup.
 
 ### Documentation & Configuration
 - README: Improved overall content quality and clarity.
@@ -1358,11 +1261,7 @@
 - Default inference model: `openai` `gpt-5.4-mini`
 - Utilities: New MongoDB↔SQLite sync script for API keys and personas
 
-### Chat-app & UI Improvements
-- orbitchat mobile: Single-row input layout (only attach + send visible); hide voice toggle, mic, and help buttons on mobile; shorten "Continue Discussion" to "Continue"; keep action buttons on one row; reposition feedback toast above thumbs; fix placeholder overflow with truncation; remove persistent hover background on selected feedback thumbs
-- orbitchat autocomplete redesign: Move suggestions from a floating card above the input to full-width rows below; typed portion in muted gray, completion in bold; removed keyboard hint bar; mobile-friendly touch targets preserved
-- orbitchat file upload: Redesigned drop zone (icon badge, horizontal layout, subtle hover transitions); animated progress rows with slim progress bar and percentage readout; modernized success/error/warning banners using app color tokens; 120s backend processing timeout to prevent files stuck in `processing`; propagated `error_message` through `FileAttachment`, `getFileInfo`, `listFiles`, `pollFileStatus`; failed files show red error state in file pills instead of an infinite spinner; progress entries cleaned up on failed/completed; skip confirmation dialog when dismissing failed file pills
-- orbitchat SEO: YAML-driven SEO settings; generated `sitemap.xml` and `robots.txt` from config; per-agent metadata/canonical handling; render backend agent notes on agent landing pages for indexing
+### UI Improvements
 - Admin panel — Adapter tab: Dedicated adapter management; removed adapter controls from Ops; searchable/paginated tables replacing long vertical scroll on overview
 - Admin panel — API keys / personas: List-level + Create actions hide the create forms; detail views stay read-only until explicit edit; persona edits apply without full reload; persona renames propagate to associated API-key metadata; markdown notes render in API key details; clipboard icon on API-key field; updated API-key/password mask toggle icon; refresh API-key adapter options after adapter creation; live character counters with notes/persona limits raised to 2000 characters (persona later raised to 10000); clearer stale-validation handling and password-rules guidance
 - Admin panel — general: New audit view; bulk delete across users / API keys / personas; pagination for long lists; user management polish
@@ -1383,10 +1282,8 @@
 - Admin: Bearer-token helper script for multi-platform admin auth
 - Examples: Removed hosted API sample; expanded math persona example; sandbox sample use-case table and content refresh
 
-### Chat-app & UI Improvements
-- Config: Single-adapter (`agentMode`) — fixed adapter bypasses agent selection, slug routing, and “Change Agent”; empty-state title shows adapter name immediately (including after clearing conversations)
+### UI Improvements
 - Sandbox docs: Sample links open in a new tab
-- Chat UX: Agent search and thread follow-up polish (Continue Discussion, filtered search centering and keyboard use, empty states and inputs)
 - Voice: Lower time-to-first-audio (sentence batch size 3→1); streaming TTS path for OpenAI, ElevenLabs, and vLLM (with tests and gpt-4o-mini-tts instructions handling)
 
 ### Bug Fixes & Technical Improvements
@@ -1401,12 +1298,9 @@
 ### Core System Updates
 - Admin: Adapters tab with searchable list, per-adapter Ace YAML editor, enable/disable toggles, and read/write/list endpoints aligned with reload-adapters and reload-templates
 - Chat feedback: Thumbs up/down wired to feedback API and database with idempotent create/remove/switch on main replies and thread replies; responses always return `assistant_message_id` for feedback
-- Config: `adapters[].inputPlaceholder` from `orbitchat.yaml` through runtime metadata to `MessageInput`, with precedence so multimodal/file-upload adapters can override the generic placeholder
 
-### Chat-app & UI Improvements
-- orbitchat v3.6.1: Input-first empty state (centered input, adapter display name, adapter notes in help modal); transparent mobile header; `getAdapterDisplayName()` helper; chat feedback buttons enabled
+### UI Improvements
 - Admin login: Simplified copy and layout (centered sign-in; removed kicker and long feature blurb)
-- Minor UX: More space for agent notes
 
 ### Bug Fixes & Technical Improvements
 - Vector store score consistency: Fixed similarity score formulas across all vector store backends so `confidence_threshold` behaves identically regardless of backend — ChromaDB used `1 - d/2` instead of `1 - d` (inflating scores ~15-25%), FAISS applied a cosine formula to L2 distances, and Milvus returned raw L2 distances as scores; all stores now return true cosine similarity in [0, 1]
@@ -1428,9 +1322,8 @@
 - Vision: Added `ollama_cloud` vision provider (qwen3.5) with config, service, and registry integration
 - Retriever lifecycle: Fixed premature close of shared embedding services (avoids stale clients and unnecessary reinitialization)
 
-### Chat-app & UI Improvements
-- orbitchat v3.5.6: Sidebar UX (time-grouped conversations, markdown previews, keyboard navigation, ARIA, search feedback, auto-scroll, filtering); layout width 48rem→64rem; consolidated thread/actions row; scrollable table containers; minor theme/styling polish
-- Charts: Premium ChartRenderer (custom tooltips, click-to-toggle legend, SVG gradients, animations, donut pie, skeleton/error states, ARIA); cross-model rendering fixes (series `dataKey`→`key`, xKey reconciliation, multi-line JSON); Anthropic system messages via top-level `system`; model-agnostic chart instructions and test prompt updates
+### UI Improvements
+- Charts: Anthropic system messages via top-level `system`; model-agnostic chart instructions and test prompt updates
 
 ### Bug Fixes & Technical Improvements
 - Embedding client: Fixed closed detection in SQL/HTTP intent retriever bases so session-based providers (Voyage, OpenRouter) no longer trigger unnecessary reinitialization; check session/session_manager before client
@@ -1440,9 +1333,6 @@
 - Language detection fallback: When ensemble votes favor a non-English language but confidence/margin is below threshold, fallback now returns the best-voted language instead of hardcoded English when Latin word patterns confirm non-English text
 - Intent template matching: Added nl_example rescue pass in `_find_best_templates` — scans all templates for close Jaccard matches missed by the top-k vector search, preventing wrong-template selection when embeddings are tightly clustered
 - Parameter extraction: Fixed multilingual year parameter extraction — `_extract_year_parameter` now recognizes year-related parameter names in 13 languages (fr, es, pt, de, it, nl, pl/cs, ru, sv/no/da, fi, tr, hu) so explicit years like "en 2023" bind correctly instead of falling back to the template default
-
-### API & Client Updates
-- orbitchat v3.5.6: Published NPM package
 
 ### Documentation & Configuration
 - Removed outdated roadmap (items largely implemented)
@@ -1463,21 +1353,13 @@
 - Utilities: Restored DuckDB CSV utilities and added vLLM helper scripts
 - Agents: Added an implementation review agent
 
-### Chat-app & UI Improvements
-- orbitchat v3.5.4: Published new NPM releases including the admin/chat improvements from this cycle
-- Chat UX: Refined desktop chat layout, agent cards, agent search, empty-state presentation, streaming cursor behavior, and thread reply scrolling/height handling
-- Drafts & Attachments: Fixed file-backed draft conversations so file-only drafts stay visible/selectable, preserve agent state, avoid attachment bleed between chats, and keep send disabled until a message is entered
-- Identity & Conversations: Propagated stable user identity across Orbitchat requests and fixed thread clearing to remove child reply history as well as thread metadata
+### UI Improvements
 - Admin UX: Improved admin panel record selection, confirmation flows, key/prompt association workflows, account management, and sanitized markdown preview for prompt editing
 
 ### Bug Fixes & Technical Improvements
-- Client Reliability & Security: Fixed cross-conversation streaming/regenerate bugs, debounced local storage persistence, tightened upload validation and batch upload polling, fixed stale voice/autocomplete/input state bugs, and addressed XSS, command injection, and prototype-pollution issues in client/CLI code
 - Data Sources & Shutdown: Made datasource initialization async-safe, disabled unsafe SQLite pooling, avoided premature pooled connection reservation, and fixed restart/shutdown operation issues
 - SQL & Services: Fixed SQL template parameter mismatches and several inference/service bugs involving timing, memory leaks, and dead code cleanup
 - Admin Hardening: Moved API key management off raw key URLs to record IDs with compatibility fallback, added request timeouts/log polling guards, tightened CSP, bounded chat history access, and aligned configs/templates with the new admin structure
-
-### API & Client Updates
-- orbitchat v3.5.0-v3.5.4: Published updated packages during this release cycle
 
 ### Documentation & Configuration
 - Cookbook: Added cookbook documentation, landing page, and an OpenClaw integration recipe
@@ -1489,7 +1371,6 @@
 - Database & Scalability: Added database connection pooling, Redis resilience, and scalability fixes across PostgreSQL, MySQL, SQL Server, and Oracle; added DB scalability agent; fixed non-thread-safe SimpleConnectionPool, SQL injection in QA retriever ORDER BY, N+1 query pattern, and Redis permanent-disable-on-error behavior
 - Query Burst Cache: Added short-TTL (30s) query result caching at PipelineChatService level to absorb repeated identical requests (Redis primary with in-memory fallback); cache key from message, adapter, thread_id, file_ids, prompt_id
 - Server Shutdown: Fixed graceful shutdown hanging due to event loop deadlock; reordered shutdown (services first, thread pools last), thread pool shutdown in run_in_executor with timeout fallback
-- Startup & Config: Added startup script injection (startupScripts runtime config); configurable Express trust proxy via orbitchat.yaml for reverse-proxy/rate-limit deployments
 - CSV Pipeline: Added auto-split support for large CSVs in csv_to_duckdb pipeline (e.g. 450MB+), with --auto-split and --split-size CLI flags and per-chunk progress
 - Dependencies: Replaced deprecated google-generativeai (Gemini) library; updated dependency versions and Qdrant client
 - Retrievers: Fixed 18 bugs in server/retrievers including SQL injection via unvalidated collection_name, case-sensitive filter bypasses, redundant re-initialization, stale domain components, greedy JSON extraction, error message leakage, HTTP client resource leak, race condition in embedding client re-init, unbounded rerank cache growth, template/parameter handling, and unit test mocking
@@ -1497,23 +1378,8 @@
 - File Adapter: Fixed 20 failing file-adapter tests (metadata store idempotent delete/update, SQLite migration for embedding_provider/embedding_dimensions and file_id→id rename, MarkItDown text/csv and application/json, query endpoint adapter-specific config)
 - Other Fixes: Fixed JSON TOON conversion for object serialization; fixed unit tests across adapters, admin integration, and sound service
 
-### Chat-app & UI Improvements
-- orbitchat v3.4.0: NPM releases with merged markdown-renderer, improved markdown/mermaid rendering, and regression test prompts
-- Thread UX: Improved thread discoverability with inline "Follow up" button, placeholder "Start a new topic...", and dismissible banner; polish header links (new tab, rel noopener), accessibility (focus ring on logo), and logo size config docs
-- Desktop: Redesigned initial chat interface; centered conversation layout at max-w-4xl; iMessage-style right-aligned blue chat bubbles for user messages; configurable header logo dimensions and application.name as markdown with emoji support; application.favicon override with bundled fallback
-- Mobile: Fix viewport (h-dvh), TTS on mobile (AudioContext on user gesture, Opus MIME probing for iOS Safari), multi-tone sound effects; display cards in two columns; input autofocus, thread scrolling, Settings Dialog and reset flow; various mobile input and UX fixes
-- Tables & Scrolling: Fix content and table horizontal scrolling (including reply threads); remove static horizontal scroll bar in thread tables
-- Adapters: fix(adapters) enforce yaml+env pairing for visible/active agents (id vs name, VITE_ADAPTER_KEYS); v3.2.5 decouple display name from API key mapping (required id field)
-- Autocomplete: fix(chat) suppress autocomplete for unsupported adapters (capability flag or 404/405/501); only show suggestions panel when suggestions exist
-- Theme: Improve header/footer light theme (pure white default), header logo link to home, dark theme preserved; change default OpenAI voice to nova
-
-### Bug Fixes & Technical Improvements
-- CLI: fix(cli) reject unknown command-line options with error and help text
-- Config: Removed brandName header setting; logo-only branding; clarified logoHeight/logoWidth docs
-- Refactor: Major refactoring merging markdown components into orbitchat and removing markdown-renderer sub-project; removed directory/folder cleanups
-
-### API & Client Updates
-- orbitchat v3.4.0: Published NPM versions with UI, markdown, and config improvements
+### UI Improvements
+- Voice: Change default OpenAI voice to nova
 
 ### Documentation & Configuration
 - README: Revamp for pragmatic onboarding and MCP support (curl quick-start, stable release install, tutorials/technical articles/case studies); docs(readme) optimize for enterprise positioning (demo video, trust badges, 60s quickstart, Schmitech as official ORBIT enterprise provider)
@@ -1538,16 +1404,8 @@
 - clear_chat_history: Added -d/--db option and improved docstring for orbit.db path
 - PersonaPlex: Fixed SSL handling for wss://, timeout with large prompts (handshake_timeout), prompt_service integration; disabled unsupported interrupts for remote servers; removed knowledge injection capability
 
-### Chat-app & UI Improvements
-- React 19: Upgraded to React 19 with lucide-react compatibility, useRef types, and flexible peerDependencies (^18 || ^19); chat widget React/UMD compatibility fixes
-- Thread UX: Smooth thread UX with improved scrolling, tables, and composer design; fixed reply scroll jitter, markdown table layout, thread composer visuals and send button styling
-- Chat UX: Polished chat UX and decoupled voice I/O (VITE_ENABLE_AUDIO_OUTPUT vs VITE_ENABLE_AUDIO_INPUT); refined autocomplete suggestion menu, message avatars and bubble styling; configurable silence timeout and auto-send on silence
-- Autocomplete: Stabilized autocomplete (stale-response protection, focus trapping, keyboard UX, live-region announcements); fixed flickering and copy toast design
-- Accessibility: Enhanced accessibility and interaction UX (aria-labels, role="button" sidebar, role="alert" errors, prefers-reduced-motion); fixed nested button hydration in Sidebar
-- Thread Reply: Replaced follow-up CTA with inline Reply-in-thread action; help tooltip and placeholder "Ask another question..." for new topics
-- Dark/Light: Added dark/light theme toggle; externalized settings and about message
-- Message Layout: Fixed user avatar cut off at top; improved table horizontal scrolling and delete conversation styles/dialogs
-- orbitchat: Bundled local markdown-renderer (path aliases, lazy-load Mermaid/Chart/Music/SVG); removed enableApiMiddleware toggle (proxy-only architecture, removed @schmitech/chatbot-api); configurable header, footer, Auth0 integration, guest limitations
+### UI Improvements
+- React 19: Chat widget React/UMD compatibility fixes and flexible peerDependencies (^18 || ^19)
 - Mobile: New ORBIT Mobile project with thread UX parity, conversation list polish, dark/light toggling, table horizontal scroll, swipe-to-delete, adapter info hydration; enabled audio; improved delete dialogs and empty-state UX
 - Theming: Removed theming app (moved to own repo); disabled widget section
 
@@ -1557,15 +1415,13 @@
 - API Refactor: Centralized client request/error handling and modernize test/integration tooling (API v2.2.0)
 
 ### API & Client Updates
-- orbitchat v3.1.1 / v3.1.0: Published NPM versions with proxy-only architecture, local markdown-renderer, header/footer and Auth0 config, daemon start script (wrap sh in npm package)
-- orbitchat v2.14.1: Earlier release in cycle
 - Node API v2.2.0: Upgraded with centralized error handling and autocomplete/thread fixes
 - Chat Widget: React 19 UMD/theme alignment; web widget project removed
 
 ### Documentation & Configuration
 - README and docs: Logo updates, curl example, support URL (orbitinfra), explore-the-sandbox simplification, chunking and retriever (Athena) documentation
 - PersonaPlex: README and adapter documentation; PersonaPlexKnowledgeService removed (static knowledge injection removed)
-- Docker/Setup: New daemon start script for Orbitchat; HF config updates (gemini vision, redis default off)
+- Docker/Setup: HF config updates (gemini vision, redis default off)
 - Examples: PersonaPlex grounded agent examples; classified data SQL example fix; removed demo project
 - AWS: Documented AWS GW Orbit Integration and Lambda authorizer
 
@@ -1608,22 +1464,11 @@
 - Redis Cache Clearing: Added comprehensive cache clearing on startup to prevent orphaned data
 - Circuit Breaker Fix: Added thread safety and max size caps to prevent memory leaks
 
-### Chat-app & UI Improvements
-- Agent Selection Cards: Replaced dropdown-based agent selector with full-screen card list for better discoverability
-- Sidebar Controls: Moved adapter/config controls into sidebar keeping chat header focused on conversations
-- Stop Streaming: Implemented server-side stream cancellation with stop button in chat UI
-- Autocomplete UI: Added 300ms debounced autocomplete dropdown with keyboard navigation in message input
-- Thread Discoverability: Replaced minimal start-thread button with descriptive callout card and rotating example prompts
-- Application Name Config: Added configurable application name via VITE_APPLICATION_NAME for browser tab title
-- Agent Routing: Added shareable agent URLs with slug-based deep links
-- Welcome Heading: Added runtime welcome heading with mode-aware placement
-- GitHub Stats Badge: Added GitHub CTA in chat header
-- Improved Limits UX: Better handling for threads, messages, and uploads with in-context warnings
-- Mobile UX: Keep focus after autocomplete selection, centered message input caret with placeholder
+### UI Improvements
+- Stop Streaming: Implemented server-side stream cancellation
 
 ### Bug Fixes & Technical Improvements
 - Streaming Fixes: Fixed real-time streaming by skipping LLM step by name, added 50ms batching buffer, preserved spaces in content
-- Scrolling Fixes: Fixed scrolling during streaming and in thread conversations
 - Threading Fixes: Added supports_threading capability, fixed confidence checks for valid retrieval results, fixed button showing for "no results"
 - ChromaDB Cache: Fixed stale collection cache causing search failures with cache validation
 - Duplicate Initialization: Fixed duplicate service initialization in thread/database services
@@ -1637,15 +1482,12 @@
 - Python Client: Fixed streaming with httpx and direct stdout for real-time output
 
 ### API & Client Updates
-- orbitchat v2.10.2: Published new NPM package versions (v2.4.0 through v2.10.2) with UI improvements and bug fixes
 - Node API v2.1.6: Updated with autocomplete support and various fixes
 - Python Client v1.1.6: New version with markdown rendering in responses and aligned slash completions
 - Chat Widget v0.6.1: New versions with conversation deletion, markdown alignment, and theme improvements
 
 ### Security Improvements
-- API Path Security: Replaced /api/proxy/ paths with /api/ to hide proxy architecture
 - API Key Masking: Mask API keys in audit logs and chat history storage
-- Moderation Messages: Fixed client error handling to display moderation messages properly
 - LLM Guard Removal: Removed deprecated LLM Guard service, consolidated to Moderator-only content moderation
 
 ### Documentation & Configuration
@@ -1667,27 +1509,12 @@
 - Qdrant Cloud: Added URL-based connection support with auto-index creation for payload fields
 - File Processing: Added MarkItDown as alternative processor, added full data mode for CSV/JSON with configurable thresholds for exact lookups
 - Adapter Config Fix: Fixed adapter config not updating after reload in chat service (Issue #92)
-- Maintenance Mode: Added runtime flag and UI for out-of-service messaging
-
-### Chat-app & UI Improvements
-- Mobile UI Enhancements: Added iOS/Android PWA meta tags, improved touch interactions, redesigned MessageInput with stacked layout, added larger touch targets (44px)
-- Dark Mode Fixes: Fixed desktop chat dark background inconsistencies, aligned chat layout with sidebar
-- Adapter Notes: Sync markdown styling with theme, fix notes not loading on startup in middleware proxy mode
-- Middleware Proxy: Auto-select first adapter on startup, replace adapters.yaml with environment variable configuration
-- Thread Improvements: Fixed markdown rendering in conversation threads
 
 ### Bug Fixes & Technical Improvements
-- Middleware Proxy Security: Removed API keys and URLs from /api/adapters response, fixed undefined variable errors
 - Startup Fixes: Resolved startup errors, reduced duplicate logging, dynamically load providers from inference.yaml
-- CLI Fixes: Fixed arguments not overriding build-time env vars in orbitchat, fixed MaxListenersExceededWarning
 - Template Rendering: Fixed undefined variables in Jinja2 filters, fixed HTTP Retriever and GraphQL templates after migration
 - MongoDB: Fixed insertion error for documents containing ObjectApiResponse, deduplicate query results
-- File Cleanup: Fixed orphan files remaining after clearing conversations in middleware mode
 - Script Fixes: Fixed bash compatibility issues on Mac
-
-### API & Client Updates
-- orbitchat v2.3.9: Published new NPM package versions (v2.2.5 through v2.3.9) with UI improvements and bug fixes
-- API Middleware: Fixed integration for threads, files, and new conversations
 
 ### Documentation & Configuration
 - AWS Deployment: Added ALB deployment guide with WAF configuration, Dockerfile and docker-compose for containerized deployment
@@ -1705,12 +1532,6 @@
 - Default Model Updates: Changed default model to granite4:1b for ollama and llama_cpp providers
 - Dependencies: Updated various packages to latest versions
 
-### Chat-app & UI Improvements
-- Thread Replies: Fixed thread replies display and focus management (show user questions, prevent main input from stealing focus, refocus thread input after sending)
-- UI Styling: Polished UI styling with expanded sidebar card spacing, aligned actions with titles, centered conversation header row
-- Thread Panel Theme: Unified thread panel theme to match main chat palette with scoped styling
-- Configure API Button: Fixed enter key not working issue, renamed button label to 'Update'
-
 ### Bug Fixes & Technical Improvements
 - ThreadDatasetService: Implemented singleton pattern to prevent duplicate initialization and reduce resource usage
 - File Processing: Added fallback processors for PPTX/XLSX/VTT formats to eliminate docling dependency, fixed ChromaDB intermittent "Collection does not exist" race condition
@@ -1721,11 +1542,7 @@
 - CLI Restart: Fixed restart command when server uses non-default port (removed hardcoded port 3000)
 - Elasticsearch Templates: Fixed JSON parsing error in search_slow_requests template by removing unsupported {% set %} statements
 - Qdrant Integration: Completed Qdrant integration with v1.16 API compatibility, fixed file deletion cleanup
-- File Attachments: Fixed retry action to send file attachments along with questions, fixed attachment IDs not being sent
 - Unit Tests: Fixed various unit test errors
-
-### API & Client Updates
-- orbitchat v2.1.7: Published new NPM package versions with UI improvements and bug fixes
 
 ### Other Changes
 - Firecrawl Templates: Added helper scripts to generate firecrawl intent templates
@@ -1742,12 +1559,6 @@
 - Adapter Refactoring: Split adapters.yaml into separate files, refactored DynamicAdapterManager (57% code reduction, 121 unit tests)
 - Configuration: Configured install/default-config as default, only enable simple-chat adapters by default
 
-### Chat-app & UI Improvements
-- Threaded Replies UI: Implemented Slack-style nested thread panels with inline composers
-- Mobile Layout: Added slide-in sidebar drawer and responsive mobile controls
-- Audio/Upload UI: Added enableAudioOutput flag with UI gating for mic/voice buttons and file upload controls
-- Sidebar & Input: Improved sidebar metadata, centered input field, moved voice toggle inline, updated MarkdownRenderer to v0.4.2
-
 ### Bug Fixes & Technical Improvements
 - Thread Dataset Deletion: Fixed cascade deletion bug when Redis storage enabled
 - MongoDB Fixes: Resolved ObjectId JSON serialization errors and datetime deprecation warnings, fixed template rendering for arrays/dicts
@@ -1759,12 +1570,10 @@
 
 ### API & Client Updates
 - Node API 2.1.0: Published new NPM package version
-- orbitchat v2.1.2: Published with UI improvements and bug fixes
 - MarkdownRenderer: Updated to v0.4.2
 
 ### Audio & Voice Features
 - Sound Adapter: Added new TTS/STT capabilities with real-time audio streaming
-- Voice Recognition: Improved voice recognition with auto-send after silence, fixed voice input hijacking text input
 - Audio Optimization: Optimized audio processing for NVIDIA GPU/CUDA hardware
 
 ### Conversation & Threading
@@ -1772,19 +1581,16 @@
 - History Optimization: Implemented intelligent fetch limits reducing database queries by 98%
 
 ### CLI & Tools
-- CLI Redesign: Full refactoring of ORBIT admin CLI, renamed flags to --enable-upload / --enable-feedback
+- CLI Redesign: Full refactoring of ORBIT admin CLI
 
 ### Other Changes
-- File Upload: Conversation uploads scoped per chat, titles capped at 100 characters, added paste screenshots support
 - Dashboard: Improved dashboard with basic authentication enabled
 - Documentation: Updated conversation history docs, added sample API keys script
 
 ## [2.0.2] - 2025-11-11
 
-### Chat-app & Adapter API Updates
-- Adapter File Support Flag: Added flag to indicate whether an adapter supports file uploads, enabling/disabling upload functionality in chat-app accordingly
-- Adapter Info UI: Added new adapter info fields in chat-app UI showing support status and file capabilities
-- orbitchat 1.0.2: Published new version to npm with latest UI and adapter info features
+### Adapter API Updates
+- Adapter File Support Flag: Added flag to indicate whether an adapter supports file uploads
 - Ollama Vision Service: Added new vision service for ollama vision models
 
 ## [2.0.1] - 2025-11-10
@@ -1801,17 +1607,6 @@
 - Load Adapter Config Settings: Fixed adapter config loading to use real adapter config settings instead of config files
 - Verbose Logging Improvements: Added more log output for tracing issues when verbose is enabled, applied verbose check on logging in file_routes.py
 - Recursive Chunker: Changed log line to debug level in recursive_chunker.py
-
-### Chat-app & UI Improvements
-- Chat-app Updates: Load adapter information for default-key, toggle GitHub visibility on/off based on env variable
-- Enable Chat-app Limits: Added limits for max files, conversations, and other settings
-- Message UI Improvements: Removed rectangle from message bubble for cleaner appearance
-- Adapter Info Refresh: Refresh adapter info section on top when adapter is reloaded on the backend
-- UI Refinements: Removed "Refresh" text from top, using refresh icon only for better UX
-- Chat-app Maintenance: Added tar exclusion in gitignore, renamed API testing instructions
-
-### API & Client Updates
-- New orbitchat NPM Package: Published new orbitchat NPM package (v1.0.0) for easy installation of ORBIT UI chat interface
 
 ### Retrieval System
 - DuckDB Retriever Updates: Further improvements to DuckDB retriever and templates
@@ -1855,13 +1650,9 @@
 - Add API key validation: Add validateApiKey() method to ApiClient and integrate validation in chat-app when configuring API settings, replace console.error with console.warn for user-friendly messages
 - Add caching to prevent repeated initialization: Caches FileVectorRetriever instances to avoid redundant ChromaDB connections and embedding initialization on every request, includes comprehensive test coverage (19 new tests)
 
-### Chat-app & UI Improvements
-- Chat-app Updates: Multiple improvements to chat-app files upload functionality, associate conversations with their own api keys / session ids, further improvements
+### UI Improvements
 - Chat Widget Theming Fixes: Renamed background to questionsBackground to match the parameter in chat widget
-- Clear All Conversations: Added clear all conversations button
 - Multimodal Adapter CleanUp: Clean up debug lines after multimodal adapter, only log when verbose / debug is enabled, added file vacuum script
-- MessageList Scrolling Fixes: Fixed scrolling down issues in MessageList component
-- MessageInput Improvements: Fixed scrolling down, improved input box, fixed unbounded text in input field plus other UX minor improvements
 
 ### Bug Fixes & Technical Improvements
 - Fix streaming issues: Fix streaming issues, update logging verbosity from intent modules, update chat_client and test_mcp clients
@@ -1876,8 +1667,6 @@
 ### File & Retrieval System
 - Files Adapter Updates: Further refinement of new file adapter towards new release, more test coverage for file adapter, updated vector stores to better handle file chunking, enable sentence transformer library in minimal installation profile
 - File Adapter Updates: Further improve new file adapter, added more unit tests
-- Update with MarkdownRenderer 0.2.0: Import MarkdownRenderer 0.2.0
-- Update package.json: Update MarkdownRenderer to v0.3.3, updated packages, removed deprecation warnings, updated to latest version of MarkdownRenderer (no more nesting warnings)
 
 ### Testing & Quality Assurance
 - Create Unit Test: New unit test for file adapter
@@ -1980,7 +1769,6 @@
 ### UI & Demo Applications
 - Theme Tab Updates: Added missing message background color picker to theming interface
 - Dashboard Improvements: Enhanced dashboard UX with better line hovering and value display
-- Chat App Enhancements: Added toggle for thumbs up/down buttons based on environment variable and increased logo size
 
 ### Documentation & Configuration
 - README Updates: Multiple documentation improvements including video updates, contact examples, and scenario details
@@ -1997,11 +1785,6 @@
 ### Chat Widget & UI Improvements
 - Chat Widget v0.5.3: Published new NPM version with markdown renderer integration
 - Markdown Rendering: Fixed markdown styles and updated markdown-renderer package to v0.1.6
-- UX Enhancements: Multiple improvements to chat-app user experience including:
-  - Improved transition between message and input field
-  - Removed vertical border for cleaner interface
-  - Enhanced overall look and feel
-  - Final round of UX enhancements for better user interaction
 
 ### SQL Intent & Retrieval System
 - SQLite Intent Examples: Added new SQL intent templates for domain classified information
@@ -2025,7 +1808,6 @@
 - Node API Unit Tests: Added more comprehensive test coverage for the node API
 - Node API Tests: Fixed issues with node API unit tests
 - Package Updates: Updated package.json and published node-api NPM version 0.5.3
-- Chat App Fixes: Fixed issues with chat-app integration
 
 ## [1.5.1] - 2025-09-25
 
@@ -2117,7 +1899,6 @@
 
 ### Examples
 - Improve postgres cusotmer orders data generator (SQL intent adapter).
-- Fix markdown issues in chat-app.
 
 ## [1.3.5] - 2025-08-20
 
@@ -2311,7 +2092,6 @@
 - Improved input field styling and border handling
 - Enhanced Widget Theming App with code highlighting and download functionality
 - Updated Node API client to version 0.5.1 with optimizations
-- Improved demo chat app UX and removed unused dependencies
 
 ### Docker & Deployment
 - Enhanced docker deployment scripts and setup procedures
