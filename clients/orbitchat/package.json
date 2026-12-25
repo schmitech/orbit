@@ -52,6 +52,7 @@
     "read-excel-file": "^9.0.10",
     "recharts": "^3.10.1",
     "rehype-katex": "^7.0.1",
+    "remark-cjk-friendly": "^2.3.5",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "unified": "^11.0.5",

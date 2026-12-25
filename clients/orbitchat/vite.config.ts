@@ -7,6 +7,7 @@ const vendorChunkMap: Record<string, string[]> = {
   'vendor-markdown': [
     'react-markdown',
     'remark-gfm',
+    'remark-cjk-friendly',
     'remark-math',
     'rehype-katex',
     'katex',

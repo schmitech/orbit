@@ -3,6 +3,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkCjkFriendly from 'remark-cjk-friendly';
 import type { PluggableList } from 'unified';
 import 'katex/dist/katex.min.css';
 // Load mhchem for chemistry support (ESM build so it patches the same KaTeX instance)
@@ -368,9 +369,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   const processedContent = preprocessMarkdown(stable);
   if (!processedContent && !pending) return null;
 
+  // remarkCjkFriendly: standard Markdown leaves `**注意：**请看` unrendered, because
+  // no space follows the closing marker.
   const remarkPlugins: PluggableList = disableMath
-    ? [remarkGfm]
-    : [remarkGfm, [remarkMath, { singleDollarTextMath: true }]];
+    ? [remarkGfm, remarkCjkFriendly]
+    : [remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }]];
 
   const rehypePlugins: PluggableList = [];
   if (!disableMath) {
