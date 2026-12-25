@@ -605,11 +605,14 @@ class SQLiteService(DatabaseService):
                 )
 
     def _execute_sql(self, sql: str, params: tuple) -> sqlite3.Cursor:
-        """Execute SQL statement (runs in thread) - thread-safe"""
-        with self._db_lock:
+        """Execute SQL statement (runs in thread) - thread-safe.
+
+        Commits, or rolls back on error: a failed write would otherwise leave its
+        transaction open and lock other processes out of the database.
+        """
+        with self._db_lock, self.connection:
             cursor = self.connection.cursor()
             cursor.execute(sql, params)
-            self.connection.commit()
             return cursor
 
     def _execute_sql_fetchone(self, sql: str, params: tuple) -> dict[str, Any] | None:
@@ -638,11 +641,10 @@ class SQLiteService(DatabaseService):
         (and only) the rows this statement deleted — no separate tally query
         that could race against a concurrent writer.
         """
-        with self._db_lock:
+        with self._db_lock, self.connection:
             cursor = self.connection.cursor()
             cursor.execute(sql, params)
             rows = cursor.fetchall()
-            self.connection.commit()
             return [dict(row) for row in rows]
 
     def _table_exists(self, table_name: str) -> bool:
@@ -690,10 +692,9 @@ class SQLiteService(DatabaseService):
 
         # Create the table
         sql = f"CREATE TABLE IF NOT EXISTS {table_name} ({', '.join(columns)})"
-        with self._db_lock:
+        with self._db_lock, self.connection:
             cursor = self.connection.cursor()
             cursor.execute(sql)
-            self.connection.commit()
 
         logger.debug(f"Auto-created table: {table_name}")
 
@@ -909,6 +910,8 @@ class SQLiteService(DatabaseService):
                     elif op == '$gte':
                         conditions.append(f"{quoted_key} >= ?")
                         params.append(self._convert_value_for_sql(op_value))
+                    elif op == '$ne' and op_value is None:
+                        conditions.append(f"{quoted_key} IS NOT NULL")
                     elif op == '$ne':
                         conditions.append(f"{quoted_key} != ?")
                         params.append(self._convert_value_for_sql(op_value))
@@ -951,7 +954,9 @@ class SQLiteService(DatabaseService):
 
     def _convert_value_for_sql(self, value: Any) -> Any:
         """Convert a value to SQL-compatible format"""
-        if isinstance(value, datetime):
+        if value is None:
+            return None
+        elif isinstance(value, datetime):
             return value.isoformat()
         elif isinstance(value, bool):
             return 1 if value else 0
@@ -1881,8 +1886,7 @@ class SQLiteService(DatabaseService):
         else:
             columns = ", ".join(f'"{key}" = ?' for key in set_fields)
             action = f"UPDATE {collection_name} SET {columns}"
-            # _convert_value_for_sql would store None as the text 'None'.
-            values = [None if v is None else self._convert_value_for_sql(v) for v in set_fields.values()]
+            values = [self._convert_value_for_sql(value) for value in set_fields.values()]
         sql = f'{action} WHERE "id" = ? AND EXISTS (SELECT 1 FROM {claim.collection} WHERE "id" = ? AND "token" = ?)'
         params = (*values, id_to_string(record_id), claim.lock_id, claim.token)
         try:

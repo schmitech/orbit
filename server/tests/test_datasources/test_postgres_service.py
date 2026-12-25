@@ -457,6 +457,7 @@ async def test_query_operators(postgres_service: PostgresService):
     assert len(regex_docs) == 5
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_write_with_lock_refuses_superseded_claim(postgres_service, monkeypatch):
     """A writer whose lock was taken over can neither update nor delete."""
@@ -486,3 +487,43 @@ async def test_write_with_lock_refuses_superseded_claim(postgres_service, monkey
             added = await db.insert_one(rules, {"pattern": "c", "reason": None})
             assert await db.write_with_lock(current, rules, added, {"pattern": "c2"})
     assert sorted(r["pattern"] for r in await db.find_many(rules, {})) == ["b", "c2"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_find_one_and_update_stores_none_as_null(postgres_service):
+    """None must not become the text 'None'."""
+    db = postgres_service
+    row_id = await db.insert_one("test_nulls", {"name": "a", "note": "x"})
+    updated = await db.find_one_and_update("test_nulls", {"_id": row_id}, {"$set": {"note": None}})
+    assert updated["note"] is None
+    assert await db.find_one("test_nulls", {"note": None}) is not None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_ne_none_matches_rows_with_a_value(postgres_service):
+    db = postgres_service
+    for name, note in (("empty", None), ("text", "x"), ("literal", "None")):
+        await db.insert_one("test_nulls", {"name": name, "note": note})
+    rows = await db.find_many("test_nulls", {"note": {"$ne": None}})
+    assert sorted(r["name"] for r in rows) == ["literal", "text"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_connection_usable_after_failed_statement(postgres_service):
+    """Without a rollback, Postgres rejects every later statement on the connection."""
+    db = postgres_service
+    await db.insert_one("test_failures", {"_id": "a", "n": 1})
+    await db.create_index("test_failures", "n", unique=True)
+    await db.insert_one("test_failures", {"_id": "b", "n": 2})
+
+    assert not await db.update_one("test_failures", {"_id": "b"}, {"$set": {"n": 1}})
+    assert (await db.find_one("test_failures", {"_id": "b"}))["n"] == 2
+
+    assert not await db.delete_one("test_failures", {"missing_column": 1})
+    assert await db.delete_one("test_failures", {"_id": "b"})
+
+    assert await db.find_many("test_missing_table", {}) == []
+    assert (await db.find_one("test_failures", {"_id": "a"}))["n"] == 1

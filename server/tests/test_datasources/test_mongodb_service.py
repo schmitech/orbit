@@ -26,6 +26,9 @@ if not env_path.exists():
 
 load_dotenv(env_path)
 
+# Every test here connects to the configured MongoDB and drops its test_ collections
+pytestmark = pytest.mark.integration
+
 # Test collection name - use a unique prefix to avoid conflicts
 TEST_COLLECTION_PREFIX = "test_"
 TEST_COLLECTION = f"{TEST_COLLECTION_PREFIX}users"

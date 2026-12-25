@@ -661,39 +661,45 @@ class PostgresService(DatabaseService):
             return contextlib.AsyncExitStack()
         return self._operation_lock
 
-    def _execute_sql(self, sql: str, params: tuple):
-        """Execute SQL statement (runs in thread) - thread-safe.
+    @contextlib.contextmanager
+    def _statement(self):
+        """Cursor for one statement, committed at the end or rolled back on error - thread-safe.
 
-        Skips the per-statement commit while inside execute_transaction so that a
+        Without the rollback, Postgres would reject every later statement on the
+        shared connection. Inside execute_transaction both are left to it, so that a
         rollback there actually undoes statements run earlier in the transaction.
         """
         with self._db_lock:
-            cursor = self.connection.cursor()
+            try:
+                yield self.connection.cursor()
+                if not self._in_transaction:
+                    self.connection.commit()
+            except Exception:
+                if not self._in_transaction:
+                    with contextlib.suppress(Exception):  # e.g. connection lost; keep the original error
+                        self.connection.rollback()
+                raise
+
+    def _execute_sql(self, sql: str, params: tuple):
+        """Execute SQL statement (runs in thread) - thread-safe."""
+        with self._statement() as cursor:
             cursor.execute(sql, params)
-            if not self._in_transaction:
-                self.connection.commit()
             return cursor
 
     def _execute_sql_fetchone(self, sql: str, params: tuple) -> dict[str, Any] | None:
         """Execute SQL and fetch one result (runs in thread) - thread-safe"""
-        with self._db_lock:
-            cursor = self.connection.cursor()
+        with self._statement() as cursor:
             cursor.execute(sql, params)
             row = cursor.fetchone()
-            if not self._in_transaction:
-                self.connection.commit()
             if row:
                 return dict(row)
             return None
 
     def _execute_sql_fetchall(self, sql: str, params: tuple) -> list[dict[str, Any]]:
         """Execute SQL and fetch all results (runs in thread) - thread-safe"""
-        with self._db_lock:
-            cursor = self.connection.cursor()
+        with self._statement() as cursor:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
-            if not self._in_transaction:
-                self.connection.commit()
             return [dict(row) for row in rows]
 
     def _execute_sql_delete_returning(self, sql: str, params: tuple) -> list[dict[str, Any]]:
@@ -704,26 +710,20 @@ class PostgresService(DatabaseService):
         (and only) the rows this statement deleted — no separate tally query
         that could race against a concurrent writer.
         """
-        with self._db_lock:
-            cursor = self.connection.cursor()
+        with self._statement() as cursor:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
-            if not self._in_transaction:
-                self.connection.commit()
             return [dict(row) for row in rows]
 
     def _table_exists(self, table_name: str) -> bool:
         """Check if a table exists (runs in thread) - thread-safe"""
-        with self._db_lock:
-            cursor = self.connection.cursor()
+        with self._statement() as cursor:
             cursor.execute(
                 "SELECT table_name FROM information_schema.tables "
                 "WHERE table_schema = 'public' AND table_name = %s",
                 (table_name,)
             )
             exists = cursor.fetchone() is not None
-            if not self._in_transaction:
-                self.connection.commit()
             return exists
 
     def _create_table_from_document(self, table_name: str, document: dict[str, Any]) -> None:
@@ -756,11 +756,8 @@ class PostgresService(DatabaseService):
                 columns.append(f"{quoted_key} TEXT")
 
         sql = f"CREATE TABLE IF NOT EXISTS {table_name} ({', '.join(columns)})"
-        with self._db_lock:
-            cursor = self.connection.cursor()
+        with self._statement() as cursor:
             cursor.execute(sql)
-            if not self._in_transaction:
-                self.connection.commit()
 
         logger.debug(f"Auto-created table: {table_name}")
 
@@ -955,6 +952,8 @@ class PostgresService(DatabaseService):
                     elif op == '$gte':
                         conditions.append(f"{quoted_key} >= %s")
                         params.append(self._convert_value_for_sql(op_value))
+                    elif op == '$ne' and op_value is None:
+                        conditions.append(f"{quoted_key} IS NOT NULL")
                     elif op == '$ne':
                         conditions.append(f"{quoted_key} != %s")
                         params.append(self._convert_value_for_sql(op_value))
@@ -994,7 +993,9 @@ class PostgresService(DatabaseService):
 
     def _convert_value_for_sql(self, value: Any) -> Any:
         """Convert a value to SQL-compatible format"""
-        if isinstance(value, datetime):
+        if value is None:
+            return None
+        elif isinstance(value, datetime):
             return value.isoformat()
         elif isinstance(value, bool):
             return 1 if value else 0
@@ -1871,8 +1872,7 @@ class PostgresService(DatabaseService):
         else:
             columns = ", ".join(f'"{key}" = %s' for key in set_fields)
             action = f"UPDATE {collection_name} SET {columns}"
-            # _convert_value_for_sql would store None as the text 'None'.
-            values = [None if v is None else self._convert_value_for_sql(v) for v in set_fields.values()]
+            values = [self._convert_value_for_sql(value) for value in set_fields.values()]
         # FOR UPDATE makes a new claim wait until this write commits, and makes this
         # write see a claim that is just being committed.
         sql = (

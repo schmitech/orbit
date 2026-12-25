@@ -5,6 +5,12 @@
 ### Security
 - **Admin IP rules**: only `admin` can now add or remove them. A `user-manager` could remove the admins' network and shut them out of the admin panel, or let other networks in; they can still list the rules. Only deployments with `auth.admin_ip_allowlist.enabled` were affected.
 
+### Bug Fixes
+- **Failed database writes (SQLite, Postgres)**: one failed write no longer affects later ones.
+  - On Postgres, a failed update or delete, such as a duplicate value, could make later queries on the same connection fail.
+  - On SQLite, it could lock other workers out of the database until the next successful write.
+- **Empty values (SQLite, Postgres)**: atomic updates now store an empty value as `NULL` instead of the text `None`.
+
 ## [2.3.8] - 2026-12-25
 
 ### Security

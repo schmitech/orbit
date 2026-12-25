@@ -31,6 +31,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent.parent
 SERVER_DIR = SCRIPT_DIR.parent.parent
 sys.path.append(str(SERVER_DIR))
 
+from services.database_service import DatabaseDuplicateKeyError, DatabaseOperationError
 from services.sqlite_service import SQLiteService
 
 # Test collection name
@@ -744,3 +745,53 @@ async def test_write_with_lock_refuses_superseded_claim(sqlite_service, monkeypa
             added = await db.insert_one(rules, {"pattern": "c", "reason": None})
             assert await db.write_with_lock(current, rules, added, {"pattern": "c2"})
     assert sorted(r["pattern"] for r in await db.find_many(rules, {})) == ["b", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_find_one_and_update_stores_none_as_null(sqlite_service):
+    """None must not become the text 'None'."""
+    db = sqlite_service
+    row_id = await db.insert_one("test_nulls", {"name": "a", "note": "x"})
+    updated = await db.find_one_and_update("test_nulls", {"_id": row_id}, {"$set": {"note": None}})
+    assert updated["note"] is None
+    assert await db.find_one("test_nulls", {"note": None}) is not None
+
+
+@pytest.mark.asyncio
+async def test_ne_none_matches_rows_with_a_value(sqlite_service):
+    db = sqlite_service
+    for name, note in (("empty", None), ("text", "x"), ("literal", "None")):
+        await db.insert_one("test_nulls", {"name": name, "note": note})
+    rows = await db.find_many("test_nulls", {"note": {"$ne": None}})
+    assert sorted(r["name"] for r in rows) == ["literal", "text"]
+
+
+@pytest.mark.asyncio
+async def test_failed_write_releases_the_database(sqlite_service):
+    """A failed write must not hold the write lock against other processes."""
+    import sqlite3
+
+    await sqlite_service.insert_one("test_locks", {"_id": "a", "n": 1})
+    await sqlite_service.create_index("test_locks", "n", unique=True)
+    await sqlite_service.insert_one("test_locks", {"_id": "b", "n": 2})
+    other = sqlite3.connect(sqlite_service.database_path, timeout=0)
+
+    async def duplicate_insert():
+        with pytest.raises(DatabaseDuplicateKeyError):
+            await sqlite_service.insert_one("test_locks", {"_id": "a", "n": 3})
+
+    async def duplicate_update():
+        assert not await sqlite_service.update_one("test_locks", {"_id": "b"}, {"$set": {"n": 1}})
+
+    async def duplicate_atomic_update():
+        with pytest.raises(DatabaseOperationError):
+            await sqlite_service.find_one_and_update("test_locks", {"_id": "b"}, {"$set": {"n": 1}})
+
+    try:
+        for failing_write in (duplicate_insert, duplicate_update, duplicate_atomic_update):
+            await failing_write()
+            assert not sqlite_service.connection.in_transaction, failing_write.__name__
+            other.execute("UPDATE test_locks SET n = n")  # raises "database is locked" otherwise
+            other.commit()
+    finally:
+        other.close()

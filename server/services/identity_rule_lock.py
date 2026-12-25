@@ -84,8 +84,7 @@ async def _try_acquire(database: DatabaseService) -> LockClaim | None:
         return LockClaim(COLLECTION, LOCK_ID, row["token"])
 
     # Held by another writer, or never used on this database: create the row,
-    # released, for the next attempt. Only first use inserts, so waiting writers
-    # don't repeat failing inserts, which leave a SQLite transaction open.
+    # released, for the next attempt.
     if not await database.find_one(COLLECTION, {"_id": LOCK_ID}):
         with suppress(DatabaseDuplicateKeyError):
             await database.insert_one(COLLECTION, {"_id": LOCK_ID, "token": 0, "expires_at": RELEASED})
