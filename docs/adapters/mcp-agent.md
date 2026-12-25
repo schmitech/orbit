@@ -1039,6 +1039,48 @@ If a wait times out, the job is still running. Wait again with the same id inste
 
 ---
 
+### MartLLM — make videos, pictures, music and speech (requires `MARTLLM_API_KEY`)
+
+[MartLLM](https://martllm.com/docs/mcp) makes videos, pictures, music and speech from one account. Enable the shipped `martllm` entry in `config/mcp_clients.yaml` (it is disabled by default). It reads the same `MARTLLM_API_KEY` as the MartLLM inference provider, a key from the [MartLLM keys page](https://martllm.com/dashboard/keys):
+
+```yaml
+- name: "martllm"
+  transport: "http"
+  url: "https://api.martllm.com/mcp"
+  headers:
+    Authorization: "Bearer ${MARTLLM_API_KEY}"
+  enabled: true
+  tool_timeout: 60
+```
+
+Generation tools (for example `martllm__generate_image`, `martllm__start_video`, `martllm__make_speech`) spend the account's MartLLM balance, so the shipped entry keeps `allow_opportunistic: false`: reach it through the explicit `mcp-agent` skill rather than on ordinary conversational turns. `martllm__quote` prices a request without making anything, and `martllm__list_models` lists what can be called now.
+
+```bash
+curl -X POST http://localhost:3000/v1/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <your-api-key>" \
+  -H "X-Session-ID: <session-id>" \
+  -d '{
+    "messages": [
+      {"role": "user", "content": "Make a 5 second video of a ceramic mug on a wooden table and give me the link"}
+    ],
+    "skill": "mcp-agent"
+  }'
+```
+
+Typical loop for a video:
+
+```
+Round 1 → martllm__start_video(...)                 returns a job id
+Round 2 → martllm__wait_job(job_id, timeout_seconds=50)   done=false while it runs
+Round 3 → martllm__wait_job(job_id, timeout_seconds=50)   done=true, returns the file links
+Round 4 → final answer
+```
+
+A picture is one call: `martllm__generate_image` answers with the links and what it cost. If `wait_job` comes back with `done: false`, the job is still running: wait again with the same id instead of starting a new one. A wrong key fails on the first request (`initialize` answers 401). With no key the server still lists its tools, but every tool call answers 401 with "Sign in to MartLLM ... or send your MartLLM key", so check `MARTLLM_API_KEY` if you see that.
+
+---
+
 ### Health Vietnam — multilingual clinical & WHO Asia-Pacific tools (no API key required)
 
 [Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) exposing 12 read-only tools across 60 clinical calculators & screeners (WHO Asia-Pacific BMI/waist, CKD-EPI 2021 eGFR, AHA PREVENT 2024, FIB-4, Sampson-NIH 2020 lipids, and more), 52 interactive health quiz methodologies, medical knowledge graphs, and Vietnam medical facility directory lookup across 8 live languages. Tools are educational/non-diagnostic reference only; never transmit patient-identifiable data (PHI) because tool arguments are sent to the remote server. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
