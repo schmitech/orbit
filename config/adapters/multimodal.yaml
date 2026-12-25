@@ -10,13 +10,16 @@ adapters:
     adapter: "multimodal"
     implementation: "implementations.passthrough.multimodal.MultimodalImplementation"
     # Provider overrides (optional - use when you want different providers than global defaults)
-    inference_provider: "ollama_cloud"          # Override default inference provider
-    model: "gpt-oss:120b"                # Specific model for this adapter
+    inference_provider: "openai"          # Override default inference provider
+    model: "gpt-5.4-mini"                # Specific model for this adapter
+    # Thinking-effort levels a client may request with the "effort" field (default model
+    # only; allowed_models entries carry their own list). Without a list, it is ignored.
+    allowed_efforts: ["low", "medium", "high"]
     embedding_provider: "cohere"
     embedding_model: "embed-v4.0"
     vision_provider: "cohere"           # Vision provider for image files: openai, gemini, anthropic (see vision.yaml)
-    stt_provider: "whisper"               # STT provider for audio transcription (see stt.yaml)
-    tts_provider: "gemini"               # For TTS output (see tts.yaml)
+    stt_provider: "openrouter"               # STT provider for audio transcription (see stt.yaml)
+    tts_provider: "openai"               # For TTS output (see tts.yaml)
     # Optional generation parameter overrides - fall back to config/inference.yaml
     # defaults for the resolved inference_provider when omitted.
     # context_window: 128000
@@ -42,6 +45,7 @@ adapters:
         context_window: 200000
         max_tokens: 24576
         effort: "medium"
+        routing_tier: "medium"  # "auto" routing (see docs/adapters/auto-model-selection.md) picks this for moderate-reasoning turns
       - name: "glm-5.2"
         provider: "ollama_cloud"
         model: "glm-5.2:cloud"
@@ -54,6 +58,12 @@ adapters:
         context_window: 198000
         max_tokens: 24576
         effort: "high"
+      - name: "glm-5.3-flash"
+        provider: "ollama_cloud"
+        model: "glm-5.3-flash"
+        context_window: 1000000
+        max_tokens: 32768
+        effort: "low"
       - name: "kimi-k3"
         provider: "ollama_cloud"
         model: "kimi-k3:cloud"
@@ -117,12 +127,12 @@ adapters:
         model: "command-a-03-2025"
         context_window: 256000
         max_tokens: 8000
-      - name: "grok-4.3"
+      - name: "grok-4.7"
         provider: "xai"
-        model: "grok-4.3"
+        model: "grok-4.7"
         context_window: 1000000
         max_tokens: 16000
-        effort: "low"           # Maps to reasoning_effort; ignored for models that don't support it (e.g. grok-4.3)
+        effort: "low"           # Maps to reasoning_effort; ignored for models that don't support it
       - name: "gemma4-e2b"
         provider: "ollama"
         model: "gemma4-e2b-cpu"
@@ -134,21 +144,33 @@ adapters:
         context_window: 131072
         max_tokens: 32768
         effort: "medium"
+        allowed_efforts: ["low", "medium", "high"]
       - name: "gpt-oss-20b"
         provider: "ollama_cloud"
         model: "gpt-oss:20b-cloud"
         context_window: 131072
         max_tokens: 16384
         effort: "low"
+        allowed_efforts: ["low", "medium", "high"]
+        routing_tier: "low"  # "auto" routing picks this for simple lookup/chat turns
       - name: "claude"
         provider: "anthropic"
         model: "claude-sonnet-5-5"
         context_window: 1000000
         max_tokens: 64000
         effort: "low"           # Ignored for Claude models that don't support the effort parameter
-      - name: "gemini"
+        allowed_efforts: ["low", "medium", "high"]
+        routing_tier: "high"    # "auto" routing picks this for complex/multi-step reasoning turns
+      - name: "gemini-3.7-flash"
         provider: "gemini"
-        model: "gemini-3.6-flash"
+        model: "gemini-3.7-flash"
+        context_window: 1048576
+        max_tokens: 65536
+        effort: "low"           # Maps to thinking_level (minimal | low | medium | high)
+        allowed_efforts: ["minimal", "low", "medium", "high"]
+      - name: "gemini-4-argon"
+        provider: "gemini"
+        model: "gemini-4-argon"
         context_window: 1048576
         max_tokens: 65536
         effort: "low"           # Maps to thinking_level (minimal | low | medium | high)
@@ -157,6 +179,7 @@ adapters:
         model: "gpt-5.6-luna"
         context_window: 1048576
         max_tokens: 65536
+        allowed_efforts: ["low", "medium", "high"]
       - name: "nemotron-3-ultra"
         provider: "ollama_cloud"
         model: "nemotron-3-ultra:cloud"
@@ -169,6 +192,179 @@ adapters:
         context_window: 256000
         max_tokens: 32768
         effort: "high"
+      - name: "beam"
+        provider: "ollama_cloud"
+        model: "beam:cloud"
+        context_window: 1048576
+        max_tokens: 65536
+        effort: "medium"
+      - name: "minimax-m3.1-flash"
+        provider: "ollama_cloud"
+        model: "minimax-m3.1-flash:cloud"
+        context_window: 512000
+        max_tokens: 32768
+        effort: "medium"
+      # ─── Additional direct-provider models (breadth for demo) ──────────────
+      - name: "claude-fable-5.1"
+        provider: "anthropic"
+        model: "claude-fable-5-1"
+        context_window: 200000
+        max_tokens: 64000
+        effort: "low"
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "claude-opus-5.5"
+        provider: "anthropic"
+        model: "claude-opus-5-5"
+        context_window: 200000
+        max_tokens: 64000
+        effort: "low"
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "gemini-3.6-flash"
+        provider: "gemini"
+        model: "gemini-3.6-flash"
+        context_window: 1048576
+        max_tokens: 65536
+        effort: "low"
+        allowed_efforts: ["minimal", "low", "medium", "high"]
+      - name: "gpt-5.4-mini"
+        provider: "openai"
+        model: "gpt-5.4-mini"
+        context_window: 128000
+        max_tokens: 16000
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "grok-4.7-fast"
+        provider: "xai"
+        model: "grok-4.7-fast"
+        context_window: 1000000
+        max_tokens: 16000
+        effort: "high"
+      - name: "mistral-small"
+        provider: "mistral"
+        model: "mistral-small-2603"
+        context_window: 32768
+        max_tokens: 8000
+        allowed_efforts: ["none", "high"]
+      - name: "command-r7b"
+        provider: "cohere"
+        model: "command-r7b-12-2024"
+        context_window: 128000
+        max_tokens: 4000
+      - name: "gpt-oss-20b-groq"
+        provider: "groq"
+        model: "openai/gpt-oss-20b"
+        context_window: 131072
+        max_tokens: 32000
+      - name: "deepseek-chat"
+        provider: "deepseek"
+        model: "deepseek-chat"
+        context_window: 65536
+        max_tokens: 8000
+      # ─── OpenRouter free-tier models (broad open-model coverage) ───────────
+      - name: "glm-5.2-free"
+        provider: "openrouter"
+        model: "z-ai/glm-5.2:free"
+        context_window: 256000
+        max_tokens: 256000
+      - name: "gpt-oss-20b-free"
+        provider: "openrouter"
+        model: "openai/gpt-oss-20b:free"
+        context_window: 131072
+        max_tokens: 32768
+      - name: "nemotron-3-ultra-550b-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-ultra-550b-a55b:free"
+        context_window: 1000000
+        max_tokens: 65536
+      - name: "nemotron-3-super-120b-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-super-120b-a12b:free"
+        context_window: 262144
+        max_tokens: 262144
+      - name: "gemma-4-31b-it-free"
+        provider: "openrouter"
+        model: "google/gemma-4-31b-it:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "lfm-2.5-2.6b-free"
+        provider: "openrouter"
+        model: "liquid/lfm-2.5-2.6b:free"
+        context_window: 128000
+        max_tokens: 8192
+      - name: "openrouter-free"
+        provider: "openrouter"
+        model: "openrouter/free"
+        context_window: 200000
+        max_tokens: 50000
+      - name: "ox-alpha"
+        provider: "openrouter"
+        model: "stealth/ox-alpha"
+        context_window: 1048576
+        max_tokens: 131072
+      - name: "lyria-3-pro-preview"
+        provider: "openrouter"
+        model: "google/lyria-3-pro-preview"
+        context_window: 1048576
+        max_tokens: 65536
+      - name: "lyria-3-clip-preview"
+        provider: "openrouter"
+        model: "google/lyria-3-clip-preview"
+        context_window: 1048576
+        max_tokens: 65536
+      - name: "nemotron-3.5-lightning-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3.5-lightning:free"
+        context_window: 1000000
+        max_tokens: 65536
+      - name: "dots-3-note-preview-free"
+        provider: "openrouter"
+        model: "dots-studio/dots-3-note-preview:free"
+        context_window: 512000
+        max_tokens: 512000
+      - name: "laguna-s-2.1-free"
+        provider: "openrouter"
+        model: "poolside/laguna-s-2.1:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "laguna-xs-2.1-free"
+        provider: "openrouter"
+        model: "poolside/laguna-xs-2.1:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "gemma-4-26b-a4b-it-free"
+        provider: "openrouter"
+        model: "google/gemma-4-26b-a4b-it:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "north-mini-code-free"
+        provider: "openrouter"
+        model: "cohere/north-mini-code:free"
+        context_window: 256000
+        max_tokens: 64000
+      - name: "nemotron-3-nano-omni-30b-a3b-reasoning-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        context_window: 256000
+        max_tokens: 65536
+      - name: "nemotron-3-nano-30b-a3b-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-nano-30b-a3b:free"
+        context_window: 256000
+        max_tokens: 64000
+      - name: "free"
+        provider: "openrouter"
+        model: "openrouter/free"
+        context_window: 200000
+        max_tokens: 50000
+      - name: "nemotron-3.5-content-safety-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3.5-content-safety:free"
+        context_window: 128000
+        max_tokens: 8192
+      - name: "nemotron-nano-12b-v2-vl-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-nano-12b-v2-vl:free"
+        context_window: 128000
+        max_tokens: 128000
     # Capabilities: Multimodal - conditional file retrieval
     capabilities:
       retrieval_behavior: "conditional"  # Only retrieves when file_ids are present
@@ -194,16 +390,17 @@ adapters:
         - "CSV"
         - "Excel"
         - "PowerPoint"
+        - "web-search"
+        - "Markdown"
+        - "Fetch"
         - "HR"
         - "customer-360"
+        - "pandemic-preparedness"
         - "business-analytics"
         - "customer-orders"
-        - "web-search"
         - "Paris API"
         - "mcp-agent"
-        - "web-search-duckduckgo"
-        - "Fetch"
-        - "Markdown"
+        - "web-search-providers"
       formatting_style: "clean"          # Clean format (no citations) to prevent LLM citation markers
       supports_charts: true               # Emit chart-formatting instructions when the turn looks chart-related (e.g. visualizing an uploaded CSV/spreadsheet)
       supports_threading: false
@@ -234,9 +431,28 @@ adapters:
       # same thread throughout. Requires mcp_client.enabled: true AND
       # mcp_client.allow_opportunistic: true in config/mcp_client.yaml.
       # See docs/adapters/mcp-agent.md#opportunistic-mode.
-      mcp_tools: true
-      mcp_servers:              # allowlist — keep narrow; every enabled
-        - "business-sample"      # conversational turn, not just tool-using ones
+      mcp_tools: false
+      mcp_servers:
+        - "business-sample"
+        - "filesystem"
+      # Automatic model selection ("auto" routing): a client that requests
+      # model="auto" (via /adapters/<name>/models, see allowed_models above)
+      # gets routed to the allowed_models entry whose routing_tier matches a
+      # decision model's estimate of how much capability the turn needs —
+      # gpt-oss-20b (low), minimax-m2.7 (medium), or claude (high) — instead
+      # of always calling the adapter's default model. See
+      # docs/adapters/auto-model-selection.md.
+      auto_model_selection:
+        enabled: true
+        decision_provider: "ollama"   # defaults to decision.provider in config/decision.yaml when omitted
+        instructions: "How much capability does this request need to answer well: a simple lookup/chat, moderate reasoning, or complex/multi-step reasoning?"
+        criteria: ["low", "medium", "high"]
+        # tev1:0.8b reports very low confidence for 3-way `score` questions in
+        # general (confidence reflects how peaked the probability distribution
+        # is, not a 0-1 "sureness" the way choice/noul answers are) — a 0.4
+        # threshold rejects nearly every decision. Tune this based on what you
+        # see logged for your own prompts/decision model.
+        min_confidence: 0.0
 
     config:
       # File adapter configuration (similar to file-document-qa)

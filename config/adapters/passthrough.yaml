@@ -12,7 +12,10 @@ adapters:
     # Provider overrides (optional - use when you want different providers than global defaults)
     inference_provider: "ollama_cloud"  # Override default inference provider
     model: "gpt-oss:120b"         # Specific model for this adapter (default / fallback)
-    tts_provider: "openrouter"          # TTS provider for audio output (see tts.yaml)
+    tts_provider: "openai"          # TTS provider for audio output (tts.yaml)
+    # Thinking-effort levels a client may request with the "effort" field (default model
+    # only; allowed_models entries carry their own list). Without a list, it is ignored.
+    allowed_efforts: ["low", "medium", "high"]
 
     # Optional generation parameter overrides - fall back to config/inference.yaml
     # defaults for the resolved inference_provider when omitted. Useful since context
@@ -29,12 +32,19 @@ adapters:
     # reshapes the conversation-history token budget for that turn, same as context_window
     # above).
     allowed_models:
+      - name: "llama-cpp-gemma4"
+        provider: "llama_cpp"
+        model: "gemma4-e2b-direct-cpu"
+      - name: "ollama-gemma4-e2b"
+        provider: "ollama"
+        model: "gemma4-e2b-cpu"
       - name: "mistral"
         provider: "mistral"
         model: "mistral-small-2603"
         context_window: 32768
         max_tokens: 1024
         effort: "none"          # Maps to reasoning_effort (none | high)
+        allowed_efforts: ["none", "high"]
       - name: "minimax-m3"
         provider: "ollama_cloud"
         model: "minimax-m3"
@@ -46,37 +56,134 @@ adapters:
         context_window: 1000000
         max_tokens: 16000
         effort: "low"           # Maps to reasoning_effort; ignored for models that don't support it (e.g. grok-4.3)
-      - name: "openai"
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "gpt-5.4-mini"
         provider: "openai"
         model: "gpt-5.4-mini"
         context_window: 400000
         max_tokens: 128000
         effort: "low"           # Maps to reasoning_effort; ignored for non-reasoning models
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "gpt-5.6-cyber"
+        provider: "openai"
+        model: "gpt-5.6-cyber"
+        context_window: 400000
+        max_tokens: 128000
+        effort: "low"
+        allowed_efforts: ["low", "medium", "high"]
+      - name: "azure-gpt-5.4-mini"
+        provider: "azure"
+        model: "orbit-openai-gpt-5.4-mini"  # Must match a preset key in config/azure.yaml's
+                                              # azure_presets (not a bare model/deployment name) —
+                                              # each Azure deployment is bound to its own
+                                              # endpoint/deployment/api_key, so the full preset
+                                              # is swapped in as a unit. context_window/max_tokens/
+                                              # temperature/effort overrides here are layered on
+                                              # top of the preset's own values, same as any other provider.
       - name: "gpt-oss:120b"
         provider: "ollama_cloud"
-        model: "gpt-oss:20b"
+        model: "gpt-oss:120b"
         context_window: 131072
         max_tokens: 32768
+        allowed_efforts: ["low", "medium", "high"]
       - name: "claude-sonnet-5"
         provider: "anthropic"
         model: "claude-sonnet-5"
         context_window: 1000000  # e.g. Claude's extended-context variant
         max_tokens: 64000
         effort: "low"           # Ignored for Claude models that don't support the effort parameter
+        allowed_efforts: ["low", "medium", "high"]
       - name: "gemini"
         provider: "gemini"
-        model: "gemini-3.6-flash"
+        model: "gemini-3.7-flash"
         context_window: 1048576
         max_tokens: 65536
         effort: "low"           # Maps to thinking_level (minimal | low | medium | high)
-      - name: "nemotron-3-ultra"
+        allowed_efforts: ["minimal", "low", "medium", "high"]
+      - name: "muse-ember-1.1-free"
         provider: "openrouter"
-        model: "nvidia/nemotron-3-ultra-550b-a55b"
+        model: "meta/muse-ember-1.1:free"
+        context_window: 1048576
+        max_tokens: 524288
+      - name: "glm-latest-free"
+        provider: "openrouter"
+        model: "~z-ai/glm-latest:free"
+        context_window: 1048576
+        max_tokens: 943718
+      - name: "glm-5.3-free"
+        provider: "openrouter"
+        model: "z-ai/glm-5.3:free"
+        context_window: 1048576
+        max_tokens: 943718
+      - name: "lyria-3-pro-preview"
+        provider: "openrouter"
+        model: "google/lyria-3-pro-preview"
         context_window: 1048576
         max_tokens: 65536
+      - name: "lyria-3-clip-preview"
+        provider: "openrouter"
+        model: "google/lyria-3-clip-preview"
+        context_window: 1048576
+        max_tokens: 65536
+      - name: "toolcall-free"
+        provider: "openrouter"
+        model: "scaledown/toolcall:free"
+        context_window: 1000000
+        max_tokens: 900000
+      - name: "nemotron-3.5-super-vl-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3.5-super-vl:free"
+        context_window: 1000000
+        max_tokens: 131072
+      - name: "nemotron-3.5-lightning-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3.5-lightning:free"
+        context_window: 1000000
+        max_tokens: 65536
+      - name: "nemotron-3-ultra-550b-a55b-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-ultra-550b-a55b:free"
+        context_window: 1000000
+        max_tokens: 65536
+      - name: "flint-latest-free"
+        provider: "openrouter"
+        model: "~recursive/flint-latest:free"
+        context_window: 262144
+        max_tokens: 235929
+      - name: "flint-v1.1-free"
+        provider: "openrouter"
+        model: "recursive/flint-v1.1:free"
+        context_window: 262144
+        max_tokens: 235929
+      - name: "lfm-3-1.7b-free"
+        provider: "openrouter"
+        model: "liquid/lfm-3-1.7b:free"
+        context_window: 262144
+        max_tokens: 8192
+      - name: "gemma-4-26b-a4b-it-free"
+        provider: "openrouter"
+        model: "google/gemma-4-26b-a4b-it:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "gemma-4-31b-it-free"
+        provider: "openrouter"
+        model: "google/gemma-4-31b-it:free"
+        context_window: 262144
+        max_tokens: 32768
+      - name: "nemotron-3-nano-omni-30b-a3b-reasoning-free"
+        provider: "openrouter"
+        model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        context_window: 256000
+        max_tokens: 65536
+      - name: "free"
+        provider: "openrouter"
+        model: "openrouter/free"
+        context_window: 200000
+        max_tokens: 50000
 
     # Capabilities: Pure passthrough - no retrieval
     capabilities:
+      supports_threading: false  # Conversational/web-search adapters do not thread conversations on a retrieved dataset
       # ORBIT-only skills: auto-routed from natural language, NOT user-invokable.
       # They're intentionally kept out of available_skills, so the / picker won't
       # show them and an explicit skill=<name> for one of these is rejected.
@@ -97,6 +204,8 @@ adapters:
       available_skills:
         - "mcp-agent"
         - "Image"
+        - "pandemic-preparedness"
+        - "web-search-providers"
         - "HR"
         - "business-analytics"
         - "customer-orders"
@@ -112,7 +221,7 @@ adapters:
       # has no retriever templates of its own, autocomplete draws entirely on the
       # routing_examples of the skills listed in auto_routable_skills/available_skills
       # above, rather than on nl_examples. See docs/autocomplete-architecture.md.
-      supports_autocomplete: true
+      supports_autocomplete: false
       # Automatic skill intent detection: infer a skill (PDF, Image, web-search, ...)
       # from plain natural language without the client sending skill=<name>.
       # Requires skill_routing.auto_detect: true in config.yaml to take effect.
@@ -130,4 +239,3 @@ adapters:
       mcp_servers:
         - "business-sample"
         - "filesystem"
-        - "github"
