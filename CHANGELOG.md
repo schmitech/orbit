@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **Admin IP rules**: only `admin` can now add or remove them. A `user-manager` could remove the admins' network and shut them out of the admin panel, or let other networks in; they can still list the rules. Only deployments with `auth.admin_ip_allowlist.enabled` were affected.
+
 ## [2.3.8] - 2026-12-25
 
 ### Security

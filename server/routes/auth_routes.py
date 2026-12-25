@@ -14,7 +14,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from routes.auth_dependencies import get_auth_service, get_current_user, get_current_user_with_token, require_permission
+from routes.auth_dependencies import (
+    get_auth_service,
+    get_current_user,
+    get_current_user_with_token,
+    require_admin,
+    require_permission,
+)
 from services.auth_service import AuthService
 from services.database_service import DatabaseLockLostError, LockClaim
 from services.login_rate_limiter import (
@@ -1641,6 +1647,9 @@ async def revoke_user_session(
 # while auth.admin_ip_allowlist is enforcing, would lock them out (loopback
 # requests are always exempt regardless, so this can never happen to `orbit`
 # CLI commands run on the server itself).
+#
+# The rules apply to every administrator, so only `admin` may change them; other
+# holders of users.manage may only list them.
 
 def _require_admin_ip_allowlist(auth_service):
     service = getattr(auth_service, "admin_ip_allowlist", None)
@@ -1685,7 +1694,7 @@ async def list_admin_ip_rules(auth_service=Depends(get_auth_service)):
 @auth_router.post(
     "/admin-ip-rules",
     response_model=AdminIpRuleResponse,
-    dependencies=[Depends(require_permission("users.manage"))],
+    dependencies=[Depends(require_admin)],
 )
 async def create_admin_ip_rule(
     request: AdminIpRuleRequest,
@@ -1716,7 +1725,7 @@ async def create_admin_ip_rule(
 
 @auth_router.delete(
     "/admin-ip-rules/{rule_id}",
-    dependencies=[Depends(require_permission("users.manage"))],
+    dependencies=[Depends(require_admin)],
 )
 async def delete_admin_ip_rule(
     rule_id: str,

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -94,3 +95,29 @@ def test_delete_admin_ip_rule_guard_uses_trusted_proxy_client_ip():
     assert response.status_code == 400
     assert "203.0.113.9" in response.json()["detail"]
     admin_ip_service.allowed_under.assert_called_once_with([], "203.0.113.9")
+
+
+@pytest.mark.parametrize(("permissions", "write_status"), [(["users.manage", "sessions.manage"], 403), (["*"], 200)])
+def test_only_admin_can_change_admin_ip_rules(permissions, write_status):
+    """A user-manager could otherwise remove the admins' network from the
+    allowlist, or open the admin interface to any address."""
+    rule = {"_id": "rule1", "cidr": "203.0.113.0/24"}
+    service = Mock(
+        enforcing=True,
+        list_rules=AsyncMock(return_value=[rule]),
+        get_rule=AsyncMock(return_value=rule),
+        add_rule=AsyncMock(return_value=rule),
+        delete_rule=AsyncMock(return_value=True),
+    )
+    app = FastAPI()
+    app.state.auth_service = Mock(admin_ip_allowlist=service)
+    app.include_router(auth_router)
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "caller", "username": "caller", "permissions": permissions,
+    }
+    client = TestClient(app)
+
+    assert client.get("/auth/admin-ip-rules").status_code == 200
+    assert client.post("/auth/admin-ip-rules", json={"cidr": "203.0.113.0/24"}).status_code == write_status
+    assert client.delete("/auth/admin-ip-rules/rule1?force=true").status_code == write_status
+    assert service.add_rule.await_count == service.delete_rule.await_count == (write_status == 200)

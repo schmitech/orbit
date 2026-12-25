@@ -420,8 +420,8 @@ orbit user admin-ip add --cidr 10.0.0.0/8 --reason 'Office network'
 orbit user admin-ip remove --rule-id 507f1f77bcf86cd799439011
 ```
 
-or via `GET/POST/DELETE /auth/admin-ip-rules[/{rule_id}]` (requires
-`users.manage`).
+or via `GET/POST/DELETE /auth/admin-ip-rules[/{rule_id}]`. Listing requires
+`users.manage`; adding and removing rules require the `admin` role.
 
 **Loopback is always exempt.** Requests from `127.0.0.1`/`::1` bypass this
 control entirely, regardless of configured ranges — this is what keeps
@@ -846,7 +846,8 @@ Recorded in the admin audit ledger as `auth.session.revoke`.
 
 ### Admin IP Rules Endpoints
 
-All three require `users.manage`. See [Admin IP Allowlisting](#admin-ip-allowlisting).
+`GET` requires `users.manage`; `POST` and `DELETE` require the `admin` role and
+return 403 otherwise. See [Admin IP Allowlisting](#admin-ip-allowlisting).
 
 #### GET /auth/admin-ip-rules
 List every admin IP allowlist rule, newest first.
