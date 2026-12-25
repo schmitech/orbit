@@ -169,6 +169,7 @@ class AdapterConfigManager:
         logger.debug(f"Loaded {enabled_count} enabled adapter configurations ({disabled_count} disabled)")
 
         self._validate_auto_model_selection(self._adapter_configs)
+        self._validate_allowed_efforts(self._adapter_configs)
 
     def _validate_auto_model_selection(self, adapter_configs: dict[str, dict[str, Any]]) -> None:
         """
@@ -244,6 +245,28 @@ class AdapterConfigManager:
                     f"real context window"
                 )
                 auto_cfg['enabled'] = False
+
+    def _validate_allowed_efforts(self, adapter_configs: dict[str, dict[str, Any]]) -> None:
+        """
+        Drop unusable allowed_efforts lists in place (never raising), so request-time
+        code can rely on a list of strings. An adapter-level list covers the adapter's
+        default model, and needs inference_provider: without it the shared global
+        provider answers, which takes no per-request overrides.
+        """
+        for adapter_name, adapter_config in adapter_configs.items():
+            for entry in [adapter_config, *(adapter_config.get('allowed_models') or [])]:
+                efforts = entry.get('allowed_efforts')
+                if efforts is None:
+                    continue
+                problem = None
+                if not isinstance(efforts, list) or not all(isinstance(e, str) and e.strip() for e in efforts):
+                    problem = "it must be a list of non-empty strings"
+                elif entry is adapter_config and not adapter_config.get('inference_provider'):
+                    problem = "an adapter-level list requires inference_provider"
+                if problem:
+                    where = "" if entry is adapter_config else f" (model '{entry.get('name')}')"
+                    logger.warning(f"Ignoring allowed_efforts for adapter '{adapter_name}'{where}: {problem}")
+                    del entry['allowed_efforts']
 
     def get(self, adapter_name: str) -> Optional[dict[str, Any]]:
         """
@@ -351,6 +374,7 @@ class AdapterConfigManager:
                 removed.append(name)
 
         self._validate_auto_model_selection(new_adapter_configs)
+        self._validate_allowed_efforts(new_adapter_configs)
 
         # Update the internal config store
         self._adapter_configs = new_adapter_configs

@@ -434,6 +434,19 @@
     "autoLabel": "Auto",
     "autoHint": "Automatically picks a model"
   },
+  "effortPicker": {
+    "label": "Thinking effort",
+    "default": "Default effort",
+    "levels": {
+      "none": "None",
+      "minimal": "Minimal",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "xhigh": "Extra high",
+      "max": "Max"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "No skills available for this adapter.",
     "loadingLabel": "Loading skills...",

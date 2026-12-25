@@ -434,6 +434,19 @@
     "autoLabel": "Auto",
     "autoHint": "Escolhe automaticamente um modelo"
   },
+  "effortPicker": {
+    "label": "Esforço de raciocínio",
+    "default": "Esforço padrão",
+    "levels": {
+      "none": "Nenhum",
+      "minimal": "Mínimo",
+      "low": "Baixo",
+      "medium": "Médio",
+      "high": "Alto",
+      "xhigh": "Muito alto",
+      "max": "Máximo"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "Nenhuma habilidade disponível para este adaptador.",
     "loadingLabel": "Carregando habilidades...",

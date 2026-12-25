@@ -328,6 +328,17 @@ describe('Express proxy – header forwarding to backend', () => {
     assert.equal(lastBackendRequest.headers['x-session-id'], 'sess-123');
   });
 
+  it('forwards the effort field to the backend', async () => {
+    const body = { messages: [{ role: 'user', content: 'hi' }], model: 'claude', effort: 'high' };
+    await fetch(`${PROXY_BASE}/api/v1/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Adapter-Name': 'Backend Agent' },
+      body: JSON.stringify(body),
+    });
+
+    assert.deepEqual(JSON.parse(lastBackendRequest.body), body);
+  });
+
   it('forwards X-User-ID even when Authorization is present', async () => {
     await fetch(`${PROXY_BASE}/api/v1/chat`, {
       method: 'POST',

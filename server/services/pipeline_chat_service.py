@@ -443,6 +443,7 @@ class PipelineChatService:
         file_ids: list[str] | None = None,
         system_prompt_id: ObjectId | None = None,
         requested_model: str | None = None,
+        requested_effort: str | None = None,
         skill: str | None = None,
         *,
         api_key: str | None,
@@ -472,6 +473,7 @@ class PipelineChatService:
             'fids': sorted(file_ids) if file_ids else [],
             'pid': str(system_prompt_id) if system_prompt_id else '',
             'model': requested_model or '',
+            'effort': (requested_effort or '').strip().lower(),
             'skill': skill or '',
             'key': api_key or '',
             'user': user_id or '',
@@ -721,8 +723,10 @@ class PipelineChatService:
             return context.runtime_model_name
 
         adapter_config = {}
-        if context.adapter_name and self.context_builder:
-            adapter_config = self.context_builder.get_adapter_config(context.adapter_name) or {}
+        # Same adapter the LLM steps resolve the provider from
+        adapter_name = context.model_routing_adapter_name or context.adapter_name
+        if adapter_name and self.context_builder:
+            adapter_config = self.context_builder.get_adapter_config(adapter_name) or {}
 
         adapter_model = adapter_config.get('model')
         if adapter_model:
@@ -906,6 +910,7 @@ class PipelineChatService:
         source_language: str | None = None,
         target_language: str | None = None,
         requested_model: str | None = None,
+        requested_effort: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
         authenticated_user: bool = False,
@@ -928,7 +933,7 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input and not return_audio:
                 cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill, api_key=api_key, user_id=user_id,
+                    requested_model, requested_effort, skill, api_key=api_key, user_id=user_id,
                     session_id=session_id, authenticated=authenticated_user, stream=False,
                     language=language, source_language=source_language, target_language=target_language,
                 )
@@ -1002,6 +1007,7 @@ class PipelineChatService:
                     source_language=source_language,
                     target_language=target_language,
                     requested_model=requested_model,
+                    requested_effort=requested_effort,
                     skill=skill,
                     skill_auto_detected=skill_auto_detected,
                     authenticated_user=authenticated_user,
@@ -1136,6 +1142,7 @@ class PipelineChatService:
         target_language: str | None = None,
         cancel_event: asyncio.Event | None = None,
         requested_model: str | None = None,
+        requested_effort: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
         authenticated_user: bool = False,
@@ -1165,7 +1172,7 @@ class PipelineChatService:
             if self._query_cache_enabled and not audio_input and not return_audio:
                 stream_cache_key = self._build_query_cache_key(
                     message, adapter_name, thread_id, file_ids, system_prompt_id,
-                    requested_model, skill, api_key=api_key, user_id=user_id,
+                    requested_model, requested_effort, skill, api_key=api_key, user_id=user_id,
                     session_id=session_id, authenticated=authenticated_user, stream=True,
                     language=language, source_language=source_language, target_language=target_language,
                 )
@@ -1242,6 +1249,7 @@ class PipelineChatService:
                     target_language=target_language,
                     cancel_event=cancel_event,
                     requested_model=requested_model,
+                    requested_effort=requested_effort,
                     skill=skill,
                     skill_auto_detected=skill_auto_detected,
                     authenticated_user=authenticated_user,
@@ -1385,6 +1393,7 @@ class PipelineChatService:
         target_language: str | None = None,
         cancel_event: asyncio.Event | None = None,
         requested_model: str | None = None,
+        requested_effort: str | None = None,
         skill: str | None = None,
         regenerate_of_message_id: str | None = None,
         authenticated_user: bool = False,
@@ -1415,6 +1424,7 @@ class PipelineChatService:
             target_language=target_language,
             cancel_event=cancel_event,
             requested_model=requested_model,
+            requested_effort=requested_effort,
             skill=skill,
             regenerate_of_message_id=regenerate_of_message_id,
             authenticated_user=authenticated_user,

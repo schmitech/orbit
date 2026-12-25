@@ -24,3 +24,17 @@ export function findModel(models: AdapterModelInfo[], query: string): AdapterMod
   }
   return models.find((m) => m.name?.toLowerCase() === query.toLowerCase() || m.id?.toLowerCase() === query.toLowerCase());
 }
+
+/** Effort levels the current model accepts; no `model` means the agent's default model. */
+export async function listEfforts(
+  client: ApiClient,
+  adapterName: string,
+  skill: string | undefined,
+  model: string | undefined
+): Promise<string[]> {
+  const response = await client.getAdapterModels(adapterName, skill);
+  // An agent without a restricted model list reports just its default model.
+  const fallback = response.allowed_efforts ? response : response.has_restrictions ? undefined : response.models[0];
+  const current = model ? findModel(response.models, model) : fallback;
+  return current?.allowed_efforts ?? [];
+}

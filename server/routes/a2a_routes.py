@@ -374,6 +374,7 @@ async def _tasks_send(
             adapter_name=effective_adapter,
             session_id=history_session_id,
             api_key=api_key,
+            requested_effort=str(metadata["effort"]) if metadata.get("effort") else None,
             authenticated_user=await _is_authenticated(request),
         )
 
@@ -453,6 +454,7 @@ async def _tasks_send_subscribe(
                 adapter_name=effective_adapter,
                 session_id=history_session_id,
                 api_key=api_key,
+                requested_effort=str(metadata["effort"]) if metadata.get("effort") else None,
                 authenticated_user=authenticated_user,
             ):
                 # Match the legacy condition exactly: `if data.get("done"): if

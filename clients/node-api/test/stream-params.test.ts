@@ -41,6 +41,22 @@ describe('streamChat — model, skill, and media response fields', () => {
       expect(body.model).toBe('gpt-4o');
     });
 
+    it('should include effort in request body only when provided', async () => {
+      const unused = Array(10).fill(undefined);
+      for (const effort of ['high', undefined]) {
+        global.fetch = vi.fn().mockResolvedValue(makeStreamResponse([{ response: 'Hi', done: true }]));
+        const args = ['hello', true, ...unused, 'claude', undefined, undefined, effort];
+        for await (const _ of (client as any).streamChat(...args)) {
+          // consume
+        }
+        const [, opts] = (global.fetch as any).mock.calls[0];
+        const body = JSON.parse(opts.body);
+        expect(body.model).toBe('claude');
+        expect(body.effort).toBe(effort);
+        expect('effort' in body).toBe(effort !== undefined);
+      }
+    });
+
     it('should include skill in request body when provided', async () => {
       global.fetch = vi.fn().mockResolvedValue(makeStreamResponse([{ response: 'Hi', done: true }]));
 

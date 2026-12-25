@@ -43,6 +43,9 @@ echo "Summarize this." | node bin/orbit-chat.js -
 # Pick an agent (skill) or model for this turn:
 node bin/orbit-chat.js --agent <skill-name> --model <model-id> "hi"
 
+# Ask the model to think more or less (only for models that list effort levels):
+node bin/orbit-chat.js --model <model-id> --effort high "hi"
+
 # Plain text out, no ANSI — safe to pipe:
 node bin/orbit-chat.js "hi" | cat
 
@@ -61,6 +64,9 @@ node bin/orbit-chat.js
 #   /agents <name|#>      switch agent directly, same effect
 #   /model               pick a model for the current agent (arrow keys)
 #   /model <id|#>        set the model directly, no picker
+#   /effort              pick a thinking effort the current model allows;
+#                        resets when the model or agent changes
+#   /effort <level>      set it directly ("default" to reset)
 #   /key                 switch API key without restarting (masked prompt;
 #                        re-discovers agents/models for the new key)
 #   /clear               clear the screen and this session's server-side history

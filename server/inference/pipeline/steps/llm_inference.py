@@ -42,7 +42,11 @@ class LLMInferenceStep(PipelineStep):
         """Resolve the LLM provider for this request, preferring adapter overrides."""
         if self.container.has('adapter_manager'):
             adapter_manager = self.container.get('adapter_manager')
-            adapter_name = getattr(context, 'adapter_name', None)
+            # A skill with no LLM of its own is answered by the calling adapter's model,
+            # so that adapter's config applies, not the skill's.
+            adapter_name = (
+                getattr(context, 'model_routing_adapter_name', None) or getattr(context, 'adapter_name', None)
+            )
             # Runtime model override (from request body) takes priority over adapter config
             if context.runtime_provider and context.runtime_model_name:
                 return await adapter_manager.get_overridden_provider(
@@ -53,7 +57,9 @@ class LLMInferenceStep(PipelineStep):
                 )
             if context.inference_provider:
                 return await adapter_manager.get_overridden_provider(
-                    context.inference_provider, adapter_name
+                    context.inference_provider,
+                    adapter_name,
+                    explicit_param_overrides=context.runtime_param_overrides,
                 )
         return self.container.get('llm_provider')
 

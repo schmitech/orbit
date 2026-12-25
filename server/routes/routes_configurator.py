@@ -504,6 +504,7 @@ class RouteConfigurator:
             messages: list[dict[str, str]]
             stream: bool = False
             model: Optional[str] = None  # Optional runtime model override (must be in adapter's allowed_models)
+            effort: Optional[str] = None  # Optional thinking-effort level (must be in the model's allowed_efforts)
             skill: Optional[str] = None  # Optional skill name to invoke (must be in adapter's available_skills)
             file_ids: Optional[list[str]] = None  # Optional list of file IDs for file context
             thread_id: Optional[str] = None  # Optional thread ID for follow-up questions
@@ -531,6 +532,8 @@ class RouteConfigurator:
             max_tokens: Optional[int] = None
             top_p: Optional[float] = None
             user: Optional[str] = None
+            reasoning_effort: Optional[str] = None  # OpenAI's name for effort
+            effort: Optional[str] = None  # ORBIT's name; wins over reasoning_effort
 
             model_config = ConfigDict(extra="allow")
 
@@ -554,6 +557,10 @@ class RouteConfigurator:
                 "source_language": getattr(chat_request, "source_language", None),
                 "target_language": getattr(chat_request, "target_language", None),
                 "requested_model": getattr(chat_request, "model", None),
+                "requested_effort": (
+                    getattr(chat_request, "effort", None)
+                    or getattr(chat_request, "reasoning_effort", None)
+                ),
                 "skill": getattr(chat_request, "skill", None),
                 "regenerate_of_message_id": getattr(chat_request, "regenerate_of_message_id", None),
             }

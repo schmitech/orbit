@@ -71,6 +71,10 @@ The response includes `auto_selected_model` (the `allowed_models` `name` that
 was actually picked) alongside `model`, both for `/v1/chat` and the
 OpenAI-compatible `/v1/chat/completions` (`orbit.auto_selected_model`).
 
+A request may also carry `effort` (see [Client-selectable thinking effort](adapter-configuration.md#client-selectable-thinking-effort)).
+It applies when the model that gets picked lists that level in `allowed_efforts`,
+and is ignored otherwise, since the client can't know the pick in advance.
+
 ## How the tier is chosen
 
 `ModelSelectionStep` asks a single `score` question with your `criteria` as

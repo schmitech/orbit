@@ -71,7 +71,8 @@ export interface ApiClient {
     targetLanguage?: string,
     model?: string,
     skill?: string,
-    regenerateOfMessageId?: string
+    regenerateOfMessageId?: string,
+    effort?: string
   ): AsyncGenerator<StreamResponse>;
   createThread?(messageId: string, sessionId: string): Promise<{
     thread_id: string;
@@ -205,7 +206,8 @@ export interface ApiFunctions {
     targetLanguage?: string,
     model?: string,
     skill?: string,
-    regenerateOfMessageId?: string
+    regenerateOfMessageId?: string,
+    effort?: string
   ) => AsyncGenerator<StreamResponse>;
   ApiClient: new (config: { apiUrl: string; sessionId?: string | null; adapterName?: string | null }) => ApiClient;
   stopChat?: (sessionId: string, requestId: string) => Promise<boolean>;
@@ -381,7 +383,8 @@ function createProxyApi(): ApiFunctions {
         targetLanguage?: string,
         model?: string,
         skill?: string,
-        regenerateOfMessageId?: string
+        regenerateOfMessageId?: string,
+        effort?: string
       ): AsyncGenerator<StreamResponse> {
         const requestBody: Record<string, unknown> = {
           messages: [{ role: 'user', content: message }],
@@ -403,6 +406,7 @@ function createProxyApi(): ApiFunctions {
         if (model) requestBody.model = model;
         if (skill) requestBody.skill = skill;
         if (regenerateOfMessageId) requestBody.regenerate_of_message_id = regenerateOfMessageId;
+        if (effort) requestBody.effort = effort;
 
         const response = await fetch('/api/v1/chat', {
           method: 'POST',
@@ -801,7 +805,8 @@ function createProxyApi(): ApiFunctions {
       targetLanguage?: string,
       model?: string,
       skill?: string,
-      regenerateOfMessageId?: string
+      regenerateOfMessageId?: string,
+      effort?: string
     ): AsyncGenerator<StreamResponse> {
       if (!defaultAdapterName) {
         throw new Error('Adapter name is required');
@@ -821,7 +826,8 @@ function createProxyApi(): ApiFunctions {
         targetLanguage,
         model,
         skill,
-        regenerateOfMessageId
+        regenerateOfMessageId,
+        effort
       );
     },
     stopChat: async (sessionId: string, requestId: string): Promise<boolean> => {

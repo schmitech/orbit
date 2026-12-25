@@ -9,6 +9,7 @@
     "isolatedModules": true,
     "declaration": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,

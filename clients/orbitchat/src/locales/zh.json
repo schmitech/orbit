@@ -434,6 +434,19 @@
     "autoLabel": "自动",
     "autoHint": "自动选择模型"
   },
+  "effortPicker": {
+    "label": "思考强度",
+    "default": "默认强度",
+    "levels": {
+      "none": "无",
+      "minimal": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "极高",
+      "max": "最高"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "此适配器没有可用技能。",
     "loadingLabel": "正在加载技能...",

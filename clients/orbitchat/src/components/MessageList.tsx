@@ -15,7 +15,7 @@ interface MessageListProps {
   onEditMessage?: (messageId: string, newContent: string) => void;
   onStartThread?: (messageId: string, sessionId: string) => void;
   onClearThread?: (messageId: string, threadId: string) => Promise<void> | void;
-  onSendThreadMessage?: (threadId: string, parentMessageId: string, content: string, skill?: string, model?: string) => Promise<void> | void;
+  onSendThreadMessage?: (threadId: string, parentMessageId: string, content: string, skill?: string, model?: string, effort?: string) => Promise<void> | void;
   sessionId?: string;
   isLoading?: boolean;
   contentMaxWidthClass?: string;

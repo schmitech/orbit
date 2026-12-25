@@ -7,7 +7,7 @@ ORBIT exposes its own REST API as an [MCP](https://modelcontextprotocol.io) serv
 ## Endpoint
 
 - **URL**: `POST /mcp` (Streamable HTTP transport)
-- **Implementation**: [FastMCP](https://gofastmcp.com)'s `FastMCP.from_fastapi(...)`, which reflects every FastAPI route that declares an `operation_id` into an MCP tool. `POST /v1/chat` (`operation_id="chat"`) is exposed this way, so `chat` is always available as an MCP tool.
+- **Implementation**: [FastMCP](https://gofastmcp.com)'s `FastMCP.from_fastapi(...)`, which reflects every FastAPI route that declares an `operation_id` into an MCP tool. `POST /v1/chat` (`operation_id="chat"`) is exposed this way, so `chat` is always available as an MCP tool. Its arguments are the endpoint's request fields, including the optional `model` and [`effort`](adapters/adapter-configuration.md#client-selectable-thinking-effort).
 - **Advertised via A2A**: the [A2A](a2a-protocol.md) agent card includes `extensions.mcp_url` pointing at this endpoint.
 
 ## Protocol versions

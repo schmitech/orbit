@@ -298,3 +298,11 @@ class TestAuthenticatedUserRequirement:
         await consumer._handle(make_msg({"id": "r1", "message": "hi"}))
         chat_service.process_chat.assert_not_awaited()
         assert consumer.broker.published[0]["envelope"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra, expected", [({"effort": "high"}, "high"), ({}, None)])
+async def test_effort_is_passed_to_the_pipeline(extra, expected):
+    consumer, chat_service, _ = make_consumer()
+    await consumer._handle(make_msg({"id": "1", "message": "hi", "api_key": "k", **extra}))
+    assert chat_service.process_chat.await_args.kwargs["requested_effort"] == expected

@@ -248,6 +248,46 @@ curl -s http://localhost:3000/admin/adapters/simple-chat/models \
 
 When `has_restrictions` is `false`, the adapter has no `allowed_models` list and the single default model is returned.
 
+### Client-selectable thinking effort
+
+`effort` sets how much a model reasons before answering. To let clients choose it per request, list the levels you accept in `allowed_efforts`:
+
+```yaml
+    inference_provider: "openai"
+    model: "gpt-5.4-mini"
+    effort: "low"                                # Default when the client sends nothing
+    allowed_efforts: ["low", "medium", "high"]   # For the default model only
+    allowed_models:
+      - name: "gemini"
+        provider: "gemini"
+        model: "gemini-3.7-flash"
+        effort: "low"
+        allowed_efforts: ["minimal", "low", "medium", "high"]
+```
+
+```bash
+curl -X POST http://localhost:3000/v1/chat \
+  -H "Content-Type: application/json" -H "X-API-Key: <key>" -H "X-Session-ID: <id>" \
+  -d '{"messages":[{"role":"user","content":"..."}], "model": "gemini", "effort": "high"}'
+```
+
+| Client | Field |
+|--------|-------|
+| `/v1/chat`, and the MCP `chat` tool | `effort` |
+| `/v1/chat/completions` | `reasoning_effort` or `effort` (`effort` wins) |
+| A2A | `params.metadata.effort` |
+| Message queue | `effort` in the message body |
+| Node API | last argument of `streamChat` |
+| `orbit-chat` CLI | `--effort <level>`, or `/effort` |
+
+- The order of precedence is: request, `allowed_models` entry, adapter, `inference.yaml`.
+- A model without `allowed_efforts` ignores the client's value. Entries don't inherit the adapter's list, because valid levels differ between providers.
+- A level that isn't in the list is rejected with an error naming the valid levels. With `"model": "auto"`, or a skill ORBIT detected by itself, it is ignored instead.
+- An adapter-level list requires `inference_provider`.
+- Image, video, audio and `web-search` adapters ignore `effort`.
+- Only list levels the provider accepts for that model, and only for models whose provider integration sends effort. Azure and OpenRouter don't at present.
+- The models endpoint returns `allowed_efforts` and the default `effort` for each model that has a list. The same fields at the top level of the response describe the adapter's default model.
+
 **List all models available across all enabled providers:**
 ```bash
 curl -s http://localhost:8000/admin/models \

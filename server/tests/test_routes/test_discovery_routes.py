@@ -290,3 +290,43 @@ def test_delete_conversation_reports_failed_history_cleanup(outcome):
     assert response.status_code == 500
     assert response.json()["detail"] == "Failed to clear conversation history (1 file(s) deleted)"
     files.delete_file.assert_awaited_once()
+
+
+def _discover(cfg):
+    client = _make_app(FakeAdapterManager({"chat": cfg}, {}))
+    return client.get("/admin/adapters/chat/models", headers={"X-API-Key": "k"}).json()
+
+
+def _models(cfg):
+    return _discover(cfg)["models"]
+
+
+def test_models_advertise_allowed_efforts():
+    auto, listed, plain = _models({
+        "effort": "low",
+        "allowed_models": [
+            {"name": "a", "provider": "p", "model": "m", "allowed_efforts": ["low", "high"]},
+            {"name": "b", "provider": "p", "model": "m2", "effort": "low"},
+        ],
+        "capabilities": {"auto_model_selection": {"enabled": True}},
+    })
+    assert listed["allowed_efforts"] == ["low", "high"]
+    assert listed["effort"] == "low"
+    assert "allowed_efforts" not in auto
+    assert plain == {"name": "b", "provider": "p", "model": "m2"}
+
+
+def test_default_model_advertises_allowed_efforts():
+    [model] = _models({
+        "inference_provider": "p", "model": "m", "effort": "low", "allowed_efforts": ["low", "high"],
+    })
+    assert (model["allowed_efforts"], model["effort"]) == (["low", "high"], "low")
+
+
+def test_restricted_adapter_advertises_default_model_efforts_at_top_level():
+    body = _discover({
+        "effort": "low", "allowed_efforts": ["low", "high"],
+        "allowed_models": [{"name": "a", "provider": "p", "model": "m"}],
+    })
+    assert (body["allowed_efforts"], body["effort"]) == (["low", "high"], "low")
+    assert "allowed_efforts" not in body["models"][0]

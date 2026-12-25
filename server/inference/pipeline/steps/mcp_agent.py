@@ -280,7 +280,9 @@ class MCPAgentStep(PipelineStep):
         """Resolve the inference provider, preferring the adapter's configured provider."""
         if self.container.has("adapter_manager"):
             mgr = self.container.get("adapter_manager")
-            adapter_name = context.adapter_name
+            # A skill with no LLM of its own is answered by the calling adapter's model,
+            # so that adapter's config applies, not the skill's.
+            adapter_name = context.model_routing_adapter_name or context.adapter_name
 
             if context.runtime_provider and context.runtime_model_name:
                 return await mgr.get_overridden_provider(
@@ -291,7 +293,9 @@ class MCPAgentStep(PipelineStep):
                 )
             if context.inference_provider:
                 return await mgr.get_overridden_provider(
-                    context.inference_provider, adapter_name
+                    context.inference_provider,
+                    adapter_name,
+                    explicit_param_overrides=context.runtime_param_overrides,
                 )
 
         return self.container.get_or_none("llm_provider")

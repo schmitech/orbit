@@ -33,7 +33,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@schmitech/chatbot-api": "^2.2.1",
+    "@schmitech/chatbot-api": "^2.3.0",
     "cli-highlight": "^2.1.11"
   },
   "devDependencies": {

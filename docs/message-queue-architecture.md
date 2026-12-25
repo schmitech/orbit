@@ -249,6 +249,7 @@ flowchart TD
   "api_key": "orbit_abcd1234",
   "adapter": "optional-adapter-override",
   "session_id": "optional-session-id",
+  "effort": "optional-thinking-effort",
   "metadata": {}
 }
 ```
@@ -260,6 +261,9 @@ flowchart TD
   is provisioned for; any other adapter yields a `failed` envelope
   (`API key is not authorized for adapter '<name>'`). It only selects a different
   adapter when API-key auth is disabled.
+- `effort` is optional and must be in the adapter's
+  [`allowed_efforts`](adapters/adapter-configuration.md#client-selectable-thinking-effort);
+  without such a list it is ignored.
 
 **Response envelope** (published to `reply_to`, or `orbit.results` as a fallback, with
 the same `correlation_id`):

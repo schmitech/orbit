@@ -14,6 +14,7 @@ from bson import ObjectId
 from adapters.capabilities import ApiKeyRequiredError, AuthenticatedUserRequiredError, refuses_keyless
 from inference.pipeline import ProcessingContext
 from routes.auth_helpers import is_authenticated_user_required
+from utils.effort import resolve_requested_effort
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +455,7 @@ class RequestContextBuilder:
         target_language: Optional[str] = None,
         cancel_event: Optional[asyncio.Event] = None,
         requested_model: Optional[str] = None,
+        requested_effort: Optional[str] = None,
         skill: Optional[str] = None,
         skill_auto_detected: bool = False,
         authenticated_user: bool = False,
@@ -480,6 +482,9 @@ class RequestContextBuilder:
             cancel_event: Optional asyncio.Event for stream cancellation
             requested_model: Optional model name from the request body (must match
                              a allowed_models entry in the adapter config)
+            requested_effort: Optional thinking-effort level from the request body
+                             (must be in the resolved model's allowed_efforts;
+                             ignored when that model has no such list)
             authenticated_user: Whether the caller presented a valid user token. A
                              skill routing to an adapter that requires an
                              authenticated user is refused without one.
@@ -668,6 +673,26 @@ class RequestContextBuilder:
                     )
                 )
 
+            # Resolve the effort override against whichever model was just chosen:
+            # the matched allowed_models entry, else the default model of the adapter
+            # whose LLM answers. With model="auto" the pick isn't known yet, so this
+            # only covers the fallback to the default model (leniently);
+            # ModelSelectionStep re-checks requested_effort against its own pick.
+            effort_adapter_name = model_routing_adapter_name or adapter_name
+            effort_cfg = self.get_adapter_config(effort_adapter_name)
+            effort_label = f"adapter '{effort_adapter_name}'"
+            if runtime_model_name:
+                effort_cfg = next(
+                    m for m in effort_cfg['allowed_models'] if m.get('name') == requested_model
+                )
+                effort_label = f"model '{requested_model}'"
+            effort = resolve_requested_effort(
+                effort_cfg, requested_effort, effort_label,
+                strict=not skill_auto_detected and requested_model != "auto",
+            )
+            if effort:
+                runtime_param_overrides = {**(runtime_param_overrides or {}), 'effort': effort}
+
         web_search = bool(final_cfg.get('capabilities', {}).get('web_search', False))
 
         # Resolve opportunistic MCP tool-calling capability the same way.
@@ -706,6 +731,7 @@ class RequestContextBuilder:
             requested_skill=requested_skill,
             original_adapter_name=original_adapter_name,
             auto_select_requested=auto_select_requested,
+            requested_effort=requested_effort,
             model_routing_adapter_name=model_routing_adapter_name,
             web_search=web_search,
             mcp_tools=mcp_tools,

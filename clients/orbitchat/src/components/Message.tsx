@@ -37,6 +37,8 @@ import { useChatStore } from '../stores/chatStore';
 import { ModelsService } from '../services/modelsService';
 import { KeyCap, SkillPicker } from './SkillPicker';
 import { ModelPickerButton } from './ModelPickerButton';
+import { EffortPickerButton } from './EffortPickerButton';
+import { useEffortSelection } from '../hooks/useEffortSelection';
 import { FileChip } from './FileChip';
 import { FeedbackCommentBox } from './FeedbackCommentBox';
 import { StreamingDots } from './StreamingDots';
@@ -48,7 +50,7 @@ interface MessageProps {
   onEdit?: (messageId: string, newContent: string) => void;
   onStartThread?: (messageId: string, sessionId: string) => void;
   onClearThread?: (messageId: string, threadId: string) => Promise<void> | void;
-  onSendThreadMessage?: (threadId: string, parentMessageId: string, content: string, skill?: string, model?: string) => Promise<void> | void;
+  onSendThreadMessage?: (threadId: string, parentMessageId: string, content: string, skill?: string, model?: string, effort?: string) => Promise<void> | void;
   threadMessages?: MessageType[];
   sessionId?: string;
   isThreadSendDisabled?: boolean;
@@ -435,6 +437,8 @@ export function Message({
   // needs its own fetch keyed on its own selected skill, otherwise picking
   // "/image" or "/video" in a thread never updates the model dropdown.
   const [threadAvailableModels, setThreadAvailableModels] = useState<AllowedModel[]>(availableModels);
+  const threadModelOptions = selectedSkill ? threadAvailableModels : availableModels;
+  const threadEffort = useEffortSelection(threadModelOptions, threadSelectedModel);
   const prevThreadSkillNameRef = useRef<string | null>(selectedSkill?.name ?? null);
   useEffect(() => {
     // No skill selected in this thread — defer to the main composer's model
@@ -807,7 +811,7 @@ export function Message({
       clearSkill();
     }
     try {
-      await onSendThreadMessage(message.threadInfo.thread_id, message.id, trimmed, activeSkillName, threadSelectedModel ?? defaultModel ?? undefined);
+      await onSendThreadMessage(message.threadInfo.thread_id, message.id, trimmed, activeSkillName, threadSelectedModel ?? defaultModel ?? undefined, threadEffort.effort);
       // Refocus the thread input field after sending
       setTimeout(() => {
         if (threadTextareaRef.current) {
@@ -1638,7 +1642,7 @@ export function Message({
                     </div>
                     <div className="flex items-center justify-between sm:justify-end gap-2">
                       <ModelPickerButton
-                        availableModels={selectedSkill ? threadAvailableModels : availableModels}
+                        availableModels={threadModelOptions}
                         defaultModel={defaultModel}
                         selectedModel={threadSelectedModel}
                         onSelect={setThreadSelectedModel}
@@ -1648,6 +1652,7 @@ export function Message({
                         triggerTitle={t('message.thread.selectModelTitle')}
                         listboxLabel={t('message.thread.selectModelTitle')}
                       />
+                      <EffortPickerButton selection={threadEffort} />
                       {threadInput.trim().length > 0 && (
                         <button
                           type="button"

@@ -401,3 +401,16 @@ class TestAdapterProxy:
     async def test_get_relevant_context_empty_adapter_name_raises(self, proxy):
         with pytest.raises(ValueError, match="Adapter name is required"):
             await proxy.get_relevant_context("query", "")
+
+
+class TestGetOverriddenProvider:
+    @pytest.mark.asyncio
+    async def test_request_effort_beats_adapter_effort(self, manager):
+        manager.config_manager.get.return_value = {"model": "m", "effort": "low", "max_tokens": 10}
+        manager.provider_cache.create_provider = AsyncMock()
+
+        await manager.get_overridden_provider("openai", "chat", explicit_param_overrides={"effort": "high"})
+
+        call = manager.provider_cache.create_provider.await_args
+        assert call.args == ("openai", "m", "chat")
+        assert call.kwargs == {"param_overrides": {"effort": "high", "max_tokens": 10}}

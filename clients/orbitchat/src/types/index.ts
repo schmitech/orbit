@@ -68,6 +68,8 @@ export interface AllowedModel {
   name: string;               // Client-facing identifier (sent as "model" in request body)
   provider: string | null;    // Internal provider key; null for the reserved "auto" entry
   model: string | null;       // Actual model name passed to the provider; null for "auto"
+  allowed_efforts?: string[];  // Thinking-effort levels the client may request; absent if not configurable
+  effort?: string | null;      // Configured default effort, when allowed_efforts is present
   auto?: boolean;              // True for the reserved "auto" entry (see docs/adapters/auto-model-selection.md)
 }
 

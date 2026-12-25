@@ -40,11 +40,14 @@ class UnifiedProviderAdapter(LLMProvider):
 
     async def initialize(self, clock_service: Optional[Any] = None) -> None:
         """Initialize the underlying AI service."""
-        # Create the service using the new factory
+        # The factory caches one service per provider name, whatever the config, so its
+        # cache would answer every model/effort override with the first one created.
+        # ProviderCacheManager already reuses this adapter per model and overrides.
         self.service = AIServiceFactory.create_service(
             ServiceType.INFERENCE,
             self.provider_name,
-            self.config
+            self.config,
+            use_cache=False,
         )
 
         # Initialize the service

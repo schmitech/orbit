@@ -99,6 +99,7 @@ class MessageConsumerService:
             system_prompt_id=system_prompt_id,
             api_key=api_key,
             session_id=session_id,
+            requested_effort=str(request["effort"]) if request.get("effort") else None,
         )
 
         if "error" in result:

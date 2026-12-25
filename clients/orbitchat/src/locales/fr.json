@@ -434,6 +434,19 @@
     "autoLabel": "Auto",
     "autoHint": "Choisit automatiquement un modèle"
   },
+  "effortPicker": {
+    "label": "Effort de réflexion",
+    "default": "Effort par défaut",
+    "levels": {
+      "none": "Aucun",
+      "minimal": "Minimal",
+      "low": "Faible",
+      "medium": "Moyen",
+      "high": "Élevé",
+      "xhigh": "Très élevé",
+      "max": "Maximal"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "Aucune compétence disponible pour cet adaptateur.",
     "loadingLabel": "Chargement des compétences...",

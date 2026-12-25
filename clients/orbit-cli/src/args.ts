@@ -5,12 +5,13 @@ export interface ParsedArgs {
   version: boolean;
   agent?: string;
   model?: string;
+  effort?: string;
   positional: string[];
 }
 
 export class ArgsError extends Error {}
 
-const FLAGS = new Set(['--url', '--key', '--health', '--agent', '--model', '--version', '-v']);
+const FLAGS = new Set(['--url', '--key', '--health', '--agent', '--model', '--effort', '--version', '-v']);
 
 function isFlagLike(value: string | undefined): boolean {
   return value === undefined || FLAGS.has(value);
@@ -18,7 +19,7 @@ function isFlagLike(value: string | undefined): boolean {
 
 /**
  * Minimal, dependency-free argv parser:
- *   --url <url> | --key <key> | --health | --agent <name> | --model <id>
+ *   --url <url> | --key <key> | --health | --agent <name> | --model <id> | --effort <level>
  * Anything else is collected as positional args, e.g. the one-shot message
  * in `orbit-chat "question"` or `orbit-chat -` (read stdin).
  *
@@ -72,6 +73,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
           throw new ArgsError(`--model requires a value`);
         }
         result.model = value;
+        i++;
+        break;
+      }
+      case '--effort': {
+        const value = argv[i + 1];
+        if (isFlagLike(value)) {
+          throw new ArgsError(`--effort requires a value`);
+        }
+        result.effort = value;
         i++;
         break;
       }

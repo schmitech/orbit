@@ -68,7 +68,7 @@ async function main(): Promise<void> {
       );
       process.exit(EXIT_USAGE);
     }
-    const code = await runRepl(client, connection, args.agent, args.model);
+    const code = await runRepl(client, connection, args.agent, args.model, args.effort);
     process.exitCode = code;
     return;
   }
@@ -93,6 +93,7 @@ async function main(): Promise<void> {
   const code = await runOneShot(client, message, {
     skill: args.agent,
     model: args.model,
+    effort: args.effort,
     signal: controller.signal,
   });
   // Set exitCode and let the event loop drain naturally rather than calling

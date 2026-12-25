@@ -95,6 +95,7 @@ interface ChatRequest {
   source_language?: string;  // Source language for translation
   target_language?: string;  // Target language for translation
   model?: string;  // Optional model override
+  effort?: string;  // Optional thinking effort; must be one of the model's allowed_efforts
   skill?: string;  // Optional skill to invoke
   regenerate_of_message_id?: string;  // Optional id of an existing assistant message to
                                        // overwrite in place (regenerate/edit+regenerate),
@@ -244,12 +245,17 @@ export interface AdapterModelInfo {
   id: string;
   name?: string;
   description?: string;
+  allowed_efforts?: string[];  // Effort levels a client may request; absent if not configurable
+  effort?: string | null;  // Configured default effort, when allowed_efforts is present
   [key: string]: unknown;
 }
 
 export interface AdapterModelsResponse {
   adapter_name: string;
+  has_restrictions?: boolean;  // False when models holds only the adapter's default model
   models: AdapterModelInfo[];
+  allowed_efforts?: string[];  // Same, for the adapter's default model (no model sent)
+  effort?: string | null;
 }
 
 export interface ModelInfo {
@@ -1396,7 +1402,8 @@ export class ApiClient {
     targetLanguage?: string,
     model?: string,
     skill?: string,
-    regenerateOfMessageId?: string
+    regenerateOfMessageId?: string,
+    effort?: string
   ): ChatRequest {
     const request: ChatRequest = {
       messages: [
@@ -1440,6 +1447,9 @@ export class ApiClient {
     if (regenerateOfMessageId) {
       request.regenerate_of_message_id = regenerateOfMessageId;
     }
+    if (effort) {
+      request.effort = effort;
+    }
     return request;
   }
 
@@ -1458,7 +1468,8 @@ export class ApiClient {
     abortSignal?: AbortSignal,
     model?: string,
     skill?: string,
-    regenerateOfMessageId?: string
+    regenerateOfMessageId?: string,
+    effort?: string
   ): AsyncGenerator<StreamResponse> {
     try {
       // Add timeout to the fetch request
@@ -1491,7 +1502,8 @@ export class ApiClient {
             targetLanguage,
             model,
             skill,
-            regenerateOfMessageId
+            regenerateOfMessageId,
+            effort
           )),
         }),
         signal: controller.signal
@@ -2240,7 +2252,8 @@ export async function* streamChat(
   abortSignal?: AbortSignal,
   model?: string,
   skill?: string,
-  regenerateOfMessageId?: string
+  regenerateOfMessageId?: string,
+  effort?: string
 ): AsyncGenerator<StreamResponse> {
   if (!defaultClient) {
     throw new Error('API not configured. Please call configureApi() with your server URL before using any API functions.');
@@ -2261,7 +2274,8 @@ export async function* streamChat(
     abortSignal,
     model,
     skill,
-    regenerateOfMessageId
+    regenerateOfMessageId,
+    effort
   );
 }
 

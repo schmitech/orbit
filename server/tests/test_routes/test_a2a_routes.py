@@ -149,6 +149,27 @@ class TestTasksSend:
         call_kwargs = svc.process_chat.call_args
         assert call_kwargs.kwargs.get("adapter_name") == "hr"
 
+    @pytest.mark.parametrize("metadata, expected", [({"effort": "high"}, "high"), ({}, None)])
+    @pytest.mark.parametrize("method", ["tasks/send", "tasks/sendSubscribe"])
+    def test_metadata_effort(self, method, metadata, expected):
+        from services.chat_handlers.streaming_events import DoneEvent
+
+        calls = []
+
+        async def stream(**kwargs):
+            calls.append(kwargs)
+            yield DoneEvent()
+
+        async def send(**kwargs):
+            calls.append(kwargs)
+            return {"response": "ok"}
+
+        svc = MagicMock(process_chat=send, process_chat_stream_events=stream)
+        body = {**self._body("query"), "method": method}
+        body["params"]["metadata"] = metadata
+        assert TestClient(make_app(chat_service=svc)).post("/a2a", json=body).status_code == 200
+        assert [c["requested_effort"] for c in calls] == [expected]
+
 
 # ---------------------------------------------------------------------------
 # tasks/get and tasks/cancel

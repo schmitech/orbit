@@ -171,11 +171,11 @@ interface ExtendedChatState extends ChatState {
   deleteConversation: (id: string) => Promise<void>;
   deleteAllConversations: () => Promise<void>;
   deleteThread: (conversationId: string, parentMessageId: string, threadId: string) => Promise<void>;
-  sendMessage: (content: string, fileIds?: string[], threadId?: string, model?: string, skill?: string) => Promise<void>;
+  sendMessage: (content: string, fileIds?: string[], threadId?: string, model?: string, skill?: string, effort?: string) => Promise<void>;
   createThread: (messageId: string, sessionId: string) => Promise<void>;
   appendToLastMessage: (content: string, conversationId?: string, messageId?: string) => void;
-  regenerateResponse: (messageId: string, model?: string) => Promise<void>;
-  editMessageAndRegenerate: (messageId: string, newContent: string, model?: string) => Promise<void>;
+  regenerateResponse: (messageId: string, model?: string, effort?: string) => Promise<void>;
+  editMessageAndRegenerate: (messageId: string, newContent: string, model?: string, effort?: string) => Promise<void>;
   updateConversationTitle: (id: string, title: string) => void;
   clearError: () => void;
   configureApiSettings: (apiUrl: string, sessionId?: string, adapterName?: string) => Promise<void>;
@@ -210,7 +210,8 @@ async function _runStreamIntoMessage(
   attachmentIds: string[],
   model: string | undefined,
   logLabel: 'regenerate' | 'edit-regenerate',
-  regenerateOfMessageId?: string
+  regenerateOfMessageId?: string,
+  effort?: string
 ): Promise<void> {
   let receivedAnyText = false;
   const abortController = new AbortController();
@@ -253,7 +254,8 @@ async function _runStreamIntoMessage(
       undefined,
       model,
       undefined,
-      regenerateOfMessageId
+      regenerateOfMessageId,
+      effort
     )) {
       if (response.request_id && !activeRequestId) {
         activeRequestId = response.request_id;
@@ -965,7 +967,7 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
     debouncedSaveToLocalStorage(get);
   },
 
-  sendMessage: async (content: string, fileIds?: string[], threadId?: string, model?: string, skill?: string) => {
+  sendMessage: async (content: string, fileIds?: string[], threadId?: string, model?: string, skill?: string, effort?: string) => {
     let streamingConversationId: string | null = null;
     try {
       if (get().isLoading) {
@@ -1184,7 +1186,9 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
           undefined,
           undefined,
           model,
-          skill
+          skill,
+          undefined,
+          effort
         )) {
           if (response.request_id && !activeRequestId) {
             activeRequestId = response.request_id;
@@ -1485,7 +1489,7 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
     buffer.timeoutId = setTimeout(flushBuffer, STREAMING_BATCH_DELAY);
   },
 
-  regenerateResponse: async (messageId: string, model?: string) => {
+  regenerateResponse: async (messageId: string, model?: string, effort?: string) => {
     let regeneratingConversationId: string | null = null;
     try {
       if (get().isLoading) {
@@ -1557,7 +1561,8 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
         attachmentIds,
         model,
         'regenerate',
-        previousAssistantMessage.databaseMessageId
+        previousAssistantMessage.databaseMessageId,
+        effort
       );
     } catch (error) {
       logError('Regenerate error:', error);
@@ -1570,7 +1575,7 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
     }
   },
 
-  editMessageAndRegenerate: async (messageId: string, newContent: string, model?: string) => {
+  editMessageAndRegenerate: async (messageId: string, newContent: string, model?: string, effort?: string) => {
     let editingConversationId: string | null = null;
     try {
       if (get().isLoading) {
@@ -1653,7 +1658,8 @@ export const useChatStore = create<ExtendedChatState>((set, get) => ({
         attachmentIds,
         model,
         'edit-regenerate',
-        hasAssistantReply ? previousAssistantMessage.databaseMessageId : undefined
+        hasAssistantReply ? previousAssistantMessage.databaseMessageId : undefined,
+        effort
       );
 
       // Persist the edited branch so a reload doesn't revert to pre-edit messages

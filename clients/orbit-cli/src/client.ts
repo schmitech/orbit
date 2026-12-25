@@ -15,11 +15,12 @@ export interface ChatOptions {
   threadId?: string;
   abortSignal?: AbortSignal;
   model?: string;
+  effort?: string;
   skill?: string;
 }
 
 /**
- * Named-options wrapper around ApiClient.streamChat's 15-argument positional
+ * Named-options wrapper around ApiClient.streamChat's 16-argument positional
  * signature. This is the only place the CLI touches that signature directly —
  * every caller elsewhere in the CLI goes through this function.
  */
@@ -43,6 +44,7 @@ export function streamChat(
     options.abortSignal,
     options.model,
     options.skill,
-    undefined // regenerateOfMessageId
+    undefined, // regenerateOfMessageId
+    options.effort
   );
 }

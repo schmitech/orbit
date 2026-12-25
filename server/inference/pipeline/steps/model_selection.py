@@ -22,6 +22,8 @@ import logging
 import math
 from typing import Any, Optional
 
+from utils.effort import resolve_requested_effort
+
 from ..base import PipelineStep, ProcessingContext
 from ._decision_support import validate_questions
 from ._utils import add_usage_component
@@ -136,6 +138,11 @@ class ModelSelectionStep(PipelineStep):
             for key in ('temperature', 'max_tokens', 'context_window', 'effort')
             if key in match and match[key] is not None
         } or None
+        effort = resolve_requested_effort(
+            match, context.requested_effort, f"model '{match.get('name')}'", strict=False,
+        )
+        if effort:
+            context.runtime_param_overrides = {**(context.runtime_param_overrides or {}), 'effort': effort}
         context.auto_selected_model = match.get('name')
         logger.debug(
             f"auto_model_selection: tier='{tier}' → '{context.auto_selected_model}' "

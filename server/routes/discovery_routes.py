@@ -134,6 +134,17 @@ async def list_available_models(
     return {"models": models}
 
 
+def _effort_fields(model_config: dict[str, Any], adapter_config: dict[str, Any]) -> dict[str, Any]:
+    """Effort levels a client may request for a model, plus its configured default."""
+    allowed_efforts = model_config.get('allowed_efforts')
+    if not allowed_efforts:
+        return {}
+    return {
+        "allowed_efforts": allowed_efforts,
+        "effort": model_config.get('effort') or adapter_config.get('effort'),
+    }
+
+
 @discovery_router.get("/adapters/{adapter_name}/models")
 async def list_adapter_models(
     adapter_name: str,
@@ -243,7 +254,10 @@ async def list_adapter_models(
 
     if allowed:
         models = [
-            {"name": m.get('name', ''), "provider": m.get('provider', ''), "model": m.get('model', '')}
+            {
+                "name": m.get('name', ''), "provider": m.get('provider', ''), "model": m.get('model', ''),
+                **_effort_fields(m, adapter_config),
+            }
             for m in allowed
             if m.get('name') and m.get('provider') and m.get('model')
         ]
@@ -257,6 +271,8 @@ async def list_adapter_models(
             "adapter_name": resolved_name,
             "has_restrictions": True,
             "models": models,
+            # Applies when the client sends no model (the adapter's default answers)
+            **_effort_fields(adapter_config, adapter_config),
         }
 
     # web-search adapters: the selectable thing is the search backend itself
@@ -298,6 +314,7 @@ async def list_adapter_models(
         "name": safe_model or provider,
         "provider": provider,
         "model": model,
+        **_effort_fields(adapter_config, adapter_config),
     }
 
     return {

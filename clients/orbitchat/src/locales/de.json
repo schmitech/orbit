@@ -434,6 +434,19 @@
     "autoLabel": "Auto",
     "autoHint": "Wählt automatisch ein Modell aus"
   },
+  "effortPicker": {
+    "label": "Denkaufwand",
+    "default": "Standardaufwand",
+    "levels": {
+      "none": "Keiner",
+      "minimal": "Minimal",
+      "low": "Niedrig",
+      "medium": "Mittel",
+      "high": "Hoch",
+      "xhigh": "Sehr hoch",
+      "max": "Maximal"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "Für diesen Adapter sind keine Skills verfügbar.",
     "loadingLabel": "Skills werden geladen...",

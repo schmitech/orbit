@@ -81,8 +81,9 @@ class ProcessingContext:
     # Runtime model override (resolved from adapter's allowed_models at request time)
     runtime_provider: Optional[str] = None
     runtime_model_name: Optional[str] = None
-    # Optional temperature/max_tokens/context_window overrides from the matched
-    # allowed_models entry, layered on top of the adapter's own overrides
+    # Optional temperature/max_tokens/context_window/effort overrides from the matched
+    # allowed_models entry (or, for effort, the request), layered on top of the
+    # adapter's own overrides
     runtime_param_overrides: Optional[dict[str, Any]] = None
     # Optional provider-specific overrides (size/quality/aspect_ratio/...) from the
     # matched allowed_image_models entry, for image_generation adapters
@@ -154,6 +155,9 @@ class ProcessingContext:
     # allowed_models was resolved (model_routing_adapter_name) has
     # capabilities.auto_model_selection.enabled.
     auto_select_requested: bool = False
+    # Effort level as sent by the client, for ModelSelectionStep to check against
+    # the model it picks. The accepted level is in runtime_param_overrides.
+    requested_effort: Optional[str] = None
     # The adapter whose allowed_models/auto_model_selection config govern routing
     # for this request — may differ from adapter_name for a skill with no LLM of
     # its own (see request_context_builder.build_context()). None when auto

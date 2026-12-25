@@ -229,6 +229,12 @@ class ProviderCacheManager(ServiceCacheManager):
                 continue
             inference_section[key] = value
 
+            if key == 'effort':
+                # Providers prefer their native option over the generic 'effort', so a
+                # provider-wide default in inference.yaml would silently shadow it.
+                for native_key in ('think', 'reasoning_effort', 'thinking_level'):
+                    inference_section.pop(native_key, None)
+
             alias = None
             if key == 'context_window' and provider_info.context_window_param != 'context_window':
                 alias = provider_info.context_window_param

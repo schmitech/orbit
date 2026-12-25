@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Improvements
+- **Thinking effort per request**: clients can now send an optional `effort` along with, or without, `model`. An admin turns it on by adding `allowed_efforts` to an adapter or an `allowed_models` entry; without that list nothing changes. [Client-selectable thinking effort](docs/adapters/adapter-configuration.md#client-selectable-thinking-effort)
+  - Works through `/v1/chat`, `/v1/chat/completions` (also as `reasoning_effort`), MCP, A2A, the message queue, `@schmitech/chatbot-api` 2.3.0, `orbit-chat` and OrbitChat.
+  - The adapter models endpoint lists the levels each model accepts.
+
+### Bug Fixes
+- **Requested model was not always used**: when a client chose another model from the same provider, the reply could still come from the first model loaded for that provider, while being labeled with the requested one. Each model now gets its own connection and settings.
+  - Local providers that load models in-process may use more memory when an adapter offers several models.
+- **Skills without their own LLM used the wrong model**: skills such as Fetch now answer with the calling adapter's `model` and generation settings. They used the provider's default from `inference.yaml`.
+- **Configured `effort` was ignored for Ollama Cloud**: `think` in `inference.yaml` overrode `effort` on adapters and `allowed_models` entries. The more specific `effort` now wins, for this and every other provider with its own setting name.
+  - **May need action:** Ollama Cloud models set to `medium` or `high` will now reason more, with higher latency and usage. Lower their `effort` to keep the previous behavior.
+
 ## [2.3.8] - 2026-12-25
 
 ### Security

@@ -24,6 +24,7 @@ import { AgentSelectionList } from './AgentSelectionList';
 import { AuthStatus } from './AuthStatus';
 import { AppFooter } from './AppFooter';
 import { useIsAuthenticated } from '../hooks/useIsAuthenticated';
+import { useEffortSelection } from '../hooks/useEffortSelection';
 import { useChatAgentSelection } from '../hooks/useChatAgentSelection';
 import { useSkills } from '../hooks/useSkills';
 import { useAgentHomeNav } from '../hooks/useAgentHomeNav';
@@ -115,6 +116,7 @@ export function ChatInterface({
 
   const [availableModels, setAvailableModels] = useState<AllowedModel[]>([]);
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  const effortSelection = useEffortSelection(availableModels, selectedModel);
 
   useEffect(() => {
     // Always query against the conversation's own adapter — it's the one with an API
@@ -291,11 +293,11 @@ export function ChatInterface({
   }, [settings.voiceEnabled]);
 
   const handleSendMessage = (content: string, fileIds?: string[], threadId?: string, skill?: string) => {
-    sendMessage(content, fileIds, threadId, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, skill);
+    sendMessage(content, fileIds, threadId, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, skill, effortSelection.effort);
   };
 
-  const handleSendThreadMessage = async (threadId: string, _parentMessageId: string, content: string, skill?: string, model?: string) => {
-    await sendMessage(content, undefined, threadId, model ?? selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, skill);
+  const handleSendThreadMessage = async (threadId: string, _parentMessageId: string, content: string, skill?: string, model?: string, effort?: string) => {
+    await sendMessage(content, undefined, threadId, model ?? selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, skill, effort);
   };
 
   const handleStartNewConversation = () => {
@@ -568,6 +570,7 @@ export function ChatInterface({
                         defaultModel={currentConversation?.adapterInfo?.model ?? null}
                         selectedModel={selectedModel}
                         onSelectModel={setSelectedModel}
+                        effortSelection={effortSelection}
                       />
                     </div>
                   </div>
@@ -583,8 +586,8 @@ export function ChatInterface({
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               <MessageList
                 messages={currentConversation.messages}
-                onRegenerate={(messageId) => regenerateResponse(messageId, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined)}
-                onEditMessage={(messageId, newContent) => editMessageAndRegenerate(messageId, newContent, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined)}
+                onRegenerate={(messageId) => regenerateResponse(messageId, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, effortSelection.effort)}
+                onEditMessage={(messageId, newContent) => editMessageAndRegenerate(messageId, newContent, selectedModel ?? currentConversation?.adapterInfo?.model ?? undefined, effortSelection.effort)}
                 onStartThread={async (messageId: string, sessionId: string) => {
                   try {
                     await createThread(messageId, sessionId);
@@ -622,6 +625,7 @@ export function ChatInterface({
                     defaultModel={currentConversation?.adapterInfo?.model ?? null}
                     selectedModel={selectedModel}
                     onSelectModel={setSelectedModel}
+                    effortSelection={effortSelection}
                   />
                 </div>
               </div>

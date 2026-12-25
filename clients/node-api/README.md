@@ -233,6 +233,12 @@ Stream chat responses from the server.
 |-----------|------|---------|-------------|
 | `message` | string | - | The message to send to the chat |
 | `stream` | boolean | true | Whether to stream the response |
+| `model` | string | - | 13th argument. Name of one of the adapter's allowed models |
+| `effort` | string | - | 16th (last) argument. Thinking effort, e.g. `"high"` |
+
+`effort` must be one of the model's `allowed_efforts`, as returned by
+`client.getAdapterModels(adapterName)`. The server rejects other levels, and ignores
+`effort` for models that don't list any.
 
 Returns an AsyncGenerator that yields `StreamResponse` objects:
 

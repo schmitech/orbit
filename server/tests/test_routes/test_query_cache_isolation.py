@@ -138,6 +138,7 @@ def test_streamed_reply_is_not_served_to_a_non_streaming_request(chat_app):
     {"language": "fr"},
     {"source_language": "fr"},
     {"target_language": "fr"},
+    {"effort": "high"},
     {"return_audio": True},
     {"regenerate_of_message_id": "msg-1"},
 ], ids=lambda change: next(iter(change)))

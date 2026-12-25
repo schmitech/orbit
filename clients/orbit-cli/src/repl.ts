@@ -8,7 +8,7 @@ import { createClient, streamChat } from './client.js';
 import type { Connection } from './connection.js';
 import { classifyError } from './errors.js';
 import { LineReader, type CommandSpec } from './input.js';
-import { findModel, listModels } from './models.js';
+import { findModel, listEfforts, listModels } from './models.js';
 import { MarkdownRenderer } from './markdown.js';
 import { Spinner } from './spinner.js';
 
@@ -17,6 +17,7 @@ const COMMANDS: CommandSpec[] = [
   { name: '/new', usage: '', description: 'start a new session (clears server-side context)' },
   { name: '/agents', usage: '<name|number>', description: 'pick an agent (arrow keys), or /agents <name|number>' },
   { name: '/model', usage: '<id|number>', description: 'pick a model (arrow keys), or /model <id|number>' },
+  { name: '/effort', usage: '<level>', description: 'pick a thinking effort, or /effort <level> ("default" to reset)' },
   { name: '/key', usage: '', description: 'switch API key without restarting (masked prompt)' },
   { name: '/clear', usage: '', description: 'clear the screen and this session\'s server-side history' },
   { name: '/help', usage: '', description: 'show this message' },
@@ -108,7 +109,8 @@ export async function runRepl(
   initialClient: ApiClient,
   connection: Connection,
   initialSkill: string | undefined,
-  initialModel: string | undefined
+  initialModel: string | undefined,
+  initialEffort: string | undefined
 ): Promise<number> {
   let client = initialClient;
   let ownAdapter;
@@ -132,6 +134,7 @@ export async function runRepl(
   }
 
   let currentModel = initialModel;
+  let currentEffort = initialEffort;
   let lastModels: Awaited<ReturnType<typeof listModels>> = [];
 
   let controller: AbortController | null = null;
@@ -199,7 +202,34 @@ export async function runRepl(
       if (idx !== null) {
         const picked = lastModels[idx];
         currentModel = picked.name ?? picked.id;
+        currentEffort = undefined;
         process.stdout.write(`Model set to ${currentModel}.\n`);
+      }
+    } catch (error) {
+      const { message } = classifyError(error);
+      process.stderr.write(`${message}\n`);
+    }
+  }
+
+  function setEffort(effort: string | undefined): void {
+    currentEffort = effort;
+    process.stdout.write(`Effort set to ${effort ?? 'default'}.\n`);
+  }
+
+  async function pickEffort(): Promise<void> {
+    try {
+      const levels = await listEfforts(client, currentAgent.adapterName, currentAgent.skill, currentModel);
+      if (levels.length === 0) {
+        process.stdout.write('The current model has no selectable effort levels.\n');
+        return;
+      }
+      const choices = [undefined, ...levels];
+      const idx = await rl.selectFromList(
+        'Select effort (type to filter, Esc to cancel): ',
+        choices.map((level) => `${level ?? 'default'}${level === currentEffort ? '  (current)' : ''}`)
+      );
+      if (idx !== null) {
+        setEffort(choices[idx]);
       }
     } catch (error) {
       const { message } = classifyError(error);
@@ -256,6 +286,7 @@ export async function runRepl(
             if (idx !== null) {
               currentAgent = agents[idx];
               currentModel = undefined;
+              currentEffort = undefined;
               lastModels = [];
               process.stdout.write(`Switched to ${currentAgent.label}.\n`);
             }
@@ -266,6 +297,7 @@ export async function runRepl(
             } else {
               currentAgent = found;
               currentModel = undefined;
+              currentEffort = undefined;
               lastModels = [];
               process.stdout.write(`Switched to ${found.label}.\n`);
             }
@@ -278,7 +310,16 @@ export async function runRepl(
           } else {
             const found = findModel(lastModels, arg);
             currentModel = found ? found.name ?? found.id : arg;
+            currentEffort = undefined;
             process.stdout.write(`Model set to ${currentModel}.\n`);
+          }
+          break;
+
+        case '/effort':
+          if (!arg) {
+            await pickEffort();
+          } else {
+            setEffort(arg === 'default' ? undefined : arg);
           }
           break;
 
@@ -324,6 +365,7 @@ export async function runRepl(
           agents = await listAgents(client, ownAdapter);
           currentAgent = agents[0];
           currentModel = undefined;
+          currentEffort = undefined;
           lastModels = [];
           process.stdout.write(`Switched API key. Now using ${currentAgent.label}.\n`);
           break;
@@ -399,6 +441,7 @@ export async function runRepl(
       for await (const chunk of streamChat(client, message, {
         skill: currentAgent.skill,
         model: currentModel,
+        effort: currentEffort,
         fileIds,
         abortSignal: controller.signal,
       })) {

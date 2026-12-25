@@ -434,6 +434,19 @@
     "autoLabel": "自動",
     "autoHint": "モデルを自動的に選択します"
   },
+  "effortPicker": {
+    "label": "思考の深さ",
+    "default": "既定の深さ",
+    "levels": {
+      "none": "なし",
+      "minimal": "最小",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "非常に高い",
+      "max": "最大"
+    }
+  },
   "skillPicker": {
     "noSkillsAvailable": "このアダプターで利用できるスキルはありません。",
     "loadingLabel": "スキルを読み込み中...",

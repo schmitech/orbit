@@ -272,3 +272,28 @@ class TestRoutingAdapterResolution:
         ctx = _ctx(adapter_name="fetch-skill", model_routing_adapter_name="chat-adapter")
         result = await step.process(ctx)
         assert result.auto_selected_model == "med-m"
+
+
+class TestRequestedEffort:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("requested, expected", [
+        ("high", {"effort": "high"}),
+        ("max", {"effort": "low"}),  # not allowed for the pick: ignored, not an error
+        (None, {"effort": "low"}),
+    ])
+    async def test_effort_is_checked_against_the_picked_model(self, requested, expected):
+        config = _adapter_config(allowed_models=[
+            {"name": "med-m", "provider": "p", "model": "m", "routing_tier": "medium",
+             "effort": "low", "allowed_efforts": ["low", "high"]},
+        ])
+        container, _, _ = _make_container(adapter_config=config)
+        result = await ModelSelectionStep(container).process(_ctx(requested_effort=requested))
+        assert result.auto_selected_model == "med-m"
+        assert result.runtime_param_overrides == expected
+
+    @pytest.mark.asyncio
+    async def test_fallback_keeps_the_default_model_effort(self):
+        container, _, _ = _make_container(decide_side_effect=RuntimeError("down"))
+        ctx = _ctx(requested_effort="medium", runtime_param_overrides={"effort": "medium"})
+        result = await ModelSelectionStep(container).process(ctx)
+        assert result.runtime_param_overrides == {"effort": "medium"}

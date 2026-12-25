@@ -24,6 +24,8 @@ import { MarkdownRenderer } from './markdown';
 import { useTheme } from '../contexts/ThemeContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ModelPickerButton } from './ModelPickerButton';
+import { EffortPickerButton } from './EffortPickerButton';
+import type { EffortSelection } from '../hooks/useEffortSelection';
 import { FileChip } from './FileChip';
 import { setFileThumbnail } from '../utils/fileTypeVisuals';
 import { resolveAutocompleteSupport } from '../utils/adapterAutocomplete';
@@ -66,6 +68,7 @@ interface MessageInputProps {
   defaultModel?: string | null;
   selectedModel?: string | null;
   onSelectModel?: (name: string | null) => void;
+  effortSelection?: EffortSelection;
 }
 
 const MIME_EXTENSION_MAP: Record<string, string> = {
@@ -152,6 +155,7 @@ export function MessageInput({
   defaultModel = null,
   selectedModel = null,
   onSelectModel,
+  effortSelection,
 }: MessageInputProps) {
   const { t } = useTranslation();
   const [message, setMessage] = useState('');
@@ -1582,6 +1586,7 @@ export function MessageInput({
               wrapperClassName="relative ml-auto block md:hidden"
               maxWidthClass="max-w-[150px]"
             />
+            <EffortPickerButton selection={effortSelection} wrapperClassName="md:hidden" />
           </div>
 
           {/* Textarea row */}
@@ -1758,6 +1763,7 @@ export function MessageInput({
                 wrapperClassName="relative hidden md:block"
                 maxWidthClass="max-w-[220px]"
               />
+              <EffortPickerButton selection={effortSelection} wrapperClassName="hidden md:block" />
               {(audioOutputEnabled || audioInputEnabled) && (
                 <>
                   {audioOutputEnabled && (
