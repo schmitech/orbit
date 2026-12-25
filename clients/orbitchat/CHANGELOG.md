@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.15.1] - 2026-12-25
 
 ### Bug Fixes
 - **Bold and italics in Chinese, Japanese and Korean replies**: text such as `**注意：**请看`, where the bold part ends in punctuation and more text follows without a space, now renders as bold instead of showing the asterisks.
