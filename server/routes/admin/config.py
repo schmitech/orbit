@@ -42,7 +42,7 @@ async def get_server_info(
 
     return {
         "pid": pid,
-        "version": "2.3.8",
+        "version": "2.4.0",
         "status": "paused" if await is_paused(request.app.state) else "running"
     }
 

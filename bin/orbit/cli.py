@@ -70,7 +70,7 @@ from bin.orbit.commands.quota import (
 from bin.orbit.commands.mcp import MCPLoginCommand, MCPStatusCommand
 
 # Version information
-__version__ = "2.3.8"
+__version__ = "2.4.0"
 __author__ = "Remsy Schmilinsky"
 
 # Initialize rich console

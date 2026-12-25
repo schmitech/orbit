@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.16.0] - 2026-12-25
 
 ### Improvements
 - **Thinking effort**: a selector next to the model picker sets how much the model thinks before answering, in the main composer and in threads. It appears only for models whose ORBIT configuration lists `allowed_efforts`, and returns to the default when you change model.

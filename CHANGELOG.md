@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.4.0] - 2026-12-25
 
 ### Improvements
 - **Thinking effort per request**: clients can now send an optional `effort` along with, or without, `model`. An admin turns it on by adding `allowed_efforts` to an adapter or an `allowed_models` entry; without that list nothing changes. [Client-selectable thinking effort](docs/adapters/adapter-configuration.md#client-selectable-thinking-effort)
