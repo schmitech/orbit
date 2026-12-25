@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Bug Fixes
+- **Response clean-up**: valid Markdown in chat replies, such as bullet lists, several bold words on one line and indented code blocks, is no longer altered. ([#504](https://github.com/schmitech/orbit/pull/504))
+  - Without the optional text libraries, replies keep their line breaks, and `3.14` no longer becomes `3. 14`.
+  - Inline code that contains backticks keeps the spaces it needs.
+  - Bold and italic text with extra spaces inside its markers is also repaired when Chinese or Japanese text follows directly.
+
 ## [2.3.7] - 2026-12-24
 
 ### Security

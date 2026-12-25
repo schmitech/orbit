@@ -5,15 +5,14 @@ Utility functions for text processing
 import hashlib
 import re
 import warnings
-from typing import Optional
 
 # Suppress ftfy deprecation warnings before importing ftfy
 warnings.filterwarnings("ignore", message=".*fix_entities.*", category=DeprecationWarning)
 
 try:
+    import ftfy
     import markdown
     import nh3
-    import ftfy
     from unidecode import unidecode  # noqa: F401
     TEXT_LIBS_AVAILABLE = True
 except ImportError:
@@ -123,7 +122,7 @@ def clean_markdown_response(text: str) -> str:
             
     except Exception:  # noqa: BLE001 - third-party markdown/nh3 library boundary, falls back to unclean text
         # If markdown processing fails, return the text with basic cleanup
-        pass
+        return text
     
     return text
 
@@ -146,10 +145,12 @@ _CODE_SPAN_RE = re.compile(_CODE_SPAN)
 # Markers with a space inside both ends, like "** bold **", one pattern per marker.
 # The opening one must not touch the word before it, nor the closing one the word
 # after it: in "**a** and **b**" the middle two markers belong to different words.
+# Chinese and Japanese put no spaces between words, so their characters may follow.
+_CJK = r'\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff'
 _PADDED_EMPHASIS_RES = [
     re.compile(
         rf'{_CODE_SPAN}|(?<![^\s(\[{{])(?P<marker>{re.escape(marker)})[ \t]+'
-        rf'(?P<text>(?:`[^`]*`|[^`|{marker[0]}])+?)[ \t]+(?P=marker)(?![\w{marker[0]}])'
+        rf'(?P<text>(?:`[^`]*`|[^`|{marker[0]}])+?)[ \t]+(?P=marker)(?![^\W{_CJK}]|{re.escape(marker[0])})'
     )
     for marker in ('**', '*', '__', '_')
 ]
@@ -159,6 +160,10 @@ _PADDED_LINK_TEXT_RE = re.compile(rf'{_CODE_SPAN}|\[[ \t]+(?P<text>[^\s\]](?:[^\
 _LINE_PREFIX_RE = re.compile(r'[ \t]*(?:>[ \t]*|(?:[-+*]|\d+[.)])[ \t]+)*')
 # Next to a number or a single letter, "*" is a multiplication sign ("2 * 3 * 4")
 _OPERAND_RE = re.compile(r'[.,/%]*\d[\d.,/%]*|[^\W\d_]')
+# When the closing marker touches a Chinese or Japanese character ("说明 * 字 *表示"),
+# single ones are words; when it doesn't ("长 * 宽 * 高"), they may be operands
+_CJK_RE = re.compile(f'[{_CJK}]')
+_NON_CJK_OPERAND_RE = re.compile(rf'(?!{_CJK_RE.pattern})(?:{_OPERAND_RE.pattern})')
 
 
 def _fix_markdown_syntax(text: str) -> str:
@@ -226,10 +231,13 @@ def _fix_inline_spacing(line: str) -> str:
 
 def _tighten_code_span(m: re.Match) -> str:
     code = m.group('span')
-    # "`` `x` ``" needs its spaces, and a span of only spaces is meant that way
-    if len(m.group('ticks')) > 1 or not code.strip() or not (code[0].isspace() and code[-1].isspace()):
+    stripped = code.strip()
+    # "`` `x` ``" and "` `` `" need their spaces, and a span of only spaces is meant that way
+    if len(m.group('ticks')) > 1 or not stripped or not (code[0].isspace() and code[-1].isspace()):
         return m.group(0)
-    return f'`{code.strip()}`'
+    if stripped[0] == '`' or stripped[-1] == '`':
+        return m.group(0)
+    return f'`{stripped}`'
 
 
 def _tighten_emphasis(m: re.Match) -> str:
@@ -239,7 +247,8 @@ def _tighten_emphasis(m: re.Match) -> str:
     if len(marker) == 1:
         word_before = m.string[:m.start()].rsplit(None, 1)[-1:]
         word_after = m.string[m.end():].split(None, 1)[:1]
-        if any(_OPERAND_RE.fullmatch(word.strip('()[]=')) for word in (*word_before, text, *word_after)):
+        operand_re = _NON_CJK_OPERAND_RE if _CJK_RE.match(m.string, m.end()) else _OPERAND_RE
+        if any(operand_re.fullmatch(word.strip('()[]=')) for word in (*word_before, text, *word_after)):
             return m.group(0)
     return f"{marker}{text}{marker}"
 
@@ -325,7 +334,7 @@ def mask_api_key(
         return f"{api_key[:num_chars]}{prefix}"
 
 
-def hash_api_key(api_key: str) -> Optional[str]:
+def hash_api_key(api_key: str) -> str | None:
     """
     Derive a stable, non-reversible fingerprint of an API key.
 
