@@ -188,6 +188,25 @@ mcp_clients:
       tool_timeout: 330
       max_tool_iterations: 8
 
+    # ── MartLLM (hosted Streamable HTTP) ──────────────────────────────────
+    # Make videos, pictures, music and speech from one account. Uses the same
+    # MARTLLM_API_KEY as the MartLLM inference provider (config/inference.yaml),
+    # a key from https://martllm.com/dashboard/keys. Generation tools spend the
+    # account's MartLLM balance (quote prices a request first, for free), so
+    # this entry stays disabled and out of opportunistic mode until an admin
+    # enables it deliberately. wait_job waits at most 50 seconds per call, so
+    # tool_timeout 60 is enough; call it again with the same id until done.
+    # Docs: https://martllm.com/docs/mcp
+    - name: "martllm"
+      transport: "http"
+      url: "https://api.martllm.com/mcp"
+      headers:
+        Authorization: "Bearer ${MARTLLM_API_KEY}"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 60
+      max_tool_iterations: 8
+
     # Health Vietnam: public read-only Streamable HTTP MCP profile (no auth
     # required). Exposes 12 read-only tools covering 60 clinical calculators &
     # screeners, 52 health quiz methodologies, multilingual medical guides,
