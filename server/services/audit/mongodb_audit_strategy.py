@@ -349,6 +349,11 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
         if match:
             prefix_stages.append({"$match": match})
 
+        # AuditRecord.to_dict leaves an unknown value out of the document, and
+        # in an expression an absent field is not equal to null.
+        cost_unknown = {"$eq": [{"$ifNull": ["$cost_usd", None]}, None]}
+        tokens_unknown = {"$eq": [{"$ifNull": ["$total_tokens", None]}, None]}
+
         totals_pipeline = prefix_stages + [
             {"$group": {
                 "_id": None,
@@ -358,13 +363,9 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
                 "total_tokens": {"$sum": {"$ifNull": ["$total_tokens", 0]}},
                 "cost_usd": {"$sum": {"$ifNull": ["$cost_usd", 0]}},
                 "unpriced_requests": {"$sum": {
-                    "$cond": [{"$and": [
-                        {"$eq": ["$cost_usd", None]}, {"$ne": ["$total_tokens", None]},
-                    ]}, 1, 0]
+                    "$cond": [{"$and": [cost_unknown, {"$not": [tokens_unknown]}]}, 1, 0]
                 }},
-                "unreported_requests": {"$sum": {
-                    "$cond": [{"$eq": ["$total_tokens", None]}, 1, 0]
-                }},
+                "unreported_requests": {"$sum": {"$cond": [tokens_unknown, 1, 0]}},
             }},
         ]
         totals_result = await collection.aggregate(totals_pipeline).to_list(length=1)
@@ -410,7 +411,7 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
                     "requests": {"$sum": 1},
                     "total_tokens": {"$sum": {"$ifNull": ["$total_tokens", 0]}},
                     "cost_usd": {"$sum": {"$ifNull": ["$cost_usd", 0]}},
-                    "unpriced": {"$sum": {"$cond": [{"$eq": ["$cost_usd", None]}, 1, 0]}},
+                    "unpriced": {"$sum": {"$cond": [cost_unknown, 1, 0]}},
                 }},
                 {"$sort": {"cost_usd": -1}},
                 {"$limit": limit_groups},
