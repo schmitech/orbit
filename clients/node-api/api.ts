@@ -1471,6 +1471,10 @@ export class ApiClient {
     regenerateOfMessageId?: string,
     effort?: string
   ): AsyncGenerator<StreamResponse> {
+    if (abortSignal?.aborted) {
+      throw new Error('Stream cancelled by user');
+    }
+
     try {
       // Add timeout to the fetch request
       const controller = new AbortController();

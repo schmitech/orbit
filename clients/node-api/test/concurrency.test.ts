@@ -140,6 +140,21 @@ describe('Concurrency and Race Conditions', () => {
     expect(responses.length).toBeGreaterThanOrEqual(0);
   });
 
+  it.each([true, false])('skips chat with an already aborted signal (stream=%s)', async (stream) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ response: 'unexpected request' }))
+    );
+    const controller = new AbortController();
+    const generator = streamChat(
+      'test', stream, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, controller.signal
+    );
+    controller.abort();
+
+    await expect(generator.next()).rejects.toThrow('Stream cancelled by user');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('should isolate client instances', async () => {
     const client1 = new ApiClient({
       apiUrl: TEST_API_URL,
