@@ -1,4 +1,4 @@
-import unicodedata
+import json
 import logging
 from typing import Any
 
@@ -32,8 +32,8 @@ class PDFRenderer(BaseRenderer):
     })
 
     # Unicode ranges that are emoji or emoji-modifier codepoints.
-    # Characters in these ranges have no Helvetica glyph and no useful ASCII
-    # decomposition, so they are stripped silently rather than shown as '?'.
+    # Characters in these ranges have no useful glyph in the PDF fonts, so they
+    # are stripped silently rather than shown as '?'.
     _EMOJI_RANGES = (
         (0x2194, 0x2199),  # arrows
         (0x2300, 0x23FF),  # Misc Technical (clocks, hourglasses, etc.)
@@ -55,25 +55,16 @@ class PDFRenderer(BaseRenderer):
     @staticmethod
     def _sanitize_pdf_text(text: str) -> str:
         text = text.translate(PDFRenderer._PDF_CHAR_MAP)
-        result = []
-        for ch in text:
-            cp = ord(ch)
-            if cp <= 0x00FF:
-                result.append(ch)
-            elif PDFRenderer._is_emoji(cp):
-                pass  # strip silently — no Helvetica glyph, no useful decomposition
-            else:
-                normalized = unicodedata.normalize('NFKD', ch)
-                ascii_part = normalized.encode('ascii', 'ignore').decode('ascii')
-                result.append(ascii_part or '?')
-        return ''.join(result)
+        return ''.join(ch for ch in text if not PDFRenderer._is_emoji(ord(ch)))
 
     def render(self, spec: dict[str, Any]) -> bytes:
         from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.lib.units import cm
         from reportlab.platypus import Image as RLImage
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+        from reportlab.platypus import SimpleDocTemplate, Spacer
+
+        from .pdf_text import PDFText
 
         top_margin    = self._get('pdf', 'margins', 'top',    default=2) * cm
         bottom_margin = self._get('pdf', 'margins', 'bottom', default=2) * cm
@@ -81,9 +72,10 @@ class PDFRenderer(BaseRenderer):
         right_margin  = self._get('pdf', 'margins', 'right',  default=2.5) * cm
 
         import io
+        pdf_text = PDFText(json.dumps(spec, ensure_ascii=False, default=str))
         pagesize = (
             landscape(A4)
-            if self._pdf_should_use_landscape(spec, A4, left_margin)
+            if self._pdf_should_use_landscape(spec, A4, left_margin, pdf_text)
             else A4
         )
         buf = io.BytesIO()
@@ -109,23 +101,25 @@ class PDFRenderer(BaseRenderer):
             bulletIndent=self._get('pdf', 'typography', 'bullet_marker_indent', default=10),
         )
 
-        s = self._sanitize_pdf_text
+        def paragraph(text, style):
+            return pdf_text.paragraph(self._sanitize_pdf_text(text), style)
+
         story = []
-        story.append(Paragraph(s(spec.get("title", "Document")), title_style))
+        story.append(paragraph(spec.get("title", "Document"), title_style))
 
         meta_line = self._build_meta_line(spec)
         if meta_line:
-            story.append(Paragraph(s(meta_line), styles["Italic"]))
+            story.append(paragraph(meta_line, styles["Italic"]))
         story.append(Spacer(1, 0.5 * cm))
 
         for section in spec.get("sections", []):
             if section.get("heading"):
-                story.append(Paragraph(s(section["heading"]), h1_style))
+                story.append(paragraph(section["heading"], h1_style))
             if section.get("body"):
-                story.append(Paragraph(s(section["body"]), styles["BodyText"]))
+                story.append(paragraph(section["body"], styles["BodyText"]))
                 story.append(Spacer(1, 0.3 * cm))
             for point in section.get("bullet_points") or []:
-                story.append(Paragraph(f"• {s(point)}", bullet_style))
+                story.append(pdf_text.paragraph(f"• {self._sanitize_pdf_text(point)}", bullet_style))
             if section.get("bullet_points"):
                 story.append(Spacer(1, 0.3 * cm))
             table_data = section.get("table")
@@ -134,6 +128,7 @@ class PDFRenderer(BaseRenderer):
                     table_data=table_data,
                     styles=styles,
                     available_width=doc.width,
+                    pdf_text=pdf_text,
                 )
                 story.append(tbl)
                 story.append(Spacer(1, 0.3 * cm))
@@ -150,9 +145,11 @@ class PDFRenderer(BaseRenderer):
                     logger.warning("Chart rendering failed for PDF section: %s", exc)
 
         doc.build(story)
+        pdf_text.log_problems()
         return buf.getvalue()
 
-    def _pdf_should_use_landscape(self, spec: dict[str, Any], portrait_pagesize, horizontal_margin: float) -> bool:
+    def _pdf_should_use_landscape(self, spec: dict[str, Any], portrait_pagesize, horizontal_margin: float,
+                                  pdf_text) -> bool:
         portrait_width = portrait_pagesize[0] - (2 * horizontal_margin)
         threshold = self._get('pdf', 'table', 'landscape_threshold_cols', default=7)
         for section in spec.get("sections", []):
@@ -162,15 +159,17 @@ class PDFRenderer(BaseRenderer):
             normalized_rows = self._normalize_table_rows(table_data)
             if normalized_rows and len(normalized_rows[0]) >= threshold:
                 return True
-            if self._estimate_table_width(table_data) > portrait_width:
+            if self._estimate_table_width(table_data, pdf_text) > portrait_width:
                 return True
         return False
 
-    def _build_pdf_table(self, table_data, styles, available_width: float):
+    def _build_pdf_table(self, table_data, styles, available_width: float, pdf_text):
         from reportlab.lib import colors
+        from reportlab.lib.enums import TA_RIGHT
         from reportlab.lib.styles import ParagraphStyle
-        from reportlab.pdfbase.pdfmetrics import stringWidth
-        from reportlab.platypus import Paragraph, Table, TableStyle
+        from reportlab.platypus import Table, TableStyle
+
+        from .pdf_text import is_rtl
 
         font_body        = self._get('pdf', 'fonts',  'body',        default='Helvetica')
         font_header      = self._get('pdf', 'fonts',  'header',      default='Helvetica-Bold')
@@ -181,6 +180,9 @@ class PDFRenderer(BaseRenderer):
         cell_padding     = self._get('pdf', 'table',  'cell_padding', default=8)
 
         normalized_rows = self._normalize_table_rows(table_data)
+        rtl = is_rtl("".join("".join(row) for row in normalized_rows))
+        if rtl:
+            normalized_rows = [row[::-1] for row in normalized_rows]  # first column on the right
         column_count = len(normalized_rows[0]) if normalized_rows else 0
         font_size = self._resolve_table_font_size(column_count)
 
@@ -191,6 +193,7 @@ class PDFRenderer(BaseRenderer):
             fontSize=font_size,
             leading=font_size + 2,
             wordWrap="CJK",
+            alignment=TA_RIGHT if rtl else styles["BodyText"].alignment,
         )
         header_text_color = (
             colors.HexColor(color_header_text)
@@ -208,14 +211,14 @@ class PDFRenderer(BaseRenderer):
             normalized_rows=normalized_rows,
             available_width=available_width,
             font_size=font_size,
-            string_width=stringWidth,
+            string_width=pdf_text.width,
             font_body=font_body,
             font_header=font_header,
             cell_padding=cell_padding,
         )
         wrapped_rows = [
             [
-                Paragraph(self._sanitize_pdf_text(str(cell)), header_style if row_idx == 0 else body_style)
+                pdf_text.paragraph(self._sanitize_pdf_text(cell), header_style if row_idx == 0 else body_style)
                 for cell in row
             ]
             for row_idx, row in enumerate(normalized_rows)
@@ -226,7 +229,7 @@ class PDFRenderer(BaseRenderer):
             colWidths=col_widths,
             repeatRows=1,
             splitByRow=1,
-            hAlign="LEFT",
+            hAlign="RIGHT" if rtl else "LEFT",
         )
         grid_color = (
             colors.HexColor(color_grid)
@@ -248,9 +251,7 @@ class PDFRenderer(BaseRenderer):
         ]))
         return tbl
 
-    def _estimate_table_width(self, table_data) -> float:
-        from reportlab.pdfbase.pdfmetrics import stringWidth
-
+    def _estimate_table_width(self, table_data, pdf_text) -> float:
         font_body    = self._get('pdf', 'fonts', 'body',   default='Helvetica')
         font_header  = self._get('pdf', 'fonts', 'header', default='Helvetica-Bold')
         cell_padding = self._get('pdf', 'table', 'cell_padding', default=8)
@@ -261,7 +262,7 @@ class PDFRenderer(BaseRenderer):
             normalized_rows=normalized_rows,
             available_width=None,
             font_size=font_size,
-            string_width=stringWidth,
+            string_width=pdf_text.width,
             font_body=font_body,
             font_header=font_header,
             cell_padding=cell_padding,
