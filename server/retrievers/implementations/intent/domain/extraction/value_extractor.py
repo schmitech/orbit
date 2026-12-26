@@ -160,15 +160,16 @@ class ValueExtractor:
             logger.debug("Failed to parse %r as %s: %s", value_str, data_type, e)
             return None
 
-    def _parse_date(self, date_str: str) -> Optional[str]:
+    def _parse_date(self, date_str: str, day_first: bool | None = None) -> Optional[str]:
         """Parse date string into ISO format.
 
-        Uses domain config date_format preference to disambiguate US vs European formats.
+        Uses domain config date_format preference to disambiguate US vs European formats,
+        unless day_first says which one to try first.
         """
-        # Check domain config for preferred date format
-        date_format_preference = getattr(self.domain_config, 'date_format', 'us')
+        if day_first is None:
+            day_first = self.domain_config.date_format == 'european'
 
-        if date_format_preference == 'european':
+        if day_first:
             date_formats = [
                 "%Y-%m-%d",  # ISO format (unambiguous)
                 "%d/%m/%Y",  # European format
@@ -188,12 +189,31 @@ class ValueExtractor:
         for fmt in date_formats:
             try:
                 dt = datetime.strptime(date_str, fmt)
-                return dt.strftime("%Y-%m-%d")
+                # Not strftime: on Linux its %Y does not zero-pad years below 1000
+                return dt.date().isoformat()
             except ValueError:
                 continue
 
         return None
 
+    def _is_day_first(self, numeric_dates: list[str]) -> bool:
+        """Pick one day/month order for all the numeric dates of a query.
+
+        The configured order applies unless a date is only valid in the other one.
+        """
+        day_first = self.domain_config.date_format == 'european'
+        for text in numeric_dates:
+            if text[2] not in '/-':  # ISO
+                continue
+            first, second = int(text[:2]), int(text[3:5])
+            month, day = (second, first) if day_first else (first, second)
+            if month > 12 and self._make_date(int(text[6:]), day, month):
+                return not day_first
+        return day_first
+
+    _MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+
+    _DATE_START_WORDS = frozenset({'start', 'begin', 'from', 'since', 'after'})
     _DATE_END_WORDS = frozenset({'end', 'to', 'until', 'before', 'through'})
 
     _DATE_PATTERN = re.compile(
@@ -206,53 +226,91 @@ class ValueExtractor:
         re.IGNORECASE,
     )
 
-    def _find_dates(self, user_query: str) -> list[str]:
+    # The text between the two dates of a range; "and" only counts after "between"
+    _RANGE_JOINER = re.compile(r'\s*(?:to|through|until|till|-|–|—)\s*', re.IGNORECASE)
+    _RANGE_AND = re.compile(r'\s*and\s*', re.IGNORECASE)
+    _BETWEEN = re.compile(r'\bbetween\s*$', re.IGNORECASE)
+
+    def _find_dates(self, user_query: str) -> tuple[list[str], tuple[str, str] | None]:
         """Find the dates written in the query, in order, in ISO format where possible.
+
+        Also returns the first two dates joined as a range ("X to Y", "between X and Y"), if any.
 
         In "January 1 and March 31, 2024" the year is written once, so a date without
         a year takes it from its neighbour. A date whose year is not in the query is
         returned as written.
         """
         matches = list(self._DATE_PATTERN.finditer(user_query))
+        day_first = self._is_day_first([match['numeric'] for match in matches if match['numeric']])
         found: list[date | None] = []
         for match in matches:
             if match['numeric']:
-                iso = self._parse_date(match['numeric'])
+                iso = self._parse_date(match['numeric'], day_first)
                 found.append(date.fromisoformat(iso) if iso else None)
             else:
-                found.append(self._month_date(match, match['year']))
+                found.append(self._month_date(match, int(match['year'])) if match['year'] else None)
 
-        # Backwards, so that each date sees the resolved year of the one after it
-        for i in reversed(range(len(matches))):
-            match = matches[i]
-            if match['numeric'] or match['year']:
-                continue
-            following = found[i + 1] if i + 1 < len(found) else None
-            previous = found[i - 1] if i > 0 else None
-            if following:
-                value = self._month_date(match, following.year)
-                # "December 15 to January 10, 2024" starts in the year before
-                if value and value > following:
-                    value = self._month_date(match, following.year - 1)
-                found[i] = value
-            elif previous:
-                value = self._month_date(match, previous.year)
-                if value and value < previous:
-                    value = self._month_date(match, previous.year + 1)
-                found[i] = value
+        def borrow_year(i: int, neighbour: int) -> None:
+            """Fill date i from the year of the date next to it, if that one is resolved."""
+            other = found[neighbour]
+            if not lacks_year[i] or found[i] or not other:
+                return
+            month_day, other_month_day = self._month_day(matches[i]), (other.month, other.day)
+            # "December 15 to January 10, 2024" starts in the year before
+            if neighbour > i:
+                year = other.year - (month_day > other_month_day)
+            else:
+                year = other.year + (month_day < other_month_day)
+            found[i] = self._month_date(matches[i], year)
 
-        return [
+        lacks_year = [not match['numeric'] and not match['year'] for match in matches]
+        start = self._find_range(user_query, matches)
+        if start is not None and lacks_year[start] != lacks_year[start + 1]:
+            # One end of the range has a year: the other end takes it from there or nowhere
+            borrow_year(start, start + 1)
+            borrow_year(start + 1, start)
+            lacks_year[start] = lacks_year[start + 1] = False
+
+        # Otherwise take it from the date after, else from the date before. Each pass runs
+        # towards the dates still missing one, so a year carries across several dates.
+        for i in reversed(range(len(matches) - 1)):
+            borrow_year(i, i + 1)
+        for i in range(1, len(matches)):
+            borrow_year(i, i - 1)
+
+        dates = [
             value.isoformat() if value else match.group(0).strip()
             for match, value in zip(matches, found, strict=True)
         ]
 
-    @staticmethod
-    def _month_date(match: re.Match, year: Any) -> date | None:
+        return dates, None if start is None else (dates[start], dates[start + 1])
+
+    @classmethod
+    def _find_range(cls, user_query: str, matches: list[re.Match]) -> int | None:
+        """Index of the first date that is joined to the next one as a range."""
+        for i in range(len(matches) - 1):
+            joiner = user_query[matches[i].end():matches[i + 1].start()]
+            if cls._RANGE_JOINER.fullmatch(joiner) or (
+                cls._RANGE_AND.fullmatch(joiner) and cls._BETWEEN.search(user_query[:matches[i].start()])
+            ):
+                return i
+        return None
+
+    @classmethod
+    def _month_day(cls, match: re.Match) -> tuple[int, int]:
+        """Month and day numbers of a month-name match."""
+        return cls._MONTHS.index(match['month'][:3].lower()) + 1, int(match['day'])
+
+    @classmethod
+    def _month_date(cls, match: re.Match, year: int) -> date | None:
         """Build a date from a month-name match, or None if it is not a real date."""
-        if not year:
-            return None
+        return cls._make_date(year, *cls._month_day(match))
+
+    @staticmethod
+    def _make_date(year: int, month: int, day: int) -> date | None:
+        """Build a date, or None if it is not a real one."""
         try:
-            return datetime.strptime(f"{match['month'][:3]} {match['day']} {year}", "%b %d %Y").date()
+            return date(year, month, day)
         except ValueError:
             return None
 
@@ -393,11 +451,15 @@ class ValueExtractor:
 
         # Handle date parameters
         if param_type == 'date':
-            dates = self._find_dates(user_query)
+            dates, date_range = self._find_dates(user_query)
             if dates:
-                # In a range the end bound is the last date; every other parameter takes the first
-                is_end = not self._DATE_END_WORDS.isdisjoint(param_name.lower().split('_'))
-                return dates[-1] if is_end else dates[0]
+                # Bounds come from the range if there is one, else from the first and last
+                # date; every other parameter takes the first
+                first, last = date_range or (dates[0], dates[-1])
+                name_words = param_name.lower().split('_')
+                if not self._DATE_END_WORDS.isdisjoint(name_words):
+                    return last
+                return first if not self._DATE_START_WORDS.isdisjoint(name_words) else dates[0]
 
         # Handle enum/status parameters
         if param_type == 'enum' and 'allowed_values' in param:

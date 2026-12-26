@@ -123,6 +123,9 @@ class DomainConfig:
         self.domain_type = self.config.get('domain_type', 'generic')
         self.semantic_types = self.config.get('semantic_types', {})
 
+        # How to read ambiguous numeric dates: 'us' (month first) or 'european' (day first)
+        self.date_format = self.config.get('date_format', 'us')
+
         # Parse entities and fields
         self.entities: dict[str, EntityConfig] = {}
         self._parse_entities()

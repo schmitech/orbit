@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import unittest.mock
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -188,8 +189,8 @@ def test_generic_date_range_requires_date_like_values():
     assert strategy._extract_date_range("orders from the East Side to the West Side", {}) is None
 
 
-def _extract_dates(query, *names):
-    domain_config = DomainConfig({})
+def _extract_dates(query, *names, config=None):
+    domain_config = DomainConfig(config)
     extractor = ValueExtractor(domain_config, patterns={}, domain_strategy=GenericDomainStrategy(domain_config))
     return tuple(
         extractor.extract_template_parameter(query, {"name": name, "type": "date", "required": True})
@@ -225,3 +226,65 @@ def test_words_that_start_like_a_month_are_not_dates():
     query = "Sales from 2024-01-01 to 2024-03-31 for Market 12"
     assert _extract_dates(query, "start_date", "end_date") == ("2024-01-01", "2024-03-31")
     assert _extract_dates("Sales for Market 12", "start_date") == (None,)
+
+
+@pytest.mark.parametrize("query, expected", [
+    # One day-first date makes every numeric date in the query day-first
+    ("Sales from 15/03/2024 to 05/04/2024", ("2024-03-15", "2024-04-05")),
+    ("Sales from 05-03-2024 to 15-04-2024", ("2024-03-05", "2024-04-15")),
+    # An impossible date says nothing about the order of the others
+    ("Sales from 05/04/2024 to 99/99/2024", ("2024-05-04", "99/99/2024")),
+    ("Sales from 05/04/2024 to 31/02/2024", ("2024-05-04", "31/02/2024")),
+    # Each of these has only one valid reading, so both are resolved
+    ("Sales from 15/03/2024 to 04/25/2024", ("2024-03-15", "2024-04-25")),
+    # Ambiguous dates stay month-first by default
+    ("Sales from 05/04/2024 to 06/04/2024", ("2024-05-04", "2024-06-04")),
+])
+def test_numeric_dates_in_one_query_share_a_format(query, expected):
+    assert _extract_dates(query, "start_date", "end_date") == expected
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Sales from 05/04/2024 to 06/04/2024", ("2024-04-05", "2024-04-06")),
+    ("Sales from 03/04/2024 to 03/25/2024", ("2024-03-04", "2024-03-25")),
+])
+def test_domain_config_date_format_sets_the_preferred_order(query, expected):
+    assert _extract_dates(query, "start_date", "end_date", config={"date_format": "european"}) == expected
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Sales for the March 8 campaign from 2024-04-01 to 2024-04-30", ("2024-04-01", "2024-04-30")),
+    ("Sales from 2024-01-01 to 2024-03-31 compared with 2023-01-01", ("2024-01-01", "2024-03-31")),
+    ("For the 2024-03-08 launch, sales between April 1 and April 30, 2024", ("2024-04-01", "2024-04-30")),
+    # "and" without "between" is a list, not a range
+    ("Compare 2024-01-01, 2024-02-01 and 2024-03-01", ("2024-01-01", "2024-03-01")),
+])
+def test_dates_outside_the_range_do_not_replace_its_bounds(query, expected):
+    assert _extract_dates(query, "start_date", "end_date") == expected
+
+
+def test_early_years_parse_where_strftime_does_not_pad_them():
+    """glibc's strftime writes year 1 as '1', which date.fromisoformat rejects."""
+    class GlibcDatetime(datetime):
+        def strftime(self, fmt):
+            return super().strftime(fmt.replace("%Y", str(self.year)))
+
+    with unittest.mock.patch(
+        "retrievers.implementations.intent.domain.extraction.value_extractor.datetime", GlibcDatetime
+    ):
+        assert _extract_dates("Show records with date 0001-01-01", "record_date") == ("0001-01-01",)
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Sales from December 1, 2023 to February 29", ("2023-12-01", "2024-02-29")),
+    ("Sales from February 29 to January 10, 2025", ("2024-02-29", "2025-01-10")),
+    ("Compare January 1, 2024, February 1 and March 1", ("2024-01-01", "2024-03-01")),
+    # The other end of the range decides the year, not an unrelated date
+    ("Sales from January 1, 2024 to March 31 compared with 2023-12-01", ("2024-01-01", "2024-03-31")),
+    ("Sales from January 1, 2023 to February 29 compared with 2024-12-01", ("2023-01-01", "February 29")),
+    ("For the 2024-01-05 launch, sales from February 29 to March 31, 2025", ("February 29", "2025-03-31")),
+    # Not a real date, and the range does not cross a year: do not widen it to 2024
+    ("Sales from February 29 to March 31, 2025", ("February 29", "2025-03-31")),
+])
+def test_dates_without_a_year_borrow_the_right_one(query, expected):
+    assert _extract_dates(query, "start_date", "end_date") == expected

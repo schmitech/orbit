@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.1] - 2026-12-26
+
+### Bug Fixes
+- **Date ranges in intent queries**: the start and end of a range now each get their own date, so "between January 1 and March 31, 2024" no longer uses one date for both. ([#506](https://github.com/schmitech/orbit/pull/506))
+  - Other dates in the question, such as "the March 8 campaign", no longer replace the start or end of the range.
+  - A date written without a year takes it from the dates around it, including ranges that cross into a new year.
+  - Numeric dates in one question are all read in the same day/month order. Ambiguous ones such as `05/04/2024` are month-first by default; set `date_format: european` in the domain config for day-first.
+
 ## [2.4.0] - 2026-12-25
 
 ### Improvements

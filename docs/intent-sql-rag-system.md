@@ -848,6 +848,9 @@ class DomainStrategy(ABC):
 domain_name: "E-Commerce"
 description: "Customer order management system"
 
+# How to read ambiguous dates such as 05/04/2024: us (month first, default) or european (day first)
+date_format: us
+
 # Domain metadata for strategy selection
 domain_type: ecommerce
 semantic_types:
