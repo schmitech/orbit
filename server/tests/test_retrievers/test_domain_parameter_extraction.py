@@ -368,6 +368,82 @@ def test_numbers_that_are_not_an_amount_range_do_not_become_one(query, expected)
     assert _extract_amounts(query, "min_amount", "max_amount", required=False) == expected
 
 
+@pytest.mark.parametrize("query, expected", [
+    ("Orders over 500 with shipping of $5 to $10", (500, None)),
+    ("Orders under 500 dollars with shipping of $5 to $10", (None, 500)),
+    ("Employees earning over 80k with a bonus of $5 to $10", (80_000, None)),
+    ("Orders of $100 and up with a discount of $5 to $10", (100, None)),
+    ("Orders over 500 with shipping between $5 and $10", (500, None)),
+    ("Orders over $500 with a rating between 3 and 5", (500, None)),
+    ("Shipping from $5 to $10 on orders over $500", (500, None)),
+    # These limits are about something else, so the range still counts
+    ("Orders between $100 and $500 with shipping over $10", (100, 500)),
+    ("Orders from $100 to $500 with shipping over $10", (100, 500)),
+    ("Products priced $50 to $200 with over 1k reviews", (50, 200)),
+    ("Products with over 1k reviews priced $50 to $200", (50, 200)),
+    ("Products with over 500 reviews priced between $50 and $200", (50, 200)),
+    ("Employees over 30 earning $20 to $25", (20, 25)),
+    ("Products priced $50 to $200 rated above 4", (50, 200)),
+    ("Products rated above 4 priced $50 to $200", (50, 200)),
+    ("Orders from $50 to $200 over 2 years", (50, 200)),
+])
+def test_side_range_does_not_replace_the_limit(query, expected):
+    assert _extract_amounts(query, "min_amount", "max_amount", required=False) == expected
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Orders between $5m and 10m", (5_000_000, 10_000_000)),
+    ("Orders between $5 and 10m", (5_000_000, 10_000_000)),
+    ("Orders from $5m to 10m", (5_000_000, 10_000_000)),
+    ("Companies with revenue between $500 million and $2 billion", (500_000_000, 2_000_000_000)),
+    ("Companies with revenue from $1bn to $2.5B", (1_000_000_000, 2_500_000_000)),
+    ("Orders from $500k to $1.5 M", (500_000, 1_500_000)),
+    ("Companies worth over $2 billion", (2_000_000_000, None)),
+    # A unit that cannot be read means no range, not a wrong one
+    ("Orders between $5m and $10mm", (None, None)),
+])
+def test_both_ends_of_a_range_are_read_with_their_scale(query, expected):
+    assert _extract_amounts(query, "min_amount", "max_amount", required=False) == expected
+
+
+@pytest.mark.parametrize("query, names, expected", [
+    ("Products priced $50 to $200 rated above 4", ("min_price", "max_price", "min_rating", "max_rating"),
+     (50, 200, 4, None)),
+    ("Products priced from $50 to $200 rated above 4", ("min_price", "max_price", "min_rating", "max_rating"),
+     (50, 200, 4, None)),
+    ("Products priced from 50 to 200 dollars rated above 4", ("min_price", "min_rating"), (50, 4)),
+    ("Products priced from $50 to $200", ("min_rating", "rating"), (None, None)),
+    ("Staff earning between $50k and $90k", ("min_salary", "max_salary", "min_tenure_years"), (50_000, 90_000, None)),
+    ("Orders between 50 and 200 dollars", ("order_total_min", "max_weight"), (50, None)),
+    ("Movies rated between 3 and 5", ("min_rating", "max_rating"), (3, 5)),
+])
+def test_money_range_only_fills_money_params(query, names, expected):
+    assert _extract_amounts(query, *names, required=False) == expected
+
+
+def test_required_params_do_not_take_an_amount_from_a_range_about_something_else():
+    assert _extract_amounts("Products priced from $50 to $200", "min_rating") == (None,)
+    assert _extract_amounts("Orders over 500 with shipping of $5 to $10", "min_amount", "max_amount") == (500, None)
+
+
+def test_param_description_can_mark_it_as_money():
+    extractor = ValueExtractor(DomainConfig({}), patterns={})
+    param = {"name": "lower_bound", "type": "decimal", "description": "Lowest price in USD"}
+    assert extractor.extract_template_parameter("Products from $50 to $200", param) == 50
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Salaries from 2000 dollars for employees over 30", 2000),
+    ("Movies rated from 3-5 with over 100 reviews", 3),
+    ("Orders from 2024 over 500", 500),
+    ("Orders from 2024-03-31 over 500", 500),
+    ("Orders from 07/2025 over $500", 500),
+    ("Orders from 7/25 over $500", 500),
+])
+def test_only_dates_after_from_give_way_to_a_later_limit(query, expected):
+    assert _extract_amounts(query, "min_amount", required=False) == (expected,)
+
+
 def test_amount_range_does_not_fill_integer_params():
     query = "Top 5 orders from $50 to $200"
     assert _extract_amounts(query, "limit", "quantity", param_type="integer") == (5, None)

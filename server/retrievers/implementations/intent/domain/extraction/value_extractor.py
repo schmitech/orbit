@@ -315,20 +315,47 @@ class ValueExtractor:
         except ValueError:
             return None
 
-    _SCALES = {'': 1, 'k': 1_000, 'thousand': 1_000, 'm': 1_000_000, 'million': 1_000_000}
+    _SCALES = {
+        '': 1, 'k': 1_000, 'thousand': 1_000, 'm': 1_000_000, 'million': 1_000_000,
+        'b': 1_000_000_000, 'bn': 1_000_000_000, 'billion': 1_000_000_000,
+    }
 
     _OVER = r'above|over|more\s+than|exceed(?:s|ed)?|greater\s+than'
+    # A year, unless it is written as money, or a date: "2024", "2024-03-31", "07-2025", "7/25"
+    _DATE_LIKE = (
+        r'(?:(?:19|20)\d{2}\b(?!\s*(?:dollars?|usd)\b)|\d+/\d|\d{1,2}-\d{1,2}-\d|\d{1,2}-(?:19|20)\d{2}\b)'
+    )
     _UNDER = r'below|under|less\s+than|no\s+more\s+than|up\s+to'
 
+    # What can follow a limit such as "over 500" that does not count something, unlike "over 500 reviews"
+    _LIMIT_ENDS = re.compile(
+        r'\s*(?:$|[^\w\s]|(?:and|or|but|plus|with|without|including|excluding|having|that|which|where|who'
+        r'|in|on|at|by|for|from|to|since|during|before|after|between)\b)',
+        re.IGNORECASE,
+    )
+
+    # Parameters that a range written as money can fill. "total" and "value" are too common
+    # in descriptions ("total votes") to count there, so they only count in a name.
+    _MONEY_WORDS = (
+        r'amount|price|cost|salary|salaries|wage|pay|payment|compensation|earnings|income|bonus|revenue|sales|profit'
+        r'|budget|spend|spent|spending|fee|charge|discount|balance|monetary|money|currency|dollar|usd'
+    )
+    _MONEY_PARAM = re.compile(rf'\$|(?<![a-z])(?:{_MONEY_WORDS})s?(?![a-z])', re.IGNORECASE)
+    _MONEY_NAME = re.compile(r'(?<![a-z])(?:total|value)s?(?![a-z])', re.IGNORECASE)
+
     @staticmethod
-    def _amount_pattern(name: str = 'amount') -> str:
+    def _amount_pattern(name: str = 'amount', signed_by: str = '') -> str:
         """Regex for an amount such as "$1,000.50", "$50k" or "2 million", in groups called after name.
 
         A lowercase "m" only means million after a money sign: "10m" may be metres or minutes.
+        The sign may be on an earlier amount, named by signed_by: "$5m to 10m".
         """
+        letter = r'(?:k|(?-i:M))'
+        if signed_by:
+            letter = rf'(?({signed_by}_sign)[kmb]|{letter})'
         return (
             rf'(?P<{name}_sign>\$\s*)?(?P<{name}>\d+(?:,\d{{3}})*(?:\.\d+)?)'
-            rf'(?:(?P<{name}_scale>k|(?({name}_sign)m|(?-i:M))|\s*thousand|\s*million)\b)?'
+            rf'(?:(?P<{name}_scale>(?({name}_sign)\s*[kmb]|{letter})|\s*(?:thousand|million|billion|bn))\b)?'
         )
 
     def _scale_of(self, match: re.Match, name: str) -> int:
@@ -340,13 +367,46 @@ class ValueExtractor:
         # Decimal, because 1.005 * 1000 is not 1005 in floating point
         return float(Decimal(match[name].replace(',', '')) * (scale or self._scale_of(match, name)))
 
-    def _find_amount_range(self, user_query: str) -> tuple[float, float] | None:
-        """Find "between X and Y", or "X to Y" / "X - Y" when it is written as money."""
-        low, high = self._amount_pattern('low'), self._amount_pattern('high')
+    def _has_other_limit(self, user_query: str, amount_range: re.Match) -> bool:
+        """Whether the query limits the amount itself, so that the range is about something else.
+
+        "over 500 with shipping of $5 to $10" does; "rated above 4, priced $50 to $200" does not.
+        """
+        amount = self._amount_pattern()
+        limits = (
+            rf'\b(?:{self._OVER}|{self._UNDER})\s+{amount}\b(?!\s*days?)(?P<unit>\s*(?:dollars?|usd)\b)?',
+            rf'(?=\$){amount}\s*and\s+(?:up|above|over)\b(?P<unit>)',
+        )
+        for limit in limits:
+            for match in re.finditer(limit, user_query, re.IGNORECASE):
+                comes_first = match.start() < amount_range.start()
+                is_larger = self._read_amount(match) > self._read_amount(amount_range, 'high')
+                if match['amount_sign'] or match['unit']:
+                    if comes_first or is_larger:
+                        return True
+                # Not written as money, so it must not count something else: "over 1k reviews"
+                elif comes_first and is_larger and self._LIMIT_ENDS.match(user_query, match.end()):
+                    return True
+        return False
+
+    def _find_amount_range(self, user_query: str, money_param: bool) -> tuple[tuple[float, float] | None, str]:
+        """Find "between X and Y", or "X to Y" / "X - Y" when it is written as money.
+
+        Also returns the query to search for single amounts: a range that is about something
+        else than the parameter is taken out, so that its bounds are not read as limits.
+        """
+        low, high = self._amount_pattern('low'), self._amount_pattern('high', signed_by='low')
         match = re.search(rf'between\s+{low}\s+and\s+{high}', user_query, re.IGNORECASE)
 
-        # "over $500 to 2 customers" is a limit, not a range
-        if not match and not re.search(rf'\b(?:{self._OVER}|{self._UNDER})\s+\$', user_query, re.IGNORECASE):
+        is_money, is_readable = True, True
+        if match:
+            after = user_query[match.end():]
+            is_money = bool(
+                match['low_sign'] or match['high_sign'] or re.match(r'\s*(?:dollars?|usd)\b', after, re.IGNORECASE)
+            )
+            # A unit that was not read, as in "$5m and $10mm", would leave the bounds out of proportion
+            is_readable = not (is_money and re.match(r'[a-z]', after, re.IGNORECASE))
+        else:
             joined = rf'{low}\s*(?:to|-|–|—)\s*{high}\b(?!\s*days?|[-/.,]\d)'
             match = (
                 re.search(rf'(?=\$){joined}', user_query, re.IGNORECASE)
@@ -356,13 +416,16 @@ class ValueExtractor:
             if match and not match['high_sign'] and self._read_amount(match, 'high') < self._read_amount(match, 'low'):
                 match = None
         if not match:
-            return None
+            return None, user_query
+
+        if not is_readable or (self._has_other_limit(user_query, match) if money_param else is_money):
+            return None, f'{user_query[:match.start()]} ; {user_query[match.end():]}'
 
         # In "$50 to $200k" the scale is written once, for both
         scale = None
         if not match['low_scale'] and self._read_amount(match, 'low', 1) < self._read_amount(match, 'high', 1):
             scale = self._scale_of(match, 'high')
-        return self._read_amount(match, 'low', scale), self._read_amount(match, 'high')
+        return (self._read_amount(match, 'low', scale), self._read_amount(match, 'high')), user_query
 
     def _parse_boolean(self, value_str: str) -> Optional[bool]:
         """Parse boolean values"""
@@ -445,8 +508,9 @@ class ValueExtractor:
             amount = self._amount_pattern()
 
             # Range — first for min, second for max
-            amount_range = self._find_amount_range(user_query) if is_min or is_max else None
-            if amount_range:
+            is_money = bool(self._MONEY_PARAM.search(param_context) or self._MONEY_NAME.search(param_name))
+            amount_range, single_amounts = self._find_amount_range(user_query, is_money)
+            if amount_range and (is_min or is_max):
                 return amount_range[0] if is_min else amount_range[1]
 
             patterns = []
@@ -454,8 +518,8 @@ class ValueExtractor:
             # Lower-bound directional patterns
             if is_min:
                 patterns += [
-                    # In "from 2024 over $500" the year is not the amount, so it only counts if nothing else does
-                    rf'(?:{self._OVER}|from(?!\s+(?:(?:19|20)\d{{2}}\b|\d+[-/]\d)))\s+{amount}\b(?!\s*days?)',
+                    # In "from 2024 over $500" the date is not the amount, so it only counts if nothing else does
+                    rf'(?:{self._OVER}|from(?!\s+{self._DATE_LIKE}))\s+{amount}\b(?!\s*days?)',
                     rf'(?=\$){amount}\s*(?:and\s+(?:up|above|over))',
                     rf'from\s+{amount}\b(?!\s*days?)',
                 ]
@@ -473,7 +537,7 @@ class ValueExtractor:
                 ]
 
             for pattern in patterns:
-                match = re.search(pattern, user_query, re.IGNORECASE)
+                match = re.search(pattern, single_amounts, re.IGNORECASE)
                 if match:
                     return self._read_amount(match)
 

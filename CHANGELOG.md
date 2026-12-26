@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 - **Date ranges in intent queries**: the start and end of a range now each get their own date. Ambiguous dates such as `05/04/2024` are month-first; set `date_format: european` in the domain config for day-first. ([#506](https://github.com/schmitech/orbit/pull/506))
+- **Amount ranges in intent queries**: "from $50 to $200" now sets both the minimum and the maximum, and amounts such as `$50k`, `$1.5M` and `$2 billion` are read in full. A range written as money only fills money parameters, so it no longer sets a minimum rating, for example. ([#508](https://github.com/schmitech/orbit/pull/508))
 - **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows instead of `?`. Right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile. ([#507](https://github.com/schmitech/orbit/pull/507))
 - **Wrong reply language**: messages that quote a French phrase or Japanese word, or have Chinese, Japanese or Thai text right after a URL, are now answered in the right language. Replies can also include translations the user asks for.
 
