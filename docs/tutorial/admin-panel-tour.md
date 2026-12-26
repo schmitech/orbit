@@ -67,7 +67,7 @@ Edit `config.yaml` in the browser, with validation before save, grouped into sec
 
 ### Costs
 
-Token usage and estimated-cost charts — prompt/completion tokens, cost per time bucket, cumulative spend. Useful once you're running real traffic against paid providers.
+Token usage and estimated-cost charts — prompt/completion tokens, cost per time bucket, cumulative spend. Group by user or API key and pick a row to see only that user's or key's models, days and totals; the two filters combine. Useful once you're running real traffic against paid providers.
 
 ### Feedback
 

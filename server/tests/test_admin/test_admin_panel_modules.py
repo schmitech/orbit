@@ -232,3 +232,105 @@ assert(!buildExpirationRequest("bogus-choice", "", "").ok, "an unrecognized/conf
 }})();
 """
     _run_node_module_assertions(script)
+
+
+def test_costs_tab_opens_one_user():
+    """Render the Costs tab on stand-in elements, press its buttons and read
+    the requests it sends: a user row opens that user's models, user and key
+    filters combine, each chip clears only its own filter, and a filter
+    survives a change of grouping, an empty period and leaving the tab.
+    """
+    module_url = json.dumps((ADMIN_DIR / "admin_panel" / "tabs" / "costs.js").resolve().as_uri())
+    script = """
+import { createCostsTab } from MODULE_URL;
+
+class Node {
+  constructor(tag, attrs, children) {
+    this.tag = tag; this.attrs = attrs || {}; this.children = []; this.style = {}; this.listeners = {};
+    children.flat().forEach((child) => { if (child != null && child !== false) this.children.push(child); });
+  }
+  appendChild(child) { this.children.push(child); }
+  addEventListener(type, listener) { this.listeners[type] = listener; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  all(test) { return this.children.flatMap((c) => c instanceof Node ? [...(test(c) ? [c] : []), ...c.all(test)] : []); }
+  querySelector(tag) { return this.all((node) => node.tag === tag)[0]; }
+  querySelectorAll() { return []; }
+  get text() { return this.children.map((c) => c instanceof Node ? c.text : String(c)).join(""); }
+}
+const el = (tag, attrs, ...children) => new Node(tag, attrs, children);
+
+const requests = [];
+let groups = [];
+let select;
+const tab = createCostsTab({
+  api: async (method, url) => {
+    requests.push(Object.fromEntries(new URL(url, "http://x").searchParams));
+    return { window: {}, totals: {}, series: [], groups };
+  },
+  endpoints: { costsUsage: "/usage" },
+  el, clear: (node) => { node.children = []; }, wrapTable: (table) => table,
+  skeleton: () => el("i"), refreshButton: () => el("i"), formatNum: String,
+  chartOptions: () => ({}), renderMetricCard: () => el("i"), getActiveTab: () => "costs",
+  createSelect: (options) => {
+    const node = el("select", options);
+    node.value = options.value;
+    if (options.ariaLabel === "Group by") select = node;
+    return node;
+  },
+});
+
+const failures = [];
+function check(what, actual, expected) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    failures.push(what + ": " + JSON.stringify(actual) + ", expected " + JSON.stringify(expected));
+  }
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+let page;
+async function open() { page = el("div"); await tab.render(page); await settle(); }
+async function groupBy(value) { select.value = value; select.listeners.change(); await settle(); }
+async function press(node) { node.listeners.click(); await settle(); }
+const rowButton = (name) => page.all((n) => n.tag === "tr" && n.text.startsWith(name))[0].querySelector("button");
+const clearButtons = () => page.all((n) => /^Clear .* filter$/.test(n.attrs["aria-label"] || ""));
+const chips = () => page.all((n) => n.tag === "span" && n.text.startsWith("Filtered to") && !n.querySelector("button")).map((n) => n.text);
+const sent = () => {
+  const { group_by, user_id, api_key } = requests[requests.length - 1];
+  return [group_by, user_id ?? null, api_key ?? null];
+};
+
+groups = [{ key: "large", cost_usd: 1 }];
+await open();
+check("no filter at first", [sent(), chips()], [["model", null, null], []]);
+check("a model row has no button", rowButton("large"), undefined);
+
+const odd = "a&b=c%_'\\"<b>";
+groups = [{ key: odd, cost_usd: 40 }, { key: "(unknown)", cost_usd: 1 }, { key: "", cost_usd: 1 }];
+await groupBy("user_id");
+check("no key, no button", page.all((n) => n.tag === "button" && n.text === "Filter").length, 2);
+await press(rowButton(odd));
+check("a user row opens that user's models", sent(), ["model", odd, null]);
+check("the grouping control follows", select.value, "model");
+check("the chip names the user", chips(), ["Filtered to user: " + odd]);
+
+groups = [{ key: "key-id-1", label: "Acme", cost_usd: 30 }];
+await groupBy("api_key");
+check("the user stays when the grouping changes", sent(), ["api_key", odd, null]);
+await press(rowButton("Acme"));
+check("the key is added and its view stays", sent(), ["api_key", odd, "key-id-1"]);
+check("one chip each", chips(), ["Filtered to user: " + odd, "Filtered to API key: Acme"]);
+
+groups = [];
+await open();
+check("both stay after leaving the tab, with nothing to show", [sent(), chips().length], [["api_key", odd, "key-id-1"], 2]);
+
+await press(clearButtons()[0]);
+check("clearing the user keeps the key", [sent(), chips()], [["api_key", null, "key-id-1"], ["Filtered to API key: Acme"]]);
+await press(clearButtons()[0]);
+check("clearing the key leaves no filter", [sent(), chips()], [["api_key", null, null], []]);
+
+if (failures.length) {
+  console.error(failures.join("\\n"));
+  process.exit(1);
+}
+"""
+    _run_node_module_assertions(script.replace("MODULE_URL", module_url))

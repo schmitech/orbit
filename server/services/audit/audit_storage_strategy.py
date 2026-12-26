@@ -384,9 +384,10 @@ class AuditStorageStrategy(ABC):
             filters: Optional extra equality filters (e.g. {'provider': 'openai'}).
                 Accepted keys are backend-specific (see _FILTERABLE_DIMENSIONS on
                 each strategy) but always include "provider", "adapter_name",
-                "model", "call_type", and "api_key" — the last matched against
-                whichever of the stable identifier or masked key the group_by
-                dimension above would have produced for that row.
+                "model", "user_id", "call_type", and "api_key" — the last
+                matched against whichever of the stable identifier or masked
+                key the group_by dimension above would have produced for that
+                row.
                 Unrecognized keys are silently ignored, never interpolated.
             limit_groups: Max number of distinct groups to return, ranked by cost
 

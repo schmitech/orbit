@@ -540,9 +540,9 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         return self._GROUP_BY_FIELDS.get(dimension)
 
     # Dimensions accepted in `filters`. Reuses _resolve_dimension_field for
-    # the logical-name -> field mapping; user_id is groupable but not (yet)
-    # filterable, so it is deliberately excluded here.
-    _FILTERABLE_DIMENSIONS = {"provider", "adapter_name", "model", "call_type", "api_key"}
+    # the logical-name -> field mapping. Every value is matched exactly,
+    # never as a pattern.
+    _FILTERABLE_DIMENSIONS = {"provider", "adapter_name", "model", "user_id", "call_type", "api_key"}
 
     async def _fetch_api_key_masked_to_id_map(self) -> dict[str, str]:
         """Map every masked key that has EVER written an id-bearing row

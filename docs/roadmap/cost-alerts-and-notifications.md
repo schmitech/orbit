@@ -101,19 +101,13 @@ body.
 
 - Calculate calendar-day and calendar-month boundaries with `zoneinfo`.
 - Query the existing audit aggregate for each enabled rule.
-- **New backend work required, narrowed by `docs/roadmap/costs-by-api-key.md`:**
-  `aggregate_usage()` now accepts `provider`/`adapter_name`/`model`/
-  `call_type`/`api_key` filters on all four audit backends (see
-  `observability.py`'s `get_observability_usage` and each strategy's
-  `_FILTERABLE_DIMENSIONS`) — `api_key` already resolves the Phase 4 stable
-  id with a masked-value fallback, so alert rules can reuse it as-is, no
-  further backend work needed for that filter. `user_id` is still not a
-  supported filter. **Decision unchanged: support `user_id` filtering on all
-  four audit backends in v1 — SQLite, Postgres, MongoDB, and Elasticsearch.**
-  Since per-user/per-provider/per-adapter filtered budgets are a stated v1
-  requirement, an ES-backed deployment silently losing that capability would
-  be a real functional gap, not just a documented limitation. Track this as
-  its own subtask with backend-specific tests for each.
+- **Filters are in place on all four audit backends** (SQLite, Postgres,
+  MongoDB, and Elasticsearch): `aggregate_usage()` accepts `provider`/
+  `adapter_name`/`model`/`user_id`/`call_type`/`api_key` (see each strategy's
+  `_FILTERABLE_DIMENSIONS`), so alert rules need no further backend work for
+  them. `api_key` resolves the Phase 4 stable id with a masked-value
+  fallback. `user_id` is an exact match, also available as a query parameter
+  of `GET /admin/observability/usage` and from the Costs tab.
 - Add a strict aggregation path for alerts so backend failures are recorded as
   evaluation failures instead of appearing as zero spend.
 - Compare known `cost_usd` against each configured percentage of `budget_usd`.
@@ -200,14 +194,13 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 ### Storage and compatibility
 
 - Backend contract tests for SQLite, PostgreSQL, and MongoDB outbox state.
-- Aggregate-filter tests (including the new `user_id` filter) for all four
-  supported audit backends — SQLite, Postgres, MongoDB, and Elasticsearch.
-  Elasticsearch has no outbox-state tests (it never stores that data — see
-  "Durable delivery" above) but does need `user_id`-filter test coverage.
-  `api_key`-filter coverage already exists per-backend from
-  `docs/roadmap/costs-by-api-key.md` Phase 3/4 — no new aggregate-filter
-  tests needed for it here, only rule-evaluation tests exercising an
-  `api_key`-filtered rule end to end.
+- Rule-evaluation tests exercising a `user_id`-filtered and an
+  `api_key`-filtered rule end to end. The aggregate filters themselves are
+  already covered per backend: `user_id` in
+  `server/tests/test_services/test_audit_user_filter.py`, `api_key` from
+  `docs/roadmap/costs-by-api-key.md` Phase 3/4. Elasticsearch has no
+  outbox-state tests (it never stores that data — see "Durable delivery"
+  above).
 - Schema creation and additive migrations for existing installations.
 - Existing cost tracking and observability behavior remains unchanged when
   alerts are disabled.

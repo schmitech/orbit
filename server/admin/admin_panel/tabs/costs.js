@@ -9,13 +9,29 @@ const GROUP_BY_LABELS = {
   api_key: "API key",
 };
 
+// Dimensions whose rows can narrow the whole page. A group row's `key` is
+// exactly the value the filter param of the same name expects. `thenGroupBy`
+// is the view to open next: one user grouped by user is a single 100% row,
+// so go straight to what that user spent it on.
+const ROW_FILTERS = {
+  user_id: { label: "user", hint: "Filter the whole page to one user's usage from any row.", thenGroupBy: "model" },
+  api_key: { label: "API key", hint: "Filter the whole page to one key's usage from any row." },
+};
+
+// "(unknown)" is only a display fallback for a row without a key: there is no
+// value to filter by. Test the key, not the text, since a user may really be
+// called "(unknown)".
+function canFilterBy(groupBy, row) {
+  return Boolean(ROW_FILTERS[groupBy] && row && row.key);
+}
+
 export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton, refreshButton, formatNum, chartOptions, renderMetricCard, createSelect, getActiveTab }) {
   let charts = {};
   let selectedWindowDays = 7;
   let selectedGroupBy = "model";
   let selectedCallType = "all";
-  let selectedApiKey = null;
-  let selectedApiKeyLabel = null;
+  // Active row filters by dimension: { user_id: { value, label }, ... }
+  let selectedFilters = {};
 
   function dispose() {
     Object.keys(charts).forEach((key) => { try { charts[key].destroy(); } catch (_) {} });
@@ -180,18 +196,24 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
 
     const modelsCanvas = document.getElementById("obs-models-chart");
     const groupRows = data.groups.slice(0, 10);
-    // Rows are only clickable-to-filter when grouped by api_key — a group
-    // row's `key` is the masked value the `api_key` filter param expects,
-    // which is only true for this dimension.
-    const clickable = typeof onGroupRowClick === "function" && selectedGroupBy === "api_key";
+    const clickable = typeof onGroupRowClick === "function" && Boolean(ROW_FILTERS[selectedGroupBy]);
+    const clickableRow = (elements) => {
+      const row = clickable && elements.length ? groupRows[elements[0].index] : null;
+      return canFilterBy(selectedGroupBy, row) ? row : null;
+    };
     const handleElementClick = (elements) => {
-      if (!clickable || !elements.length) return;
-      const row = groupRows[elements[0].index];
-      if (row) onGroupRowClick(row);
+      const row = clickableRow(elements);
+      // Loading destroys this chart, which is still handling the click: let
+      // it finish first, or Chart.js throws.
+      if (row) setTimeout(() => onGroupRowClick(row), 0);
     };
     if (modelsCanvas && groupRows.length) {
       const modelOpts = configureCostTooltip(chartOptions());
       modelOpts.indexAxis = "y";
+      // The shared options look for the nearest item along X, which on
+      // horizontal bars finds the bar of the most similar length. Look along
+      // Y so a click (or tooltip) belongs to the bar under the pointer.
+      modelOpts.interaction = { mode: "index", axis: "y", intersect: false };
       modelOpts.plugins.legend.display = false;
       // Bars are already sorted and capped at 10 rows, so a label per bar
       // reads as a value list rather than clutter — no per-bar hover needed
@@ -208,7 +230,7 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
       modelOpts.layout = { padding: { right: 48 } };
       if (clickable) {
         modelOpts.onClick = (_evt, elements) => handleElementClick(elements);
-        modelOpts.onHover = (evt, elements) => { evt.native.target.style.cursor = elements.length ? "pointer" : "default"; };
+        modelOpts.onHover = (evt, elements) => { evt.native.target.style.cursor = clickableRow(elements) ? "pointer" : "default"; };
       }
       charts.models = new Chart(modelsCanvas, {
         type: "bar",
@@ -233,7 +255,7 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
       const doughnutOptions = { responsive: true, maintainAspectRatio: false, cutout: "68%", plugins: providerOpts.plugins };
       if (clickable) {
         doughnutOptions.onClick = (_evt, elements) => handleElementClick(elements);
-        doughnutOptions.onHover = (evt, elements) => { evt.native.target.style.cursor = elements.length ? "pointer" : "default"; };
+        doughnutOptions.onHover = (evt, elements) => { evt.native.target.style.cursor = clickableRow(elements) ? "pointer" : "default"; };
       }
       charts.provider = new Chart(providerCanvas, {
         type: "doughnut",
@@ -248,8 +270,8 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
 
   // Charts cap at the top 10 rows for readability; the table underneath
   // lists every group so a long tail (e.g. many API keys) stays reachable
-  // and, for the api_key dimension, every row - not just a chart bar -
-  // can filter the page down to that key.
+  // and, for the dimensions in ROW_FILTERS, every row - not just a chart
+  // bar - can filter the page down to that user or key.
   function breakdownTable(container, rows, totalCost, groupBy, onRowClick) {
     if (!rows.length) {
       container.appendChild(el("p", { className: "muted" }, "No usage in this window to break down."));
@@ -262,7 +284,7 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
       container.appendChild(el("p", { className: "muted", style: "font-size:var(--text-xs)" },
         "Showing the top 100 groups by cost. Narrow the time window or call type filter to see others."));
     }
-    const clickable = groupBy === "api_key" && typeof onRowClick === "function";
+    const clickable = Boolean(ROW_FILTERS[groupBy]) && typeof onRowClick === "function";
     const table = el("table", { className: "monitoring-table" });
     table.appendChild(el("thead", null, el("tr", null,
       el("th", null, GROUP_BY_LABELS[groupBy] || "Group"),
@@ -288,8 +310,10 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
         el("td", { style: "text-align:right" }, formatNum(row.total_tokens)),
       ];
       if (clickable) {
-        const filterBtn = el("button", { type: "button", className: "secondary" }, "Filter");
-        filterBtn.addEventListener("click", () => onRowClick(row));
+        const filterBtn = canFilterBy(groupBy, row)
+          ? el("button", { type: "button", className: "secondary" }, "Filter")
+          : null;
+        if (filterBtn) filterBtn.addEventListener("click", () => onRowClick(row));
         cells.push(el("td", { style: "text-align:right" }, filterBtn));
       }
       body.appendChild(el("tr", null, cells));
@@ -341,42 +365,46 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
         el("p", { className: "muted" }, "Usage and estimated cost across chat, embedding, and media providers. Cost is an estimate from the local rate table in config/pricing.yaml, not a provider invoice.")
       )
     );
-    const chipRow = el("div", { id: "obs-filter-chip-row", style: "display:none" });
+    const chipRow = el("div", { id: "obs-filter-chip-row", style: "display:none;flex-wrap:wrap;gap:var(--sp-2)" });
     const content = el("div", { style: "display:grid;gap:var(--sp-4)" }, skeleton());
     container.appendChild(header);
     container.appendChild(chipRow);
     container.appendChild(content);
 
-    function renderApiKeyChip() {
+    // One chip per active filter, so clearing one keeps the other.
+    function renderFilterChips() {
       clear(chipRow);
-      if (!selectedApiKey) {
-        chipRow.style.display = "none";
-        return;
-      }
-      chipRow.style.display = "block";
-      const chip = el("span", {
-        className: "select-input",
-        style: "display:inline-flex;align-items:center;gap:var(--sp-2);padding:4px 10px;border-radius:999px"
-      },
-        el("span", null, "Filtered to: " + (selectedApiKeyLabel || selectedApiKey)),
-        el("button", {
-          type: "button",
-          "aria-label": "Clear API key filter",
-          style: "border:none;background:none;cursor:pointer;font-weight:600;padding:0 0 0 4px"
-        }, "×")
-      );
-      chip.querySelector("button").addEventListener("click", () => {
-        selectedApiKey = null;
-        selectedApiKeyLabel = null;
-        load();
+      const active = Object.keys(ROW_FILTERS).filter((dimension) => selectedFilters[dimension]);
+      chipRow.style.display = active.length ? "flex" : "none";
+      active.forEach((dimension) => {
+        const text = "Filtered to " + ROW_FILTERS[dimension].label + ": " + selectedFilters[dimension].label;
+        const chip = el("span", {
+          className: "select-input",
+          style: "display:inline-flex;align-items:center;gap:var(--sp-2);padding:4px 10px;border-radius:999px;max-width:100%"
+        },
+          el("span", { title: text, style: "max-width:28rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, text),
+          el("button", {
+            type: "button",
+            "aria-label": "Clear " + ROW_FILTERS[dimension].label + " filter",
+            style: "border:none;background:none;cursor:pointer;font-weight:600;padding:0 0 0 4px"
+          }, "×")
+        );
+        chip.querySelector("button").addEventListener("click", () => {
+          delete selectedFilters[dimension];
+          load();
+        });
+        chipRow.appendChild(chip);
       });
-      chipRow.appendChild(chip);
     }
-    renderApiKeyChip();
+    renderFilterChips();
 
     function onGroupRowClick(row) {
-      selectedApiKey = row.key;
-      selectedApiKeyLabel = row.label || row.key;
+      const dimension = selectedGroupBy;
+      selectedFilters[dimension] = { value: row.key, label: row.label || row.key };
+      if (ROW_FILTERS[dimension].thenGroupBy) {
+        selectedGroupBy = ROW_FILTERS[dimension].thenGroupBy;
+        groupBySelect.value = selectedGroupBy;
+      }
       load();
     }
 
@@ -387,7 +415,7 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
         button.setAttribute("aria-pressed", button.textContent === label ? "true" : "false");
       });
       dispose();
-      renderApiKeyChip();
+      renderFilterChips();
       clear(content);
       content.appendChild(skeleton());
       try {
@@ -400,7 +428,7 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
         // 1-100), not a choice made here.
         params.set("limit_groups", "100");
         if (selectedCallType !== "all") params.set("call_type", selectedCallType);
-        if (selectedApiKey) params.set("api_key", selectedApiKey);
+        Object.keys(selectedFilters).forEach((dimension) => params.set(dimension, selectedFilters[dimension].value));
         const data = await api("GET", endpoints.costsUsage + "?" + params.toString());
         if (version !== requestVersion || getActiveTab() !== "costs") return;
         clear(content);
@@ -436,8 +464,8 @@ export function createCostsTab({ api, endpoints, el, clear, wrapTable, skeleton,
         if (data.groups.length) {
           const breakdownPanel = el("div", { className: "panel" },
             el("h2", null, "Breakdown by " + GROUP_BY_LABELS[selectedGroupBy]),
-            el("p", { className: "muted" }, selectedGroupBy === "api_key"
-              ? "Filter the whole page to one key's usage from any row."
+            el("p", { className: "muted" }, ROW_FILTERS[selectedGroupBy]
+              ? ROW_FILTERS[selectedGroupBy].hint
               : "Every group in this window, ranked by cost."));
           breakdownTable(breakdownPanel, data.groups, totals.cost_usd, selectedGroupBy, onGroupRowClick);
           content.appendChild(breakdownPanel);
