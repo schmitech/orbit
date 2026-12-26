@@ -169,3 +169,8 @@ Example prompts for an MCP-enabled adapter:
   and update `config/mcp_clients.yaml` to match.
 - `failed to listen`: your environment blocked local port binding. Run from a
   normal terminal session rather than a restricted sandbox.
+- `Cannot find module '../lib/binaries/CLI.js'` when running `npx pm2`: the
+  symlinks in `node_modules/.bin` were replaced by regular files, usually
+  because the project was copied or unzipped with `node_modules` included. Run
+  `npm ci` to reinstall. A global `pm2` install does not help, because `npx`
+  uses the project's copy first.
