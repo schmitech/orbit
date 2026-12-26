@@ -665,7 +665,7 @@ class CompositeIntentRetriever(BaseRetriever):
         partial_results = template_data.get('partial_results', self.cross_adapter_partial_results)
         timeout = template_data.get('timeout_per_adapter', self.cross_adapter_timeout)
 
-        logger.info(
+        logger.debug(
             f"Executing cross-adapter query across {len(target_adapters)} adapters "
             f"(strategy={merge_strategy}, template={best_match.template_id})"
         )
