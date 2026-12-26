@@ -14,6 +14,7 @@
 - **Cancelled requests in the Node API client**: `streamChat()` no longer sends the chat request if its abort signal was already cancelled; it now fails with `Stream cancelled by user`. ([#510](https://github.com/schmitech/orbit/pull/510))
 - **Costs on Elasticsearch**: the Costs tab now shows tokens and costs instead of $0. Records saved before this version stay without them, so periods that include those records show less than was spent. ([#511](https://github.com/schmitech/orbit/pull/511))
 - **Duplicate audit records on Elasticsearch**: a save that is retried after a timeout or dropped connection no longer adds a second copy, which would count its request, tokens and cost again.
+- **Unpriced requests on MongoDB**: the Costs tab now counts requests with no price or no usage reported, instead of always showing 0 for both. Existing records count too, so these numbers can rise after upgrading; total cost doesn't change. ([#512](https://github.com/schmitech/orbit/pull/512))
 
 ## [2.4.0] - 2026-12-25
 
