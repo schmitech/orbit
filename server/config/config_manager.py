@@ -335,6 +335,16 @@ def _validate_required_config(config: dict[str, Any]) -> None:
             )
 
     _validate_cors_config(config)
+    _validate_cost_alerts_config(config)
+
+
+def _validate_cost_alerts_config(config: dict[str, Any]) -> None:
+    """Refuse invalid cost budgets at startup instead of when they are first read."""
+    from services.cost_alert_service import parse_cost_budgets
+    try:
+        parse_cost_budgets(config)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
 
 
 def _validate_cors_config(config: dict[str, Any]) -> None:

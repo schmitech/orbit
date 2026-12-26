@@ -500,6 +500,19 @@ class AuditService:
             logger.exception("Error aggregating usage")
             return dict(self._EMPTY_USAGE_AGGREGATE)
 
+    async def aggregate_usage_strict(self, **query: Any) -> dict[str, Any]:
+        """
+        Like aggregate_usage, for callers that must not mistake a failure for
+        zero spend: raises when audit is unavailable, when the backend fails,
+        and when it could answer for only part of the data.
+        """
+        if not self.chat_events_enabled:
+            raise RuntimeError("Chat request audit is disabled or not initialized")
+        result = await self._strategy.aggregate_usage(**query)
+        if result.get("partial"):
+            raise RuntimeError(f"{self._strategy.backend_name} returned a partial usage aggregate")
+        return result
+
     async def log_admin_event(self, record: AdminAuditRecord) -> None:
         """
         Log a single admin/auth audit event.

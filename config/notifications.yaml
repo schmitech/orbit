@@ -1,0 +1,26 @@
+# Cost budgets: compares what has been spent this day, week or month with a
+# limit in US dollars. Administrators read the result at
+# GET /admin/observability/budgets.
+#
+# - Nothing is sent and no request is blocked when a budget is passed.
+# - Needs internal_services.audit.enabled: true, because the spend is read from
+#   the audit log. Costs are estimates from pricing.yaml, not provider invoices.
+# - An invalid rule stops the server from starting, with a message naming it.
+# - Changes need a server restart.
+#
+# See docs/token-usage-and-cost-tracking.md, "Cost budgets".
+
+cost_alerts:
+  enabled: false
+  timezone: "UTC"                     # IANA name; decides when a day, week or month begins
+  rules:
+    - id: "monthly-total"             # Unique name of the budget
+      enabled: true
+      period: "month"                 # "day", "week" (from Monday) or "month"
+      budget_usd: 500
+      thresholds_percent: [80, 100, 120]
+      # timezone: "America/New_York"  # Optional: overrides the time zone above
+      # Which requests count; {} means all. Values match exactly and combine with
+      # AND: provider, model, adapter_name, user_id, api_key (the key's id, or its
+      # masked value "...abc123" if the Costs tab shows no id for it).
+      filters: {}

@@ -1,8 +1,11 @@
 """
-Tests for GET /admin/observability/usage: permission gating (reuses the
+Tests for GET /admin/observability/budgets (at the end of this file) and
+GET /admin/observability/usage: permission gating (reuses the
 existing audit.read dependency), param validation, response shape, and the
 graceful-zeros path when aggregation is unavailable.
 """
+
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 from routes import admin as admin_routes
 from routes import auth_dependencies
 from auth.rbac import permissions_for_roles
+from services.cost_alert_service import CostAlertService, parse_cost_budgets
 
 
 def _user_info(roles):
@@ -608,3 +612,104 @@ def test_observability_usage_graceful_zeros_when_aggregation_unimplemented():
     data = resp.json()
     assert data["totals"]["requests"] == 0
     assert data["series"] == []
+
+
+# -------------------------------------------------------------------------
+# GET /admin/observability/budgets
+# -------------------------------------------------------------------------
+
+class FakeBudgetAuditService:
+    """$610 from six requests, three of them without a price."""
+
+    def __init__(self, chat_events_enabled=True, failing_model=None):
+        self.chat_events_enabled = chat_events_enabled
+        self.failing_model = failing_model
+        self.calls = []
+
+    async def aggregate_usage_strict(self, **query):
+        self.calls.append(query)
+        if self.failing_model and query["filters"].get("model") == self.failing_model:
+            raise ConnectionError("connection to db.internal refused")
+        return {"totals": {"cost_usd": 610.0, "requests": 6}, "requests_without_price": 3}
+
+
+def _budget_app(roles, audit_service, *rules):
+    app = _build_app(roles, audit_service=audit_service)
+    budgets = parse_cost_budgets({"cost_alerts": {"enabled": True, "timezone": "America/New_York", "rules": [
+        {"id": f"budget-{position}", "period": "month", "budget_usd": 500,
+         "thresholds_percent": [80, 100, 120, 150], **rule}
+        for position, rule in enumerate(rules)
+    ]}})
+    app.state.cost_alert_service = CostAlertService(
+        budgets, audit_service, now=lambda: datetime(2026, 12, 1, 3, tzinfo=timezone.utc),
+    )
+    return app
+
+
+@pytest.mark.parametrize(
+    "roles,expected_status",
+    [(["admin"], 200), (["auditor"], 200), (["operator"], 403), (["analyst"], 403), (["user"], 403)],
+)
+def test_budgets_require_audit_read(roles, expected_status):
+    audit_service = FakeBudgetAuditService()
+    with TestClient(_budget_app(roles, audit_service, {})) as client:
+        assert client.get("/admin/observability/budgets").status_code == expected_status
+    assert len(audit_service.calls) == (expected_status == 200)
+
+
+def test_budgets_deny_unauthenticated():
+    app = _budget_app(["admin"], FakeBudgetAuditService(), {})
+
+    async def no_user():
+        return None
+
+    app.dependency_overrides[auth_dependencies.get_current_user] = no_user
+    app.dependency_overrides[auth_dependencies.get_optional_user] = no_user
+    with TestClient(app) as client:
+        assert client.get("/admin/observability/budgets").status_code == 401
+
+
+def test_budgets_answer():
+    with TestClient(_budget_app(["admin"], FakeBudgetAuditService(), {"filters": {"model": "large"}})) as client:
+        assert client.get("/admin/observability/budgets").json() == {
+            "enabled": True,
+            "evaluated_at": "2026-12-01T03:00:00+00:00",
+            "budgets": [{
+                "id": "budget-0", "period": "month", "timezone": "America/New_York",
+                "period_start": "2026-11-01T00:00:00-04:00", "period_end": "2026-12-01T00:00:00-05:00",
+                "filters": {"model": "large"}, "budget_usd": 500, "thresholds_percent": [80, 100, 120, 150],
+                "status": "ok", "error": None,
+                "spend_usd": 610, "percent_used": 122, "thresholds_passed": [80, 100, 120],
+                "requests": 6, "requests_without_price": 3, "is_lower_bound": True,
+            }],
+        }
+
+
+def test_one_failing_budget_does_not_hide_the_others():
+    app = _budget_app(
+        ["admin"], FakeBudgetAuditService(failing_model="small"),
+        {"filters": {"model": "small"}}, {"filters": {"model": "large"}},
+    )
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/budgets")
+    failed, answered = resp.json()["budgets"]
+    assert (failed["status"], failed["spend_usd"], failed["thresholds_passed"]) == ("error", None, None)
+    assert (answered["status"], answered["spend_usd"]) == ("ok", 610)
+    assert "db.internal" not in resp.text
+
+
+@pytest.mark.parametrize("audit_service", [None, FakeBudgetAuditService(chat_events_enabled=False)])
+def test_budgets_503_when_chat_audit_is_off(audit_service):
+    with TestClient(_budget_app(["admin"], audit_service, {})) as client:
+        assert client.get("/admin/observability/budgets").status_code == 503
+
+
+def test_budgets_off_does_not_query():
+    """Also without audit: nobody configured a budget, so nothing is missing."""
+    audit_service = FakeBudgetAuditService()
+    for service in (audit_service, None):
+        with TestClient(_build_app(["admin"], audit_service=service)) as client:
+            resp = client.get("/admin/observability/budgets")
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": False, "evaluated_at": None, "budgets": []}
+    assert audit_service.calls == []

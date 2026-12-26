@@ -177,6 +177,9 @@ class ServiceFactory:
         # Initialize Audit Service (for audit trail storage)
         await self._initialize_audit_service(app)
 
+        # Cost budgets read their spend from the audit service
+        self._initialize_cost_alert_service(app)
+
         # Initialize Tool Skill Service (Phase 3 DB-backed admin skills;
         # requires database to be initialized first, same as prompts/audit)
         await self._initialize_tool_skill_service(app)
@@ -688,6 +691,19 @@ class ServiceFactory:
             logger.warning(f"Failed to initialize Audit Service: {e!s}")
             # Don't fail startup if audit service fails
             app.state.audit_service = None
+
+    def _initialize_cost_alert_service(self, app: FastAPI) -> None:
+        """Set up the cost budgets; None when there are none. Starts no task."""
+        from services.cost_alert_service import CostAlertService, parse_cost_budgets
+
+        budgets = parse_cost_budgets(self.config)
+        audit_service = getattr(app.state, 'audit_service', None)
+        app.state.cost_alert_service = CostAlertService(budgets, audit_service) if budgets else None
+        if budgets and audit_service is None:
+            logger.warning(
+                "Cost budgets are configured but cannot be evaluated: "
+                "they need internal_services.audit.enabled: true."
+            )
 
     async def _initialize_metrics_service(self, app: FastAPI) -> None:
         """Initialize Metrics Service for monitoring."""

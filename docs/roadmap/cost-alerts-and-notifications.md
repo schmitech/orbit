@@ -1,5 +1,16 @@
 # Cost Alerts and Notifications — Implementation Plan
 
+> **Status:** part 1 is built: budget rules in `config/notifications.yaml`, their
+> validation at startup, the spend per rule and period, and the read-only
+> `GET /admin/observability/budgets` (see "Cost budgets" in
+> `docs/token-usage-and-cost-tracking.md`). It also accepts weekly budgets and a
+> `timezone` per rule, which this plan doesn't list.
+>
+> **Still to build:** the `notifications.transports` section and the `transports`
+> and `evaluation_interval_seconds` settings (refused until then), the background
+> evaluation, stored thresholds and deliveries, retries, the signed webhook,
+> running on several workers, and the Prometheus counters.
+
 ## Summary
 
 Build a transport-neutral cost-alerting system on ORBIT's existing audit cost

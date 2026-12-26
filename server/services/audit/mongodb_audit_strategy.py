@@ -366,6 +366,9 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
                     "$cond": [{"$and": [cost_unknown, {"$not": [tokens_unknown]}]}, 1, 0]
                 }},
                 "unreported_requests": {"$sum": {"$cond": [tokens_unknown, 1, 0]}},
+                "requests_without_price": {"$sum": {"$cond": [
+                    {"$or": [cost_unknown, {"$in": ["$pricing_source", ["unpriced", "unreported"]]}]}, 1, 0,
+                ]}},
             }},
         ]
         totals_result = await collection.aggregate(totals_pipeline).to_list(length=1)
@@ -438,6 +441,7 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
             },
             "series": series,
             "groups": groups,
+            "requests_without_price": totals_doc.get("requests_without_price", 0),
         }
 
     async def close(self) -> None:

@@ -238,6 +238,16 @@ class TestValidateRequiredConfig:
         with pytest.raises(RuntimeError, match='allow_credentials'):
             _validate_required_config(config)
 
+    def test_invalid_cost_budget_raises(self):
+        config = {
+            'auth': {'default_admin_password': 'secure123'},
+            'cost_alerts': {'enabled': True, 'rules': [{'id': 'monthly-total', 'period': 'year'}]},
+        }
+        with pytest.raises(RuntimeError, match="cost_alerts rule 'monthly-total': period must be one of"):
+            _validate_required_config(config)
+        config['cost_alerts']['enabled'] = False
+        _validate_required_config(config)
+
     def test_mongodb_backend_requires_password(self):
         config = {
             'auth': {'default_admin_password': 'secure123'},
