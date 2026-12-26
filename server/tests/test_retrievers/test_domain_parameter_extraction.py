@@ -186,3 +186,42 @@ def test_generic_date_range_requires_date_like_values():
     strategy = GenericDomainStrategy(DomainConfig({}))
 
     assert strategy._extract_date_range("orders from the East Side to the West Side", {}) is None
+
+
+def _extract_dates(query, *names):
+    domain_config = DomainConfig({})
+    extractor = ValueExtractor(domain_config, patterns={}, domain_strategy=GenericDomainStrategy(domain_config))
+    return tuple(
+        extractor.extract_template_parameter(query, {"name": name, "type": "date", "required": True})
+        for name in names
+    )
+
+
+@pytest.mark.parametrize("names", [("start_date", "end_date"), ("date_start", "date_end"), ("from_date", "to_date")])
+@pytest.mark.parametrize("query, expected", [
+    ("Show me sales between 2024-01-01 and 2024-03-31", ("2024-01-01", "2024-03-31")),
+    ("Show me sales from 01/01/2024 to 03/31/2024", ("2024-01-01", "2024-03-31")),
+    # First nl_example of the shipped sales_date_range template
+    ("Show me sales between January 1 and March 31, 2024", ("2024-01-01", "2024-03-31")),
+    ("Sales from Jan 5th, 2023 to Sept 2nd, 2024", ("2023-01-05", "2024-09-02")),
+    ("Sales from December 15 to January 10, 2024", ("2023-12-15", "2024-01-10")),
+    ("Sales from January 1, 2024 to 2024-03-31", ("2024-01-01", "2024-03-31")),
+    ("Sales from January 1, 2024 to March 31", ("2024-01-01", "2024-03-31")),
+])
+def test_date_range_binds_each_bound_to_its_own_date(names, query, expected):
+    assert _extract_dates(query, *names) == expected
+
+
+def test_single_date_fills_both_bounds_and_plain_date_params():
+    query = "Show me sales on March 5, 2024"
+    assert _extract_dates(query, "start_date", "end_date", "sale_date") == ("2024-03-05",) * 3
+
+
+def test_plain_date_param_takes_the_first_date():
+    assert _extract_dates("Orders on 2024-01-01, compare with 2024-03-31", "order_date") == ("2024-01-01",)
+
+
+def test_words_that_start_like_a_month_are_not_dates():
+    query = "Sales from 2024-01-01 to 2024-03-31 for Market 12"
+    assert _extract_dates(query, "start_date", "end_date") == ("2024-01-01", "2024-03-31")
+    assert _extract_dates("Sales for Market 12", "start_date") == (None,)

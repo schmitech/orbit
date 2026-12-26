@@ -5,7 +5,7 @@ Value extractor for applying patterns and parsing user input
 import re
 import logging
 from typing import Any, Optional
-from datetime import datetime
+from datetime import date, datetime
 from ...domain import DomainConfig
 
 logger = logging.getLogger(__name__)
@@ -194,6 +194,68 @@ class ValueExtractor:
 
         return None
 
+    _DATE_END_WORDS = frozenset({'end', 'to', 'until', 'before', 'through'})
+
+    _DATE_PATTERN = re.compile(
+        r'\b(?:'
+        r'(?P<numeric>\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4})'
+        r'|(?P<month>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?'
+        r'|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?'
+        r'\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(?P<year>\d{4})\b(?!-\d))?'
+        r')',
+        re.IGNORECASE,
+    )
+
+    def _find_dates(self, user_query: str) -> list[str]:
+        """Find the dates written in the query, in order, in ISO format where possible.
+
+        In "January 1 and March 31, 2024" the year is written once, so a date without
+        a year takes it from its neighbour. A date whose year is not in the query is
+        returned as written.
+        """
+        matches = list(self._DATE_PATTERN.finditer(user_query))
+        found: list[date | None] = []
+        for match in matches:
+            if match['numeric']:
+                iso = self._parse_date(match['numeric'])
+                found.append(date.fromisoformat(iso) if iso else None)
+            else:
+                found.append(self._month_date(match, match['year']))
+
+        # Backwards, so that each date sees the resolved year of the one after it
+        for i in reversed(range(len(matches))):
+            match = matches[i]
+            if match['numeric'] or match['year']:
+                continue
+            following = found[i + 1] if i + 1 < len(found) else None
+            previous = found[i - 1] if i > 0 else None
+            if following:
+                value = self._month_date(match, following.year)
+                # "December 15 to January 10, 2024" starts in the year before
+                if value and value > following:
+                    value = self._month_date(match, following.year - 1)
+                found[i] = value
+            elif previous:
+                value = self._month_date(match, previous.year)
+                if value and value < previous:
+                    value = self._month_date(match, previous.year + 1)
+                found[i] = value
+
+        return [
+            value.isoformat() if value else match.group(0).strip()
+            for match, value in zip(matches, found, strict=True)
+        ]
+
+    @staticmethod
+    def _month_date(match: re.Match, year: Any) -> date | None:
+        """Build a date from a month-name match, or None if it is not a real date."""
+        if not year:
+            return None
+        try:
+            return datetime.strptime(f"{match['month'][:3]} {match['day']} {year}", "%b %d %Y").date()
+        except ValueError:
+            return None
+
     def _parse_boolean(self, value_str: str) -> Optional[bool]:
         """Parse boolean values"""
         value_lower = value_str.lower().strip()
@@ -331,21 +393,11 @@ class ValueExtractor:
 
         # Handle date parameters
         if param_type == 'date':
-            # Look for date patterns
-            date_patterns = [
-                r'(\d{4}-\d{2}-\d{2})',  # YYYY-MM-DD
-                r'(\d{2}/\d{2}/\d{4})',  # MM/DD/YYYY
-                r'(\d{2}-\d{2}-\d{4})',  # DD-MM-YYYY
-                # Month names
-                r'((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?',
-            ]
-
-            for pattern in date_patterns:
-                match = re.search(pattern, user_query, re.IGNORECASE)
-                if match:
-                    # For simplicity, return the matched string
-                    # In production, you'd parse and normalize this
-                    return match.group(0)
+            dates = self._find_dates(user_query)
+            if dates:
+                # In a range the end bound is the last date; every other parameter takes the first
+                is_end = not self._DATE_END_WORDS.isdisjoint(param_name.lower().split('_'))
+                return dates[-1] if is_end else dates[0]
 
         # Handle enum/status parameters
         if param_type == 'enum' and 'allowed_values' in param:
