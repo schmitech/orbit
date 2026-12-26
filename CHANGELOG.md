@@ -2,11 +2,16 @@
 
 ## [2.4.1] - 2026-12-26
 
+### Improvements
+- **Costs for one user**: on the Costs tab, group by User and press **Filter** on a row, or click its bar, to see that user's models, days and totals. It can be combined with the API key filter, and the usage endpoint accepts `user_id` too. On Elasticsearch, costs still show as $0. ([#509](https://github.com/schmitech/orbit/pull/509))
+
 ### Bug Fixes
+- **Costs tab bars**: clicking a bar could open a different one of similar length. ([#509](https://github.com/schmitech/orbit/pull/509))
 - **Date ranges in intent queries**: the start and end of a range now each get their own date. Ambiguous dates such as `05/04/2024` are month-first; set `date_format: european` in the domain config for day-first. ([#506](https://github.com/schmitech/orbit/pull/506))
 - **Amount ranges in intent queries**: "from $50 to $200" now sets both the minimum and the maximum, and amounts such as `$50k`, `$1.5M` and `$2 billion` are read in full. A range written as money only fills money parameters, so it no longer sets a minimum rating, for example. ([#508](https://github.com/schmitech/orbit/pull/508))
 - **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows instead of `?`. Right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile. ([#507](https://github.com/schmitech/orbit/pull/507))
 - **Wrong reply language**: messages that quote a French phrase or Japanese word, or have Chinese, Japanese or Thai text right after a URL, are now answered in the right language. Replies can also include translations the user asks for.
+- **Cancelled requests in the Node API client**: `streamChat()` no longer sends the chat request if its abort signal was already cancelled; it now fails with `Stream cancelled by user`. ([#510](https://github.com/schmitech/orbit/pull/510))
 
 ## [2.4.0] - 2026-12-25
 
