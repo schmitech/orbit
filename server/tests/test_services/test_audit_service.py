@@ -1654,6 +1654,31 @@ class TestUsageFieldsRoundTrip:
         assert result['usage_quantity'] == 2.0
 
     @pytest.mark.asyncio
+    async def test_elasticsearch_store_sends_every_usage_field(self):
+        """Elasticsearch builds its document by hand, so compare it with
+        to_dict(): a field added there must not be forgotten here."""
+        from services.audit.elasticsearch_audit_strategy import ElasticsearchAuditStrategy
+
+        strategy = ElasticsearchAuditStrategy({'internal_services': {'audit': {}}})
+        strategy._initialized = True
+        strategy._es_client = AsyncMock()
+        common = {
+            "timestamp": datetime(2026, 1, 5), "query": "q", "response": "r", "provider": "openai",
+            "blocked": False, "ip": "127.0.0.1", "session_id": "s", "user_id": "u", "adapter_name": "a",
+            "model": "m", "call_type": "chat", "api_key": {"key": "...aaa111"},
+        }
+        full = AuditRecord(
+            **common, prompt_tokens=80, completion_tokens=20, total_tokens=100, reasoning_tokens=5,
+            cached_prompt_tokens=30, cost_usd=0.0, input_rate_per_1m=0.0, output_rate_per_1m=0.0,
+            pricing_source="local_zero", usage_unit="images", usage_quantity=2.0,
+        )
+        assert None not in vars(full).values()  # set new fields above too
+
+        for record in (full, AuditRecord(**common)):
+            assert await strategy.store(record)
+            assert strategy._es_client.index.call_args.kwargs["document"] == record.to_dict()
+
+    @pytest.mark.asyncio
     async def test_sqlite_store_and_query_preserves_media_usage_fields(self, sqlite_service_with_audit):
         """A discrete-unit media request (image generation, TTS, etc.) must
         round-trip usage_unit/usage_quantity alongside the shared cost_usd

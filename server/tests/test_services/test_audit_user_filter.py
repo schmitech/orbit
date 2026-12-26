@@ -1,11 +1,12 @@
 """
-The `user_id` filter of aggregate_usage, on all four audit backends.
+Stored costs and the `user_id` filter of aggregate_usage, on all four audit
+backends.
 
-TestUserFilterContract stores the same rows in each backend and asks the same
-questions. SQLite always runs. PostgreSQL, MongoDB and Elasticsearch run when
-their INTERNAL_SERVICES_* environment variables (see env.example) point to a
-live server, and are skipped otherwise; each test uses a table, collection or
-index of its own and drops it afterwards.
+TestStoredUsageContract and TestUserFilterContract store the same rows in each
+backend and ask the same questions. SQLite always runs. PostgreSQL, MongoDB
+and Elasticsearch run when their INTERNAL_SERVICES_* environment variables
+(see env.example) point to a live server, and are skipped otherwise; each test
+uses a table, collection or index of its own and drops it afterwards.
 
 TestUserFilterQueryShape needs no server: it checks what each backend sends.
 
@@ -155,13 +156,7 @@ async def _store(service, user_id, day, model, key, cost):
         api_key={"key": key, "timestamp": "2026-01-05T10:00:00"},
         prompt_tokens=80, completion_tokens=20, total_tokens=100, cost_usd=cost,
     )
-    strategy = service._strategy
-    if strategy.backend_name == "elasticsearch":
-        # ElasticsearchAuditStrategy.store() does not write the token and cost
-        # fields, so index the whole record to have amounts to filter.
-        await strategy._es_client.index(index=strategy._index_name, document=record.to_dict(), refresh="wait_for")
-    else:
-        assert await strategy.store(record)
+    assert await service._strategy.store(record)
 
 
 async def _store_hundred_dollars(service):
@@ -179,6 +174,93 @@ async def _usage(service, group_by="model", since=WINDOW["since"], until=WINDOW[
         "days": {entry["bucket"][:10]: entry["cost_usd"] for entry in result["series"]},
         "groups": {group["key"]: group["cost_usd"] for group in result["groups"]},
     }
+
+
+USAGE_FIELDS = (
+    "prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "cached_prompt_tokens",
+    "cost_usd", "input_rate_per_1m", "output_rate_per_1m", "pricing_source", "usage_unit", "usage_quantity",
+)
+
+# One request of each kind; a field that is not named is unknown. The first one
+# names them all, because PostgreSQL types the columns of a table that is not
+# called audit_logs from its first row.
+REQUESTS = {
+    "priced": {
+        "prompt_tokens": 800, "completion_tokens": 200, "total_tokens": 1000, "reasoning_tokens": 50,
+        "cached_prompt_tokens": 300, "cost_usd": 2.75, "input_rate_per_1m": 2.5, "output_rate_per_1m": 10.0,
+        "pricing_source": "exact", "usage_unit": "seconds", "usage_quantity": 1.5,
+    },
+    "tiny": {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7, "cost_usd": 0.000001},
+    "free": {
+        "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "cost_usd": 0.0,
+        "input_rate_per_1m": 0.0, "output_rate_per_1m": 0.0, "pricing_source": "local_zero",
+    },
+    "unpriced": {"prompt_tokens": 60, "completion_tokens": 40, "total_tokens": 100, "pricing_source": "unpriced"},
+    "image": {"cost_usd": 0.08, "pricing_source": "pattern", "usage_unit": "images", "usage_quantity": 2.0},
+    "unreported": {},
+}
+
+
+async def _store_request(service, kind, usage, model="large"):
+    assert await service._strategy.store(AuditRecord(
+        timestamp=datetime(2026, 1, 5, 10, 0, 0), query="q", response="r", provider="openai", blocked=False,
+        ip="127.0.0.1", session_id=kind, model=model, call_type="chat", **usage,
+    ))
+
+
+class TestStoredUsageContract:
+
+    @pytest.mark.asyncio
+    async def test_every_usage_field_is_read_back(self, audit_service):
+        """Unknown stays unknown, and 0 and very small costs stay what they are."""
+        for kind, usage in REQUESTS.items():
+            await _store_request(audit_service, kind, usage)
+
+        for kind, usage in REQUESTS.items():
+            [row] = await audit_service.query_audit_logs({"session_id": kind})
+            stored = {name: row[name] for name in USAGE_FIELDS if row.get(name) is not None}
+            assert stored == pytest.approx(usage), kind
+
+        # 2.75 + 0.000001 + 0 + 0.08
+        totals = (await audit_service.aggregate_usage(**WINDOW))["totals"]
+        assert totals["cost_usd"] == pytest.approx(2.830001, abs=5e-7)
+        assert totals["requests"] == 6
+        assert (totals["prompt_tokens"], totals["completion_tokens"], totals["total_tokens"]) == (877, 245, 1122)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("audit_service", ["sqlite", "postgres", "elasticsearch"], indirect=True)
+    async def test_free_is_not_unpriced(self, audit_service):
+        """MongoDB is left out: it does not count an absent cost as unpriced."""
+        for model, kind in (("local", "free"), ("mixed", "priced"), ("mixed", "unpriced"), ("large", "priced")):
+            await _store_request(audit_service, kind, REQUESTS[kind], model=model)
+
+        result = await audit_service.aggregate_usage(**WINDOW, group_by="model")
+        assert {group["key"]: (group["cost_usd"], group["unpriced"]) for group in result["groups"]} == {
+            "local": (0, False), "mixed": (2.75, True), "large": (2.75, False),
+        }
+        assert result["totals"]["unpriced_requests"] == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dynamic", ["true", "strict"])
+    @pytest.mark.parametrize("audit_service", ["elasticsearch"], indirect=True)
+    async def test_index_from_before_the_usage_fields(self, audit_service, dynamic):
+        """Startup adds the fields to an existing index, also to one that
+        rejects unknown fields, so a first cost of a whole 1 does not make the
+        field an integer that would cut 0.25 to 0."""
+        strategy = audit_service._strategy
+        indices, name = strategy._es_client.indices, strategy._index_name
+        properties = (await indices.get_mapping(index=name))[name]["mappings"]["properties"]
+        old = {field: mapping for field, mapping in properties.items() if field not in USAGE_FIELDS}
+        assert len(old) == len(properties) - len(USAGE_FIELDS)
+        await indices.delete(index=name)
+        await indices.create(index=name, mappings={"dynamic": dynamic, "properties": old})
+
+        await strategy._setup_index()
+
+        await _store_request(audit_service, "whole", {"total_tokens": 10, "cost_usd": 1})
+        await _store_request(audit_service, "fraction", {"total_tokens": 10, "cost_usd": 0.25})
+        totals = (await audit_service.aggregate_usage(**WINDOW))["totals"]
+        assert (totals["requests"], totals["total_tokens"], totals["cost_usd"]) == (2, 20, 1.25)
 
 
 class TestUserFilterContract:
