@@ -375,6 +375,11 @@ Costs tab's totals need no changes to include media spend.
 
 ## Known limitations
 
+- **Older Elasticsearch audit records have no usage.** The Elasticsearch
+  backend did not save the token, cost and usage-unit fields at first. Records
+  from that time are not filled in later: they count as requests "with no
+  usage reported" and add nothing to tokens or cost, so a period that includes
+  them shows less than was spent.
 - **Cancelled/cached responses**: a cancelled stream never sees a final
   usage chunk, and a query-cache hit never calls the provider at all — both
   correctly leave usage unreported (`total_tokens: null`), not `0`.

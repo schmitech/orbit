@@ -282,6 +282,13 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                 f"(non-fatal, the api_key group_by/filter falls back to the masked key): {e}"
             )
 
+    # Token and cost fields that store() copies from the record as they are.
+    _USAGE_FIELDS = (
+        "prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "cached_prompt_tokens",
+        "cost_usd", "input_rate_per_1m", "output_rate_per_1m", "pricing_source",
+        "usage_unit", "usage_quantity",
+    )
+
     async def store(self, record: AuditRecord) -> bool:
         """
         Store an audit record in Elasticsearch.
@@ -345,6 +352,13 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
 
             if record.call_type:
                 document["call_type"] = record.call_type
+
+            # None means unknown and is left out, so it never reads as 0; a
+            # real 0 (e.g. a free local model) is stored.
+            for name in self._USAGE_FIELDS:
+                value = getattr(record, name)
+                if value is not None:
+                    document[name] = value
 
             # Index document
             result = await self._es_client.index(
@@ -652,6 +666,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             "total_tokens": {"sum": {"field": "total_tokens"}},
             "cost_usd": {"sum": {"field": "cost_usd"}},
         }
+        # A group is unpriced when any of its requests has no cost; a stored 0 is a price.
+        group_aggs = {**sum_aggs, "unpriced": {"missing": {"field": "cost_usd"}}}
         group_column = self._resolve_dimension_field(group_by)
         aggs = {
             **sum_aggs,
@@ -675,12 +691,12 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                     "script": self._api_key_terms_script(masked_to_id),
                     "size": limit_groups, "order": {"cost_usd": "desc"},
                 },
-                "aggs": sum_aggs,
+                "aggs": group_aggs,
             }
         elif group_column:
             aggs["groups"] = {
                 "terms": {"field": group_column, "size": limit_groups, "order": {"cost_usd": "desc"}},
-                "aggs": sum_aggs,
+                "aggs": group_aggs,
             }
 
         response = await self._es_client.search(
@@ -704,13 +720,12 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         groups: list[dict[str, Any]] = []
         if group_by == "api_key" or group_column:
             for bucket_doc in es_aggs.get("groups", {}).get("buckets", []):
-                cost = bucket_doc.get("cost_usd", {}).get("value") or 0.0
                 groups.append({
                     "key": bucket_doc.get("key"),
                     "requests": bucket_doc.get("doc_count", 0),
                     "total_tokens": bucket_doc.get("total_tokens", {}).get("value") or 0,
-                    "cost_usd": cost,
-                    "unpriced": cost == 0.0,
+                    "cost_usd": bucket_doc.get("cost_usd", {}).get("value") or 0.0,
+                    "unpriced": bucket_doc.get("unpriced", {}).get("doc_count", 0) > 0,
                 })
 
         total_requests = response.get("hits", {}).get("total", {}).get("value", 0)
