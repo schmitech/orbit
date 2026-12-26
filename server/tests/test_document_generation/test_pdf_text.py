@@ -5,9 +5,12 @@ import logging
 import os
 import sys
 import unicodedata
+from itertools import pairwise
 
 import pytest
 from pypdf import PdfReader
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
@@ -144,3 +147,87 @@ def test_without_dejavu_sans(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         assert "Total: ???" in _render("Total: Мир").extract_text()
     assert "CYRILLIC (3)" in caplog.text
+
+
+def test_without_the_dejavu_font_files(monkeypatch, caplog, tmp_path):
+    import matplotlib
+
+    for name in ("DejaVuSans", "DejaVuSans-Bold"):
+        monkeypatch.delitem(pdfmetrics._fonts, name, raising=False)
+    monkeypatch.setattr(matplotlib, "get_data_path", lambda: str(tmp_path))
+    with caplog.at_level(logging.WARNING):
+        assert "plain english" in _render("plain english").extract_text()
+    assert "DejaVu Sans is not available" in caplog.text
+
+
+@pytest.mark.parametrize("text, fonts", [
+    ("第一季度收入增长，使用这个平台。产品名为", {"STSong-Light"}),
+    ("第一季度收入增长，使用这个平台。产品名为 メーター", {"STSong-Light", "HeiseiKakuGo-W5"}),  # "ー" is only Japanese
+    ("第一季度收入增长，使用这个平台。产品名为 매출", {"STSong-Light", "HYGothic-Medium"}),
+    ("臺灣營業額與資產負債表報告", {"MSung-Light"}),
+    ("売上は前年比で増加しました", {"HeiseiKakuGo-W5"}),
+    ("カタカナ", {"HeiseiKakuGo-W5"}),
+    ("매출이 증가했습니다", {"HYGothic-Medium"}),
+    ("朱镕基", {"STSong-Light"}),  # the second character is in GBK but not in GB 2312
+])
+def test_cjk_characters_use_a_font_that_has_them(text, fonts):
+    builder = pdf_text.PDFText(text)
+    runs = builder._runs(text.replace(" ", ""), "Helvetica")
+    assert {name for name, _ in runs} == fonts
+    for name, run in runs:
+        for ch in run:
+            assert any(pdf_text._can_encode(ch, encoding) for encoding in pdf_text._CJK_FONTS[name])
+
+
+def test_each_paragraph_of_a_mixed_document_uses_its_own_font():
+    texts = {"收入增长，使用平台": "STSong-Light", "臺灣資產": "MSung-Light", "売上は増加": "HeiseiKakuGo-W5"}
+    builder = pdf_text.PDFText(" ".join(texts))
+    for text, font in texts.items():
+        assert builder._runs(text, "Helvetica") == [(font, text)]
+
+
+def test_traditional_chinese_uses_its_own_encoding():
+    fonts = [font.get_object() for font in _render("臺灣營業額")["/Resources"]["/Font"].values()]
+    assert [font["/Encoding"] for font in fonts if font["/BaseFont"] == "/MSung-Light"] == ["/UniCNS-UCS2-H"]
+
+
+@pytest.mark.parametrize("text", ["ゔぁいおりん", "㐂寿", "ヷ〠㋐"])
+def test_japanese_characters_outside_the_legacy_encodings_are_kept(text, caplog):
+    with caplog.at_level(logging.WARNING):
+        page = _render(text)
+    assert text in page.extract_text()
+    assert "/HeiseiKakuGo-W5" in _fonts(page)
+    assert "PDF has '?'" not in caplog.text
+
+
+def test_cjk_character_without_a_font_is_logged(caplog):
+    with caplog.at_level(logging.WARNING):
+        assert "?" in _render("中文 \u4dae").extract_text()
+    assert "CJK (1)" in caplog.text
+
+
+class _SliceCounter(str):
+    """A string that counts the characters copied out of it."""
+
+    copied = 0
+
+    def __getitem__(self, key):
+        part = super().__getitem__(key)
+        self.copied += len(part)
+        return part
+
+
+def test_long_word_in_right_to_left_text_is_handled_a_line_at_a_time(monkeypatch):
+    word = _SliceCounter("aB3" * 4000)
+    builder = pdf_text.PDFText("")
+    paragraph = pdf_text._BidiParagraph(builder, "مرحبا", ParagraphStyle("Body"))
+    paragraph._words.append(word)
+    measured = []
+    width = builder.width
+    monkeypatch.setattr(builder, "width", lambda text, *args: measured.append(len(text)) or width(text, *args))
+    lines = paragraph._lines(450)
+    assert "".join(lines[1:]) == word
+    assert all(width(line, "Helvetica", 10) <= 450 for line in lines)
+    assert all(width(line + following[0], "Helvetica", 10) > 450 for line, following in pairwise(lines[1:]))
+    assert sum(measured) < 20 * len(word)
+    assert word.copied < 20 * len(word)

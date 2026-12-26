@@ -17,7 +17,7 @@ from reportlab.lib.enums import TA_LEFT, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import Flowable, Paragraph
 
 logger = logging.getLogger(__name__)
@@ -50,20 +50,53 @@ _CJK_RANGES = (
     (0x1100, 0x11FF), (0x2E80, 0x9FFF), (0xAC00, 0xD7AF), (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF),
 )
 
+# The fonts aren't embedded, so what they can show depends on the viewer. Viewers reliably have the characters of the
+# first encoding. Those that only the second one adds are used when no font has them in its first.
+_CJK_FONTS = {
+    "STSong-Light": ("gb2312", "gbk"),
+    "MSung-Light": ("big5", "cp950"),
+    "HeiseiKakuGo-W5": ("shift_jis", "cp932"),
+    "HYGothic-Medium": ("euc_kr", "cp949"),
+}
+
+# Characters that the Japanese font has but neither of its encodings covers, such as "ゔ". Taken from Adobe's
+# UniJIS-UCS2-H, which ReportLab doesn't include; PDFium draws them all. The simplified Chinese table lists thousands
+# more, but PDFium leaves most of those blank.
+_JAPANESE_EXTRA_RANGES = (
+    (0x2E83, 0x2E83), (0x2E85, 0x2E85), (0x2E87, 0x2E87), (0x2E89, 0x2E89), (0x2E8B, 0x2E90), (0x2E92, 0x2E99),
+    (0x2E9B, 0x2E9B), (0x2E9F, 0x2EA4), (0x2EA6, 0x2EA6), (0x2EA8, 0x2EAE), (0x2EB1, 0x2EB3), (0x2EB7, 0x2EB7),
+    (0x2EB9, 0x2EB9), (0x2EBC, 0x2EC4), (0x2EC6, 0x2EC6), (0x2ECA, 0x2ECA), (0x2ECC, 0x2ECD), (0x2ECF, 0x2ECF),
+    (0x2ED1, 0x2ED2), (0x2ED6, 0x2ED8), (0x2EDD, 0x2EDF), (0x2EE4, 0x2EE4), (0x2EE8, 0x2EE9), (0x2EEB, 0x2EEB),
+    (0x2EED, 0x2EED), (0x2EEF, 0x2EEF), (0x2EF2, 0x2EF2), (0x2F00, 0x2FD5), (0x3004, 0x3004), (0x3020, 0x3020),
+    (0x3030, 0x3030), (0x3033, 0x3036), (0x3094, 0x3094), (0x30F7, 0x30FA), (0x322A, 0x3243), (0x3280, 0x32B0),
+    (0x32D0, 0x32FE), (0x3300, 0x332A), (0x332D, 0x3356), (0x3371, 0x3371), (0x337F, 0x33D7), (0x33DA, 0x33DA),
+    (0x3402, 0x3402), (0x3405, 0x3405), (0x3427, 0x3427), (0x3488, 0x3488), (0x34DB, 0x34DB), (0x351F, 0x351F),
+    (0x353E, 0x353E), (0x378D, 0x378D), (0x37E2, 0x37E2), (0x3AF3, 0x3AF3), (0x3B22, 0x3B22), (0x3B88, 0x3B88),
+    (0x3E8A, 0x3E8A), (0x3EDA, 0x3EDA), (0x3FB1, 0x3FB1), (0x4093, 0x4093), (0x4103, 0x4103), (0x4264, 0x4264),
+    (0x4293, 0x4293), (0x440C, 0x440C), (0x4453, 0x4453), (0x457A, 0x457A), (0x4665, 0x4665), (0x46AE, 0x46AE),
+    (0x4BE8, 0x4BE8), (0xFE32, 0xFE32), (0xFFE8, 0xFFE8),
+)
+
 
 def _is_latin(ch: str) -> bool:
     """True if ReportLab's standard fonts have the character."""
-    if ord(ch) <= 0xFF:
-        return True
+    return ord(ch) <= 0xFF or _can_encode(ch, "cp1252")
+
+
+def _can_encode(ch: str, encoding: str) -> bool:
     try:
-        ch.encode("cp1252")
+        ch.encode(encoding)
     except UnicodeEncodeError:
         return False
     return True
 
 
+def _in_ranges(ch: str, ranges: tuple[tuple[int, int], ...]) -> bool:
+    return any(lo <= ord(ch) <= hi for lo, hi in ranges)
+
+
 def _is_cjk(ch: str) -> bool:
-    return any(lo <= ord(ch) <= hi for lo, hi in _CJK_RANGES)
+    return _in_ranges(ch, _CJK_RANGES)
 
 
 def _is_hangul(ch: str) -> bool:
@@ -93,10 +126,19 @@ def _dejavu_glyphs() -> dict:
             font_dir = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
             for name in (_DEJAVU_BOLD, _DEJAVU):
                 pdfmetrics.registerFont(TTFont(name, os.path.join(font_dir, f"{name}.ttf")))
-        except (ImportError, OSError) as exc:
+        except (ImportError, OSError, TTFError) as exc:
             logger.warning("DejaVu Sans is not available, PDFs can only show Latin and CJK text: %s", exc)
             return {}
     return pdfmetrics.getFont(_DEJAVU).face.charToGlyph
+
+
+def _register_cjk_font(name: str) -> None:
+    if name in pdfmetrics.getRegisteredFontNames():
+        return
+    font = UnicodeCIDFont(name)
+    if name == "MSung-Light":
+        font.encodingName = "UniCNS-UCS2-H"  # ReportLab pairs it with the simplified Chinese encoding
+    pdfmetrics.registerFont(font)
 
 
 class PDFText:
@@ -106,20 +148,35 @@ class PDFText:
         self._glyphs = _dejavu_glyphs()
         self._missing: Counter = Counter()
         self._has_rtl = False
-        self._cjk_font = self._pick_cjk_font(document)
+        self._cjk_order = self._order_cjk_fonts(document, self._default_cjk_order(document))
 
     @staticmethod
-    def _pick_cjk_font(text: str) -> str:
-        """Han characters are shared, so the rest of the document decides which language they are in."""
+    def _default_cjk_order(text: str) -> list[str]:
+        """Kana and Hangul decide between fonts that have equally much of the document."""
+        first = []
         if any(0x3040 <= ord(ch) <= 0x30FF for ch in text):
-            name = "HeiseiKakuGo-W5"
-        elif any(_is_hangul(ch) for ch in text):
-            name = "HYGothic-Medium"
-        else:
-            name = "STSong-Light"
-        if name not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(UnicodeCIDFont(name))
-        return name
+            first.append("HeiseiKakuGo-W5")
+        if any(_is_hangul(ch) for ch in text):
+            first.append("HYGothic-Medium")
+        return first + [name for name in _CJK_FONTS if name not in first]
+
+    @staticmethod
+    def _order_cjk_fonts(text: str, order: list[str]) -> list[str]:
+        """Put the font that has most of the text first, and keep the order of equals."""
+        counts = Counter(ch for ch in text if _is_cjk(ch))
+        if not counts:
+            return order
+        return sorted(order, reverse=True, key=lambda name: sum(
+            count for ch, count in counts.items() if _can_encode(ch, _CJK_FONTS[name][0])))
+
+    @staticmethod
+    def _cjk_font(ch: str, order: list[str]) -> str | None:
+        """The first font that has a Chinese, Japanese or Korean character, or None if no font has it."""
+        for level in (0, 1):
+            for name in order:
+                if _can_encode(ch, _CJK_FONTS[name][level]):
+                    return name
+        return "HeiseiKakuGo-W5" if _in_ranges(ch, _JAPANESE_EXTRA_RANGES) else None
 
     def paragraph(self, text: str, style: ParagraphStyle) -> Flowable:
         text = self._replace_missing(unicodedata.normalize("NFC", text))
@@ -138,7 +195,9 @@ class PDFText:
                        if ch == _NON_JOINER or unicodedata.category(ch) != "Cf")
 
     def _has_glyph(self, ch: str) -> bool:
-        return _is_latin(ch) or _is_cjk(ch) or ord(ch) in self._glyphs or ch == _NON_JOINER
+        if _is_latin(ch) or ord(ch) in self._glyphs or ch == _NON_JOINER:
+            return True
+        return _is_cjk(ch) and self._cjk_font(ch, self._cjk_order) is not None
 
     def _plain_form(self, ch: str) -> str:
         plain = "".join(c for c in unicodedata.normalize("NFKD", ch) if self._has_glyph(c))
@@ -162,9 +221,12 @@ class PDFText:
 
     def _runs(self, text: str, font: str) -> list[tuple[str, str]]:
         """Split text into (font, text) pairs."""
+        order = self._order_cjk_fonts(text, self._cjk_order)
+
         def font_for(ch: str) -> str:
-            if _is_cjk(ch):
-                return self._cjk_font
+            if _is_cjk(ch) and (cjk_font := self._cjk_font(ch, order)):
+                _register_cjk_font(cjk_font)
+                return cjk_font
             return font if _is_latin(ch) else _dejavu_for(font)
 
         return [(name, "".join(chars)) for name, chars in groupby(text, key=font_for)]
@@ -225,6 +287,24 @@ class _BidiParagraph(Flowable):
     def _width(self, text: str) -> float:
         return self._pdf_text.width(text, self.style.fontName, self.style.fontSize)
 
+    def _fitting_length(self, word: str, start: int, max_width: float) -> int:
+        """How many characters of a word fit on a line from start on, at least one.
+
+        Copies and measures little more than the line itself.
+        """
+        left = len(word) - start
+        fits, too_long = 1, 2
+        while too_long <= left and self._width(word[start:start + too_long]) <= max_width:
+            fits, too_long = too_long, too_long * 2
+        too_long = min(too_long, left + 1)
+        while too_long - fits > 1:
+            middle = (fits + too_long) // 2
+            if self._width(word[start:start + middle]) <= max_width:
+                fits = middle
+            else:
+                too_long = middle
+        return fits
+
     def _lines(self, max_width: float) -> list[str]:
         space = self._width(" ")
         lines = []
@@ -238,10 +318,12 @@ class _BidiParagraph(Flowable):
                 continue
             if line:
                 lines.append(line)
-            while width > max_width and len(word) > 1:  # longer than a whole line
-                cut = next((end for end in range(len(word) - 1, 1, -1) if self._width(word[:end]) <= max_width), 1)
-                lines.append(word[:cut])
-                word = word[cut:]
+            if width > max_width:  # longer than a whole line
+                start = 0
+                while (cut := self._fitting_length(word, start, max_width)) < len(word) - start:
+                    lines.append(word[start:start + cut])
+                    start += cut
+                word = word[start:]
                 width = self._width(word)
             line, used = word, width
         return [*lines, line]

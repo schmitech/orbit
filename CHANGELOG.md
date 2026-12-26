@@ -7,6 +7,9 @@
   - Other dates in the question, such as "the March 8 campaign", no longer replace the start or end of the range.
   - A date written without a year takes it from the dates around it, including ranges that cross into a new year.
   - Numeric dates in one question are all read in the same day/month order. Ambiguous ones such as `05/04/2024` are month-first by default; set `date_format: european` in the domain config for day-first.
+- **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows in PDFs instead of `?`. ([#507](https://github.com/schmitech/orbit/pull/507))
+  - Arabic and other right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile to be joined and ordered correctly.
+  - Chinese, Japanese and Korean fonts are not embedded, so their look depends on the PDF viewer. Characters that no font has are shown as `?` and logged.
 
 ## [2.4.0] - 2026-12-25
 
