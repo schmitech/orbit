@@ -226,11 +226,11 @@ class TestStoredUsageContract:
         assert totals["cost_usd"] == pytest.approx(2.830001, abs=5e-7)
         assert totals["requests"] == 6
         assert (totals["prompt_tokens"], totals["completion_tokens"], totals["total_tokens"]) == (877, 245, 1122)
+        # The image has a cost and no tokens, so it is unreported but not unpriced.
+        assert (totals["unpriced_requests"], totals["unreported_requests"]) == (1, 2)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("audit_service", ["sqlite", "postgres", "elasticsearch"], indirect=True)
     async def test_free_is_not_unpriced(self, audit_service):
-        """MongoDB is left out: it does not count an absent cost as unpriced."""
         for model, kind in (("local", "free"), ("mixed", "priced"), ("mixed", "unpriced"), ("large", "priced")):
             await _store_request(audit_service, kind, REQUESTS[kind], model=model)
 
@@ -239,6 +239,50 @@ class TestStoredUsageContract:
             "local": (0, False), "mixed": (2.75, True), "large": (2.75, False),
         }
         assert result["totals"]["unpriced_requests"] == 1
+
+    @pytest.mark.asyncio
+    async def test_total_counts_the_requests_it_leaves_out(self, audit_service):
+        """$3.00 from two requests; the other two have no price or no usage."""
+        for model, usage in (
+            ("large", {**REQUESTS["priced"], "user_id": "alice", "cost_usd": 2.0}),
+            ("small", {"user_id": "bob", "total_tokens": 500, "cost_usd": 1.0}),
+            ("new", {"user_id": "alice", "total_tokens": 100}),
+            ("cancelled", {"user_id": "bob"}),
+        ):
+            await _store_request(audit_service, model, usage, model=model)
+
+        async def counts(**filters):
+            result = await audit_service.aggregate_usage(**WINDOW, group_by="model", filters=filters)
+            totals = result["totals"]
+            return (
+                (totals["cost_usd"], totals["requests"], totals["unpriced_requests"], totals["unreported_requests"]),
+                {group["key"]: group["unpriced"] for group in result["groups"]},
+            )
+
+        assert await counts() == ((3, 4, 1, 1), {"large": False, "small": False, "new": True, "cancelled": True})
+        assert await counts(user_id="alice") == ((2, 2, 1, 0), {"large": False, "new": True})
+        assert await counts(user_id="bob") == ((1, 2, 0, 1), {"small": False, "cancelled": True})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("audit_service", ["mongodb"], indirect=True)
+    async def test_mongodb_absent_and_null_are_both_unknown(self, audit_service):
+        """store() leaves an unknown value out; a document may also hold null."""
+        costs = {"absent": {}, "null": {"cost_usd": None}, "free": {"cost_usd": 0.0}, "priced": {"cost_usd": 2.5}}
+        tokens = ({}, {"total_tokens": None}, {"total_tokens": 0}, {"total_tokens": 100})
+        strategy = audit_service._strategy
+        await strategy._database_service.get_collection(strategy._collection_name).insert_many([
+            {"timestamp": "2026-01-05T10:00:00", "model": name, **cost, **used}
+            for name, cost in costs.items() for used in tokens
+        ])
+
+        result = await audit_service.aggregate_usage(**WINDOW, group_by="model")
+        totals = result["totals"]
+        assert (totals["requests"], totals["cost_usd"], totals["total_tokens"]) == (16, 10, 400)
+        # Unpriced: 2 unknown costs x 2 known token counts. Unreported: 4 costs x 2 unknown token counts.
+        assert (totals["unpriced_requests"], totals["unreported_requests"]) == (4, 8)
+        assert {group["key"]: group["unpriced"] for group in result["groups"]} == {
+            "absent": True, "null": True, "free": False, "priced": False,
+        }
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("dynamic", ["true", "strict"])
