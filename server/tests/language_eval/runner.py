@@ -186,7 +186,7 @@ class _PriorChatHistory:
     def __init__(self, languages: dict[str, str]):
         self._languages = languages
 
-    async def get_conversation_history(self, session_id: str, limit: int, include_metadata: bool):
+    async def get_conversation_history(self, session_id: str, limit: int, include_metadata: bool, api_key: str | None):
         lang = self._languages.get(session_id)
         if not lang:
             return []

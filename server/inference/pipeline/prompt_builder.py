@@ -219,7 +219,7 @@ class PromptInstructionBuilder:
             return (
                 "\nIMPORTANT: Reply in the same language the user is writing in. "
                 f"If the user's language is unclear, reply in {response_name}. "
-                "Do not provide translations or explanations in other languages."
+                "Do not provide translations or explanations in other languages unless the user asks for them."
             )
 
         language_name = language_names.get(detected_language, detected_language.upper())
@@ -233,12 +233,16 @@ class PromptInstructionBuilder:
         confident = accepted and confidence >= STRONG_LANGUAGE_INSTRUCTION_CONFIDENCE
 
         if confident and detected_language == "en":
-            return "\nIMPORTANT: Respond entirely in English. Do not include any non-English words or translations."
+            return (
+                "\nIMPORTANT: Respond in English. "
+                "Do not include non-English words or translations unless the user asks for them."
+            )
 
         if confident:
             instruction = (
-                f"\nIMPORTANT: The user is writing in {language_name}. You must respond entirely in {language_name}. "
-                f"Do not include translations, explanations in other languages, or bilingual responses. "
+                f"\nIMPORTANT: The user is writing in {language_name}. You must respond in {language_name}. "
+                f"Do not include translations, explanations in other languages, or bilingual responses "
+                f"unless the user asks for them. "
                 f"Write naturally as a native {language_name} speaker would."
             )
         else:

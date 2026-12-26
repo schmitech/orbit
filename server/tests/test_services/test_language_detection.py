@@ -303,16 +303,6 @@ class TestLatinLanguagePatterns:
         assert result.language == 'pt'
         assert result.confidence >= 0.5  # Pattern detection gives moderate confidence
 
-    def test_french_phrases(self, detector):
-        """French phrase patterns should be detected."""
-        result = detector._detect_by_script("Qui es-tu?")
-        assert result.language == 'fr'
-        assert result.confidence >= 0.9
-
-        result = detector._detect_by_script("Est-ce que tu parles français?")
-        assert result.language == 'fr'
-        assert result.confidence >= 0.9
-
     def test_german_markers(self, detector):
         """German with distinctive markers should be detected."""
         result = detector._detect_by_script("Ich möchte auch eine Frage stellen, bitte.")
@@ -633,6 +623,21 @@ class TestTextCleaning:
         text = "Contact me at user@example.com please"
         cleaned = detector._clean_text_for_detection(text)
         assert "@" not in cleaned
+
+    @pytest.mark.parametrize("text,expected", [
+        ("请总结https://example.com/a的主要内容", "请总结 的主要内容"),
+        ("请发邮件到test@example.com询问价格", "请发邮件到 询问价格"),
+        ("https://example.com/aこのページを要約して", "このページを要約して"),
+        ("ดูที่www.example.com/xแล้วสรุป", "ดูที่ แล้วสรุป"),
+        ("https://ru.wikipedia.org/wiki/Москва what is this", "what is this"),
+        ("https://ja.wikipedia.org/wiki/東京都", ""),
+        ("https://ja.wikipedia.org/wiki/第2次世界大戦/概要#背景 what is this", "what is this"),
+        ("https://example.com/search?q=東京&lang=ja what is this", "what is this"),
+        ("https://日本語.jp/案内 what is this", "what is this"),
+        ("请看https://zh.wikipedia.org/wiki/北京，然后总结", "请看 ，然后总结"),
+    ])
+    def test_url_and_email_removal_keeps_adjacent_unspaced_text(self, detector, text, expected):
+        assert detector._clean_text_for_detection(text) == expected
 
     def test_code_fence_removal(self, detector):
         """Code fences should be removed."""
@@ -1111,6 +1116,8 @@ class TestFrenchDetectionRegression:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("text", [
+        "Qui es-tu?",
+        "Est-ce que tu parles français?",
         "Quel temps fait-il?",
         "Donne-moi des informations",
         "Comment faire pour exporter?",
@@ -1118,7 +1125,7 @@ class TestFrenchDetectionRegression:
         "Bonjour, pouvez-vous m'aider?",
     ])
     async def test_french_simple_questions_detected(self, detector, text):
-        result = detector._detect_by_script(text)
+        result = await detector._detect_language_ensemble_async(text)
         assert result.language == 'fr', \
             f"French text '{text}' detected as '{result.language}' instead of 'fr' (method={result.method})"
 
@@ -1132,6 +1139,17 @@ class TestFrenchDetectionRegression:
         result = await detector._detect_language_ensemble_async(text)
         assert result.language != 'en', \
             f"French text '{text}' was overridden to English (method={result.method})"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text,expected", [
+        ("What does 'je suis' mean in English?", 'en'),
+        ("How do you pronounce pourquoi?", 'en'),
+        ("Translate est-ce que to German please", 'en'),
+        ("Quel es el horario de la tienda?", 'es'),
+    ])
+    async def test_quoted_french_phrase_does_not_decide(self, detector, text, expected):
+        result = await detector._detect_language_ensemble_async(text)
+        assert result.language == expected
 
 
 # Run tests with: pytest server/tests/test_language_detection.py -v
@@ -1176,6 +1194,52 @@ class TestUnicodePreprocessing:
         evidence = detector._script_evidence("関数の使い方")
         assert evidence.dominant == 'Japanese'
         assert evidence.coverage == 1.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", [
+        "第一季度收入增长，使用这个平台，产品名为カメラ",
+        "这家店叫做优の良品，请问营业时间是几点？",
+        "请把さようなら翻译成中文",
+        "请问「カメラ」是什么意思？",
+        "请问はい是什么意思？",
+        "请问もしもし怎么翻译成中文",
+        "优の良品和鲜の味哪家店更好",
+    ])
+    async def test_chinese_quoting_kana_is_chinese(self, detector, text):
+        result = await detector._detect_language_ensemble_async(text)
+        assert result.language == 'zh'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", [
+        "東京都庁の場所",
+        "第三四半期決算の概要説明資料",
+        "髙橋様の予約確認",  # 髙 is only in cp932
+        "草彅剛の出演作品",  # 彅 is only in cp932
+        "「谢谢」は日本語でどういう意味ですか",
+        "「谢谢」の意味は？",
+        "“谢谢你们”の意味は？",
+        "谢谢の意味は？",
+        "谢谢你们の発音",
+        "谢谢你们を日本語に翻訳",
+        "谢谢你们って何",
+    ])
+    async def test_japanese_with_little_kana_or_quoted_chinese_is_japanese(self, detector, text):
+        result = await detector._detect_language_ensemble_async(text)
+        assert result.language == 'ja'
+
+    @pytest.mark.asyncio
+    async def test_unicode_url_alone_uses_the_conversation_prior(self, detector):
+        prior = ConversationPrior({'en': 1.0}, source='chat_history')
+        text = "https://ja.wikipedia.org/wiki/東京都"
+        assert (await detector._detect_language_ensemble_async(text)).abstained
+        assert (await detector._detect_language_ensemble_async(text, prior=prior)).language == 'en'
+
+    @pytest.mark.asyncio
+    async def test_unicode_url_is_not_a_language_span(self, detector):
+        text = "Please summarize this page for me: https://ja.wikipedia.org/wiki/東京都庁舎の歴史"
+        primary = await detector._detect_language_ensemble_async(text)
+        assert primary.language == 'en'
+        assert {s['language'] for s in await detector._detect_spans(text, primary)} <= {'en'}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("text", ["👍", "🙂🙂", "12345", "???", "...", "2024-05-01", "$49.99",

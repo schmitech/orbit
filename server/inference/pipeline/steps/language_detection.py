@@ -150,22 +150,6 @@ ARABIC_SCRIPT_MARKERS: list[tuple[Pattern, frozenset[str]]] = [
      frozenset({'ps'})),                                               # \u067c \u0689 \u0693 \u069a \u0696 \u0681 \u0685 \u06bc \u06ab
 ]
 
-# French phrase patterns for disambiguation
-FRENCH_PHRASE_PATTERNS: list[Pattern] = [
-    re.compile(r"\bqui\s+es[- ]?tu\b", re.IGNORECASE),
-    re.compile(r"\bqui\s+[êe]tes[- ]?vous\b", re.IGNORECASE),
-    re.compile(r"\best[- ]?ce\s+que\b", re.IGNORECASE),
-    re.compile(r"\bje\s+suis\b", re.IGNORECASE),
-    re.compile(r"\bqu['']est[- ]?ce\b", re.IGNORECASE),
-    re.compile(r"\bcomment\s+(?:puis|allez|fait)\b", re.IGNORECASE),
-    re.compile(r"\bje\s+(?:veux|peux|voudrais)\b", re.IGNORECASE),
-    re.compile(r"\bdonne[- ]?moi\b", re.IGNORECASE),
-    re.compile(r"\bs['']il\s+vous\s+pla[iî]t\b", re.IGNORECASE),
-    re.compile(r"\bquels?\b", re.IGNORECASE),
-    re.compile(r"\bpourquoi\b", re.IGNORECASE),
-    re.compile(r"\bpouvez[- ]?vous\b", re.IGNORECASE),
-]
-
 # Word patterns for Latin script languages (lang_code, patterns, base_confidence)
 LATIN_WORD_PATTERNS: list[tuple[str, list[Pattern], float]] = [
     # Spanish
@@ -333,8 +317,31 @@ LATIN_WORD_PATTERNS: list[tuple[str, list[Pattern], float]] = [
 ]
 
 # Text cleaning patterns
-URL_PATTERN = re.compile(r'https?://\S{1,200}|www\.\S{1,200}')
-EMAIL_PATTERN = re.compile(r'\b\S{1,100}@\S{1,100}\.[A-Za-z]{2,10}\b')
+# Scripts written without spaces (Thai, Lao, Myanmar, Khmer, Chinese, Japanese),
+# with their punctuation: such text can directly touch a URL or email address
+# without being part of it.
+_UNSPACED = r'\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uff00-\uffef'
+_UNSPACED_PUNCTUATION = r'\u3000-\u3004\u3008-\u303f\uff00-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65'
+# It is part of the URL only where it starts a component (/wiki/東京都, ?q=東京).
+# After any other character it is prose (example.com/aこのページ).
+URL_PATTERN = re.compile(
+    rf'(?:https?://|www\.)'
+    rf'(?:[^\s{_UNSPACED}]|(?<=[/?#=&_-])(?![{_UNSPACED_PUNCTUATION}])[^\s{_UNSPACED_PUNCTUATION}]{{1,200}}){{1,200}}'
+)
+EMAIL_PATTERN = re.compile(
+    rf'(?:\b|(?<=[{_UNSPACED}]))[^\s{_UNSPACED}]{{1,100}}@[^\s{_UNSPACED}]{{1,100}}\.[A-Za-z]{{2,10}}'
+    rf'(?:\b|(?=[{_UNSPACED}]))'
+)
+KANA_PATTERN = re.compile(r'[\u3040-\u30ff]+')
+HAN_PATTERN = re.compile(r'[\u3400-\u9fff]')
+# Japanese grammar: a particle standing alone between other scripts, or a phrase
+# asking about a word. の alone is not enough; Chinese brand names use it (优の良品).
+JAPANESE_GRAMMAR_PATTERN = re.compile(
+    r'(?<![\u3040-\u309f])(?:[はがをにでへも]|とは|って)(?![\u3040-\u309f])|の(?:意味|発音|読み方|書き方|使い方)'
+)
+QUOTED_PATTERN = re.compile(
+    r'「[^」]{0,200}」|『[^』]{0,200}』|《[^》]{0,200}》|“[^”]{0,200}”|‘[^’]{0,200}’|"[^"]{0,200}"'
+)
 CODE_FENCE_PATTERN = re.compile(r'```[\s\S]*?```')
 INLINE_CODE_PATTERN = re.compile(r'`[^`]{0,500}`')
 EXCESSIVE_PUNCT_PATTERN = re.compile(r'[0-9_\-]{3,}')
@@ -440,7 +447,7 @@ class DetectionResult:
     ``accepted`` means the current message decided the language (abstentions
     and conversation-prior results are not accepted). ``calibrated`` means
     ``confidence`` is a probability fitted on the benchmark tune split; rule
-    paths (unique script, phrase patterns) and the prior report a fixed rule
+    paths (unique script, Vietnamese patterns) and the prior report a fixed rule
     score instead. ``agreement`` is the share of answering backends whose
     top candidate is ``language``; ``margin`` is the gap to the next pooled
     candidate.
@@ -667,6 +674,38 @@ class ScriptEvidence:
         return SCRIPT_CANDIDATES.get(self.dominant or '', ())
 
 
+def _can_encode(char: str, encoding: str) -> bool:
+    try:
+        char.encode(encoding)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _is_chinese_only(char: str) -> bool:
+    """A common Chinese character that Japanese does not use, such as 这 or 为."""
+    return (
+        (_can_encode(char, 'gb2312') or _can_encode(char, 'big5'))
+        and not (_can_encode(char, 'cp932') or _can_encode(char, 'shift_jis_2004'))
+    )
+
+
+def _is_chinese_with_kana(text: str) -> bool:
+    """Chinese that quotes a Japanese word or name, rather than Japanese.
+
+    Kana alone cannot tell: 产品名为カメラ has more of it than 東京都庁の場所.
+    Quoted text is not evidence either way: 「谢谢」の意味は？ is Japanese.
+    """
+    if not KANA_PATTERN.search(text):
+        return False
+    text = QUOTED_PATTERN.sub(' ', text)
+    if JAPANESE_GRAMMAR_PATTERN.search(text):
+        return False
+    kana = sum(len(run) for run in KANA_PATTERN.findall(text))
+    han = HAN_PATTERN.findall(text)
+    return len(han) > kana and any(_is_chinese_only(char) for char in set(han))
+
+
 def mask_non_language(text: str) -> str:
     """``text`` with code, URLs and email addresses replaced by ``SPAN_MASK``, same length."""
     for pattern in SPAN_MASK_PATTERNS:
@@ -796,7 +835,7 @@ class LanguageDetectionStep(PipelineStep):
         self.prior_min_confidence = lang_config.get('prior_min_confidence', 0.7)
         self.stickiness_ttl_seconds = lang_config.get('stickiness_ttl_seconds', 3600)
 
-        # Backend timeout (default 2.0s to handle cold starts when models need to load)
+        # Backend timeout (default 10.0s to handle cold starts when models need to load)
         self.backend_timeout = lang_config.get('backend_timeout', 10.0)
 
         logger.info(
@@ -1015,7 +1054,7 @@ class LanguageDetectionStep(PipelineStep):
         if evidence.letters == 0:
             return self._prior_result(prior, reason='no_letters') or abstain('no_letters')
 
-        # Unique-script fast path, or high-confidence Latin phrase patterns
+        # Unique-script fast path, or several Vietnamese word patterns
         script_result = self._detect_by_script(clean_text, evidence)
         if script_result.confidence > 0.9:
             script_result.accepted = True
@@ -1251,7 +1290,7 @@ class LanguageDetectionStep(PipelineStep):
         )
 
     def _detect_by_script(self, text: str, evidence: Optional[ScriptEvidence] = None) -> DetectionResult:
-        """Unique-script fast path, then Latin phrase/word patterns.
+        """Unique-script fast path, then Latin word patterns.
 
         A script selects a language only when it maps to a single candidate and
         has enough letters and coverage. Shared scripts return ``unknown`` with
@@ -1278,16 +1317,7 @@ class LanguageDetectionStep(PipelineStep):
                 raw_results={'script': evidence.dominant, 'candidates': list(candidates)}
             )
 
-        # Check French phrase patterns
         text_lower = text.lower()
-        for pattern in FRENCH_PHRASE_PATTERNS:
-            if pattern.search(text_lower):
-                return DetectionResult(
-                    language='fr',
-                    confidence=0.95,
-                    method='phrase_pattern_detection',
-                    raw_results={'pattern': 'french_phrase'}
-                )
 
         # Check Latin word patterns - collect ALL matches first
         pattern_matches: list[tuple[str, int, float]] = []
@@ -1332,6 +1362,9 @@ class LanguageDetectionStep(PipelineStep):
         text = CODE_FENCE_PATTERN.sub(' ', text)
         text = INLINE_CODE_PATTERN.sub(' ', text)
         text = EXCESSIVE_PUNCT_PATTERN.sub(' ', text)
+        # Backends read almost any kana as Japanese
+        if _is_chinese_with_kana(text):
+            text = KANA_PATTERN.sub(' ', text)
         text = WHITESPACE_PATTERN.sub(' ', text).strip()
         return text
 

@@ -3,13 +3,9 @@
 ## [2.4.1] - 2026-12-26
 
 ### Bug Fixes
-- **Date ranges in intent queries**: the start and end of a range now each get their own date, so "between January 1 and March 31, 2024" no longer uses one date for both. ([#506](https://github.com/schmitech/orbit/pull/506))
-  - Other dates in the question, such as "the March 8 campaign", no longer replace the start or end of the range.
-  - A date written without a year takes it from the dates around it, including ranges that cross into a new year.
-  - Numeric dates in one question are all read in the same day/month order. Ambiguous ones such as `05/04/2024` are month-first by default; set `date_format: european` in the domain config for day-first.
-- **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows in PDFs instead of `?`. ([#507](https://github.com/schmitech/orbit/pull/507))
-  - Arabic and other right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile to be joined and ordered correctly.
-  - Chinese, Japanese and Korean fonts are not embedded, so their look depends on the PDF viewer. Characters that no font has are shown as `?` and logged.
+- **Date ranges in intent queries**: the start and end of a range now each get their own date. Ambiguous dates such as `05/04/2024` are month-first; set `date_format: european` in the domain config for day-first. ([#506](https://github.com/schmitech/orbit/pull/506))
+- **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows instead of `?`. Right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile. ([#507](https://github.com/schmitech/orbit/pull/507))
+- **Wrong reply language**: messages that quote a French phrase or Japanese word, or have Chinese, Japanese or Thai text right after a URL, are now answered in the right language. Replies can also include translations the user asks for.
 
 ## [2.4.0] - 2026-12-25
 

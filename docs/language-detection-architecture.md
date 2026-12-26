@@ -42,8 +42,7 @@ The language detection system is a pipeline step that runs before LLM inference 
 │                      ┌──────────────────────────────────────────────┐  │
 │                      │         Script Detection (Fast Path)         │  │
 │                      │  • Unicode script evidence (unique/shared)   │  │
-│                      │  • French phrase patterns                    │  │
-│                      │  • Latin word patterns (17 languages)        │  │
+│                      │  • Vietnamese word patterns                  │  │
 │                      └──────────────────────────────────────────────┘  │
 │                                        │                                │
 │                         High confidence? ───Yes──▶ Return result       │
@@ -100,7 +99,25 @@ Text is cleaned to remove elements that confuse statistical detectors:
 - Code fences: ```code```
 - Inline code: `code`
 - Excessive punctuation/numbers: 123-456-789
+- Kana quoted in Chinese text: 产品名为カメラ
 ```
+
+URLs and emails end where text in a script written without spaces begins
+(Chinese, Japanese, Thai, Lao, Myanmar, Khmer), so
+`https://example.com/aこのページを要約して` keeps its Japanese text. Text that starts
+a URL component is part of the URL (`/wiki/東京都`, `?q=東京`), up to the next
+space or full-width punctuation. A URL ending in `/` therefore still takes
+prose that directly follows it.
+
+Backends read almost any kana as Japanese. Kana is therefore dropped when,
+outside quotation marks, Han characters outnumber it and at least one of them is
+a common Chinese character that Japanese does not use, such as 这 or 为. Quoted
+text does not count, so `「谢谢」の意味は？` stays Japanese. Kana is also kept when
+the text has Japanese grammar: a particle standing alone (は, が, を, に, で, へ, も,
+とは, って) or a phrase such as の意味, as in `谢谢の意味は？`. A Chinese question
+about an unquoted particle (`请问は是什么意思`) is therefore read as Japanese. Traditional Chinese that uses only
+characters shared with Japanese (`我喜歡看ワンピース`) is still detected as
+Japanese.
 
 ### 2. Script Evidence and Short Text
 
@@ -130,7 +147,10 @@ stays low and detection abstains.
 
 ### 3. Word Pattern Detection
 
-For Latin-script languages, keyword patterns provide disambiguation:
+`LATIN_WORD_PATTERNS` lists keyword patterns for 17 Latin-script languages. A
+match decides the language only above 0.9 confidence, which only Vietnamese
+can reach (at least 3 of its 4 patterns). For every other language the backends
+decide:
 
 ```python
 # Example: Spanish detection
@@ -210,7 +230,7 @@ Detection metadata also carries:
 - `agreement`: the share of backends whose top candidate won;
 - `margin`: the gap to the next pooled candidate.
 
-Rule paths (unique script, French phrases, Vietnamese diacritics) keep a fixed
+Rule paths (unique script, Vietnamese patterns) keep a fixed
 0.95 and are marked `calibrated: false`.
 
 ## Abstention and the Response Language
@@ -240,7 +260,7 @@ Language codes are normalized to a base ISO 639 code:
 ## Removed Heuristics
 
 Phase 3 removed these heuristics, because none of them improved the calibrated
-pool on the benchmark (`docs/roadmap/language-detection-accuracy.md`):
+pool on the benchmark (`docs/roadmap/complete/language-detection-accuracy.md`):
 - the ASCII-English early return and below-threshold English fallback
   (`prefer_english_for_ascii`);
 - the `en_boost`/`es_penalty` vote nudges (`heuristic_nudges`);
@@ -251,6 +271,10 @@ The ASCII-English rule added more high-confidence errors (Dutch and Italian
 text called English) than it fixed. A known cost: English search queries that
 all backends read as another language, such as "Car crime statistics
 Vancouver" → `fr`, are no longer overridden.
+
+The French phrase shortcut was removed later. One phrase anywhere in the message
+selected French at 0.95, so "What does 'je suis' mean in English?" was answered
+in French. The backends decide these messages correctly.
 
 ## Language Stickiness
 
@@ -406,7 +430,8 @@ for an accepted detection at confidence ≥ 0.9. On the tune split those are
 97% correct, against 84% below 0.9. Other detections, including
 conversation-prior results, get the softer "match the language of the user's
 message" instruction. Abstentions get the `ambiguous_response_language`
-instruction.
+instruction. Instructions that rule out translations make an exception for
+translations the user asks for.
 
 ## Configuration Reference
 
@@ -467,26 +492,23 @@ language_detection:
 
 ### Adding a New Script
 
-Add to `SCRIPT_PATTERNS` in `language_detection.py`:
+Add the Unicode script name and its languages to `SCRIPT_CANDIDATES` in
+`language_detection.py`. One language makes it a fast path; several only narrow
+what the backends may choose:
 
 ```python
-SCRIPT_PATTERNS.append(
-    ('xx', re.compile(r'[\uXXXX-\uXXXX]'), 0.95)
-)
+SCRIPT_CANDIDATES = {
+    ...
+    'Tibetan': ('bo',),
+}
 ```
 
 ### Adding a New Latin Language
 
-Add to `LATIN_WORD_PATTERNS`:
-
-```python
-LATIN_WORD_PATTERNS.append(
-    ('xx', [
-        re.compile(r'unique_pattern_1', re.IGNORECASE),
-        re.compile(r'unique_pattern_2', re.IGNORECASE),
-    ], 0.85)
-)
-```
+Nothing to add: the backends decide Latin-script languages, so a language is
+supported if they know it. Add messages in it to the benchmark
+(`server/tests/language_eval`) to measure how well it is detected. An entry in
+`LATIN_WORD_PATTERNS` has no effect unless its confidence can exceed 0.9.
 
 ### Adding a New Backend
 
@@ -566,7 +588,8 @@ LANGUAGE_CODE_MAP.update({
 ### Performance Issues
 
 1. **Check backend timeouts:**
-   Backends have 500ms individual timeouts. If consistently timing out, check system load.
+   Each backend has `backend_timeout` seconds (10 by default, to allow for cold
+   starts). If consistently timing out, check system load.
 
 2. **Verify regex compilation:**
    Patterns should compile once at module load. If seeing re-compilation, check imports.
@@ -591,6 +614,6 @@ LANGUAGE_CODE_MAP.update({
 |--------|-------|
 | Average detection time | 50-150ms |
 | Script detection (fast path) | <5ms |
-| Backend timeout | 500ms each |
+| Backend timeout | 10s each (`backend_timeout`) |
 | Memory overhead | ~50KB (compiled patterns) |
 | Redis storage per session | ~100 bytes |

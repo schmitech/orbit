@@ -252,7 +252,19 @@ def test_unknown_language_asks_model_to_match_user_without_claiming_english():
     assert "same language the user is writing in" in instruction
     assert "unclear, reply in English" in instruction
     assert "appears to be in English" not in instruction
-    assert "Respond entirely in English" not in instruction
+    assert "Respond in English" not in instruction
+
+
+@pytest.mark.parametrize("language,abstained", [("en", False), ("fr", False), ("unknown", True)])
+def test_language_instruction_allows_requested_translations(language, abstained):
+    context = _language_context(
+        "text", language, method="calibrated_ensemble", confidence=0.95, accepted=not abstained, abstained=abstained,
+    )
+
+    instruction = _language_builder().build_language_instruction(context)
+
+    assert "translations" in instruction
+    assert "unless the user asks for them" in instruction
 
 
 def test_unknown_language_uses_configured_response_language():
