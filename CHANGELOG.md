@@ -3,7 +3,7 @@
 ## [2.4.1] - 2026-12-26
 
 ### Improvements
-- **Costs for one user**: on the Costs tab, group by User and press **Filter** on a row, or click its bar, to see that user's models, days and totals. It can be combined with the API key filter, and the usage endpoint accepts `user_id` too. On Elasticsearch, costs still show as $0. ([#509](https://github.com/schmitech/orbit/pull/509))
+- **Costs for one user**: on the Costs tab, group by User and press **Filter** on a row, or click its bar, to see that user's models, days and totals. It can be combined with the API key filter, and the usage endpoint accepts `user_id` too. ([#509](https://github.com/schmitech/orbit/pull/509))
 
 ### Bug Fixes
 - **Costs tab bars**: clicking a bar could open a different one of similar length. ([#509](https://github.com/schmitech/orbit/pull/509))
@@ -12,6 +12,8 @@
 - **Other alphabets in generated PDFs**: Arabic, Cyrillic, Greek, Chinese, Japanese and Korean text now shows instead of `?`. Right-to-left text needs the new `arabic-reshaper` and `python-bidi` packages from the `files` profile. ([#507](https://github.com/schmitech/orbit/pull/507))
 - **Wrong reply language**: messages that quote a French phrase or Japanese word, or have Chinese, Japanese or Thai text right after a URL, are now answered in the right language. Replies can also include translations the user asks for.
 - **Cancelled requests in the Node API client**: `streamChat()` no longer sends the chat request if its abort signal was already cancelled; it now fails with `Stream cancelled by user`. ([#510](https://github.com/schmitech/orbit/pull/510))
+- **Costs on Elasticsearch**: the Costs tab now shows tokens and costs instead of $0. Records saved before this version stay without them, so periods that include those records show less than was spent. ([#511](https://github.com/schmitech/orbit/pull/511))
+- **Duplicate audit records on Elasticsearch**: a save that is retried after a timeout or dropped connection no longer adds a second copy, which would count its request, tokens and cost again.
 
 ## [2.4.0] - 2026-12-25
 

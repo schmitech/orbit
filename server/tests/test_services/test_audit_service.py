@@ -1679,6 +1679,42 @@ class TestUsageFieldsRoundTrip:
             assert strategy._es_client.index.call_args.kwargs["document"] == record.to_dict()
 
     @pytest.mark.asyncio
+    async def test_elasticsearch_store_retry_reuses_document_id(self):
+        """A write that was saved but answered too late is sent again by the
+        client; it must target the same document, or its cost counts twice."""
+        from elastic_transport import ConnectionTimeout
+        from elasticsearch import AsyncElasticsearch
+        from services.audit.elasticsearch_audit_strategy import ElasticsearchAuditStrategy
+
+        client = AsyncElasticsearch("http://localhost:9200", retry_on_timeout=True, max_retries=3)
+        node = client.transport.node_pool.get()
+        targets = []
+
+        async def time_out(method, target, **kwargs):
+            targets.append((method, target))
+            raise ConnectionTimeout("saved, but answered too late")
+
+        strategy = ElasticsearchAuditStrategy({'internal_services': {'audit': {}}})
+        strategy._initialized = True
+        strategy._es_client = client
+        record = AuditRecord(
+            timestamp=datetime(2026, 1, 5), query="q", response="r", provider="openai",
+            blocked=False, ip="127.0.0.1", cost_usd=2.0,
+        )
+        try:
+            with patch.object(node, "perform_request", time_out), patch.object(strategy, "_handle_error", AsyncMock()):
+                await strategy.store(record)
+                await strategy.store(record)
+        finally:
+            await client.close()
+
+        assert len(targets) == 8  # two records, four attempts each
+        first, second = set(targets[:4]), set(targets[4:])
+        assert len(first) == len(second) == 1
+        assert first != second
+        assert all(method == "PUT" for method, _ in targets)
+
+    @pytest.mark.asyncio
     async def test_sqlite_store_and_query_preserves_media_usage_fields(self, sqlite_service_with_audit):
         """A discrete-unit media request (image generation, TTS, etc.) must
         round-trip usage_unit/usage_quantity alongside the shared cost_usd

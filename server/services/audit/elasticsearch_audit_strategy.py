@@ -8,6 +8,7 @@ Implementation of AuditStorageStrategy for Elasticsearch backend.
 import os
 import asyncio
 import logging
+import uuid
 from typing import Any, Optional
 
 from elasticsearch import AsyncElasticsearch
@@ -360,9 +361,11 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                 if value is not None:
                     document[name] = value
 
-            # Index document
+            # The client may resend a write that was saved but answered too late;
+            # a fixed id makes that overwrite the document instead of adding one.
             result = await self._es_client.index(
                 index=self._index_name,
+                id=str(uuid.uuid4()),
                 document=document,
                 refresh="wait_for"
             )
