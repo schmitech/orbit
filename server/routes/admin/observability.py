@@ -1,5 +1,5 @@
 """
-Token usage and cost aggregation endpoint.
+Token usage, cost aggregation and cost budget endpoints.
 """
 
 import logging
@@ -112,6 +112,16 @@ async def _label_api_key_groups(request: Request, groups: list[dict[str, Any]]) 
     return groups
 
 
+def _require_chat_audit(request: Request) -> Any:
+    audit_service = getattr(request.app.state, "audit_service", None)
+    if audit_service is None or not audit_service.chat_events_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Chat request audit is not enabled. Set internal_services.audit.enabled: true.",
+        )
+    return audit_service
+
+
 # -------------------------------------------------------------------------
 # Observability — token usage / cost aggregation (admin panel "Costs" tab)
 # -------------------------------------------------------------------------
@@ -160,12 +170,7 @@ async def get_observability_usage(
     token counts, so a separate permission would only create a role that
     could never be granted meaningfully.
     """
-    audit_service = getattr(request.app.state, "audit_service", None)
-    if audit_service is None or not audit_service.chat_events_enabled:
-        raise HTTPException(
-            status_code=503,
-            detail="Chat request audit is not enabled. Set internal_services.audit.enabled: true.",
-        )
+    audit_service = _require_chat_audit(request)
 
     # Audit records are stored with naive local timestamps (see
     # AuditService.log_conversation's `datetime.now()`), not UTC — the
@@ -223,3 +228,24 @@ async def get_observability_usage(
         "groups": groups,
         "pricing": {"updated": pricing_updated, "stale": stale},
     }
+
+
+@router.get("/observability/budgets", dependencies=[audit_auth])
+async def get_cost_budgets(request: Request):
+    """
+    Spend of the current day, week or month against each budget in
+    config/notifications.yaml, with the thresholds it has passed.
+
+    `is_lower_bound` is true when `requests_without_price` requests are missing
+    from `spend_usd`. A budget whose spend can't be read has `status: "error"`
+    and null figures, never $0. With no budgets configured the answer is
+    `enabled: false` and the audit log is not queried.
+
+    Read-only: no alert is sent and no request is blocked. Uses the same
+    audit.read permission as the usage endpoint above.
+    """
+    cost_alert_service = getattr(request.app.state, "cost_alert_service", None)
+    if cost_alert_service is None:
+        return {"enabled": False, "evaluated_at": None, "budgets": []}
+    _require_chat_audit(request)
+    return {"enabled": True, **await cost_alert_service.evaluate()}

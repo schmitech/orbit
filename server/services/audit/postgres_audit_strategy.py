@@ -364,7 +364,6 @@ class PostgresAuditStrategy(AuditStorageStrategy):
 
         connection = getattr(self._database_service, "connection", None)
         executor = getattr(self._database_service, "executor", None)
-        db_lock = getattr(self._database_service, "_db_lock", None)
         if connection is None or executor is None:
             raise NotImplementedError("Postgres connection not available for aggregation")
 
@@ -384,9 +383,9 @@ class PostgresAuditStrategy(AuditStorageStrategy):
         where_sql = " AND ".join(where_clauses)
 
         def run() -> dict[str, Any]:
-            with db_lock:
-                cursor = connection.cursor()
-
+            # _statement rolls back on an error; otherwise Postgres would reject the
+            # next statement of whoever uses this shared connection.
+            with self._database_service._statement() as cursor:
                 # The shared connection uses psycopg's dict_row row_factory
                 # (see PostgresService._connect_db), so every column must be
                 # explicitly aliased and read by name — unaliased duplicate
@@ -402,7 +401,9 @@ class PostgresAuditStrategy(AuditStorageStrategy):
                         SUM(total_tokens) AS total_tokens,
                         SUM(cost_usd) AS cost_usd,
                         SUM(CASE WHEN cost_usd IS NULL AND total_tokens IS NOT NULL THEN 1 ELSE 0 END) AS unpriced_requests,
-                        SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END) AS unreported_requests
+                        SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END) AS unreported_requests,
+                        SUM(CASE WHEN cost_usd IS NULL OR pricing_source IN ('unpriced', 'unreported')
+                            THEN 1 ELSE 0 END) AS requests_without_price
                     FROM {self._collection_name}
                     WHERE {where_sql}
                     """,
@@ -468,6 +469,7 @@ class PostgresAuditStrategy(AuditStorageStrategy):
                     },
                     "series": series,
                     "groups": groups,
+                    "requests_without_price": totals_row["requests_without_price"] or 0,
                 }
 
         loop = asyncio.get_running_loop()

@@ -392,7 +392,17 @@ class AuditStorageStrategy(ABC):
             limit_groups: Max number of distinct groups to return, ranked by cost
 
         Returns:
-            {"totals": {...}, "series": [...], "groups": [...]}
+            {"totals": {...}, "series": [...], "groups": [...],
+            "requests_without_price": int}
+
+            requests_without_price counts the requests whose cost is missing
+            from totals.cost_usd: no cost stored, or a stored cost that covers
+            only a side call because the main one was unpriced or unreported.
+            Priced media has no tokens, so it is in totals.unreported_requests
+            but not in this count.
+
+            A backend that could read only part of the data adds
+            "partial": True, which AuditService.aggregate_usage_strict rejects.
         """
         raise NotImplementedError
 

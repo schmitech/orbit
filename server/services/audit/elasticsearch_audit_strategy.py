@@ -561,7 +561,7 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
     # never as a pattern.
     _FILTERABLE_DIMENSIONS = {"provider", "adapter_name", "model", "user_id", "call_type", "api_key"}
 
-    async def _fetch_api_key_masked_to_id_map(self) -> dict[str, str]:
+    async def _fetch_api_key_masked_to_id_map(self) -> tuple[dict[str, str], bool]:
         """Map every masked key that has EVER written an id-bearing row
         (anywhere in the index, not just the current query's window) to
         that id. Used to resolve legacy rows (masked value only) onto the
@@ -572,7 +572,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         Best-effort: an aggregation failure (e.g. api_key.id unmapped on an
         older index whose put_mapping backfill failed) returns an empty
         map, degrading to the masked-value-only behavior rather than
-        breaking the whole request.
+        breaking the whole request. The second value tells whether the map is
+        complete.
         """
         try:
             response = await self._es_client.search(
@@ -584,14 +585,19 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             )
         except Exception as e:  # noqa: BLE001 - best-effort aggregation; degrades to masked-only mapping on failure
             logger.warning(f"Failed to build api_key masked-value-to-id map, falling back to masked-only: {e}")
-            return {}
+            return {}, False
 
         masked_to_id: dict[str, str] = {}
         for bucket in response.get("aggregations", {}).get("by_masked", {}).get("buckets", []):
             id_buckets = bucket.get("resolved_id", {}).get("buckets", [])
             if id_buckets:
                 masked_to_id[bucket["key"]] = id_buckets[0]["key"]
-        return masked_to_id
+        return masked_to_id, not self._is_partial(response)
+
+    @staticmethod
+    def _is_partial(response: Any) -> bool:
+        """Elasticsearch answers 200 with what it has when a shard fails or times out."""
+        return bool(response.get("timed_out") or response.get("_shards", {}).get("failed"))
 
     @staticmethod
     def _api_key_terms_script(masked_to_id: dict[str, str]) -> dict[str, Any]:
@@ -634,7 +640,9 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         # legacy row for a key that's since written an id-bearing row
         # wouldn't be reachable by that id.
         needs_api_key_resolution = group_by == "api_key" or "api_key" in (filters or {})
-        masked_to_id = await self._fetch_api_key_masked_to_id_map() if needs_api_key_resolution else {}
+        masked_to_id, map_complete = (
+            await self._fetch_api_key_masked_to_id_map() if needs_api_key_resolution else ({}, True)
+        )
         id_to_masked: dict[str, list[str]] = {}
         for masked, key_id in masked_to_id.items():
             id_to_masked.setdefault(key_id, []).append(masked)
@@ -680,6 +688,10 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             "unreported_requests": {"filter": {"bool": {"must_not": [
                 {"exists": {"field": "total_tokens"}}
             ]}}},
+            "requests_without_price": {"filter": {"bool": {"should": [
+                {"bool": {"must_not": [{"exists": {"field": "cost_usd"}}]}},
+                {"terms": {"pricing_source": ["unpriced", "unreported"]}},
+            ], "minimum_should_match": 1}}},
             "series": {
                 "date_histogram": {
                     "field": "timestamp",
@@ -744,6 +756,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             },
             "series": series,
             "groups": groups,
+            "requests_without_price": es_aggs.get("requests_without_price", {}).get("doc_count", 0),
+            "partial": self._is_partial(response) or not map_complete,
         }
 
     async def close(self) -> None:
