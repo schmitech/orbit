@@ -33,6 +33,45 @@ pip install locust
 
 Ensure your Orbit Inference Server is running and accessible. The tests default to `http://localhost:3000`.
 
+### 3. Rate Limits
+
+The default `config/config.yaml` allows 60 requests per minute per IP, even with
+an API key, so a load test from one machine mostly measures the rate limiter.
+For capacity tests, raise or disable `security.rate_limiting` in the **test**
+server's config, and check that `security.throttling` quotas are high enough.
+The Python tools print a warning when more than 1% of requests get a 429.
+
+### 4. Credentials
+
+- **Chat requests** need an API key (`--api-key`).
+- **Admin-only endpoints**, which include `/health/ready`, `/health/adapters` and
+  `/health/system`, need an admin bearer token: set `ORBIT_PERF_ADMIN_TOKEN` or
+  pass `--admin-token`. Without one, the tools skip these endpoints.
+
+When running `locust` directly, set `ORBIT_PERF_API_KEY` and
+`ORBIT_PERF_ADMIN_TOKEN` in the environment.
+
+### 5. Mock LLM (Recommended)
+
+`mock_llm.py` is an OpenAI-compatible server that replies with filler text at a
+fixed speed. It makes load tests free and repeatable, and shows ORBIT's own
+overhead instead of the LLM provider's latency.
+
+```bash
+# First token after 0.5s, then 40 tokens/s, 200 tokens per reply
+python mock_llm.py --ttft 0.5 --tokens-per-second 40 --tokens 200
+
+# Return HTTP 500 for 5% of requests
+python mock_llm.py --error-rate 0.05
+```
+
+It listens on port 1234, the default for ORBIT's `lmstudio` provider. In the test
+server's config, set `inference.lmstudio.enabled: true` and give the adapter under
+test `inference_provider: "lmstudio"` (and remove its `model` override, if any).
+The mock prints its expected reply time at startup; anything above that in your
+results is overhead from ORBIT, including retrieval. Adapters that need meaningful
+LLM output (e.g. to extract query parameters) won't behave realistically.
+
 ## 🧪 Test Scenarios
 
 ### Basic Load Testing (Locust)
@@ -93,10 +132,10 @@ chmod +x run_performance_tests.sh
 ./run_performance_tests.sh --scenario health --users 20 --run-time 3m
 
 # Chat endpoint focused
-./run_performance_tests.sh --scenario chat --users 15 --run-time 5m
+./run_performance_tests.sh --scenario chat --api-key YOUR_API_KEY --users 15 --run-time 5m
 
 # Admin endpoints focused
-./run_performance_tests.sh --scenario admin --users 10 --run-time 5m
+./run_performance_tests.sh --scenario admin --admin-token YOUR_ADMIN_TOKEN --users 10 --run-time 5m
 
 # Endurance test
 ./run_performance_tests.sh --scenario endurance --users 25 --run-time 30m
@@ -121,6 +160,11 @@ python advanced_performance_test.py --scenario ramp --start-rps 1 --end-rps 50 -
 # Chat endpoint test (requires API key)
 python advanced_performance_test.py --scenario chat --duration 300 --rps 10 --api-key YOUR_API_KEY
 ```
+
+Except for `burst`, requests start on a fixed schedule even if earlier ones haven't
+finished, so a slow server doesn't reduce the load. "Offered Load" is the rate
+requests were sent at; "Requests/Second" also counts the time spent waiting for the
+last responses. If you see "Too many open files", raise the limit with `ulimit -n 4096`.
 
 ### Option 5: Memray Leak Profiling
 
@@ -214,9 +258,10 @@ python multi_user_load_test.py --config load_test_config.json --adapters qa-sql,
 Console output shows periodic status lines during the run, then an overall
 summary and a **per-adapter breakdown** (requests, success rate, p50/p95/p99
 latency, RPS per adapter) — so you can see whether one adapter degrades
-faster than others. When `--stream` is used, mean/p95 time-to-first-token is
+faster than others. With `--stages`, a **per-stage breakdown** shows the same
+metrics for each user count, leaving out requests sent while ramping up. When `--stream` is used, mean/p95 time-to-first-token is
 also reported. Results are written to `results/multi_user_load_<timestamp>.csv`
-(now includes `adapter` and `first_token_time` columns) and a matching HTML
+(including `adapter`, `first_token_time` and `stage` columns) and a matching HTML
 report.
 
 Interrupting with Ctrl+C stops all workers and still generates a report from
@@ -587,6 +632,12 @@ Set up automated performance monitoring:
 - [Python Async Performance](https://docs.python.org/3/library/asyncio.html)
 
 ## 🤝 Contributing
+
+Run the unit tests for these tools from `server/` (no ORBIT server needed):
+
+```bash
+../venv/bin/python -m pytest tests/perf
+```
 
 To add new test scenarios or improve existing tests:
 

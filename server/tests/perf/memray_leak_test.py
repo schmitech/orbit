@@ -287,6 +287,7 @@ def main() -> int:
                 f"Total requests: {summary.get('total_requests', 0)}",
                 f"Successful requests: {summary.get('successful_requests', 0)}",
                 f"Failed requests: {summary.get('failed_requests', 0)}",
+                f"Rate limited (429): {summary.get('rate_limited_requests', 0)}",
                 f"Success rate: {summary.get('success_rate', 0):.2f}%",
                 f"Requests/second: {summary.get('requests_per_second', 0):.2f}",
                 "",

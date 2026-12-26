@@ -19,6 +19,10 @@ import aiohttp
 import time
 import statistics
 import csv
+import os
+import json
+from collections import Counter
+from collections.abc import Awaitable, Callable
 from datetime import datetime, UTC
 from typing import Any, Optional
 import threading
@@ -29,6 +33,8 @@ from pathlib import Path
 @dataclass
 class TestResult:
     """Data class for storing test results."""
+    __test__ = False  # not a pytest test class
+
     endpoint: str
     method: str
     status_code: int
@@ -41,6 +47,65 @@ class TestResult:
     rate_remaining: Optional[int] = None
     adapter: Optional[str] = None
     first_token_time: Optional[float] = None
+    stage: Optional[int] = None  # 1-based; None while ramping
+
+
+def describe_exception(exc: BaseException) -> str:
+    """Name the exception type: str(TimeoutError()) alone is an empty string."""
+    message = str(exc)
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
+def response_error(status: int, body: bytes) -> Optional[str]:
+    """Return an error message for a non-streaming response, or None on success.
+
+    /v1/chat can report a failure as HTTP 200 with an "error" field.
+    """
+    if not 200 <= status < 400:
+        return body.decode("utf-8", errors="ignore")[:500] or f"HTTP {status}"
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and payload.get("error"):
+        return str(payload["error"])[:500]
+    return None
+
+
+def chat_response_error(status: int, body: bytes) -> Optional[str]:
+    """Like response_error, but also require a chat reply with non-empty text.
+
+    Handles both the OpenAI format (/v1/chat/completions) and ORBIT's own (/v1/chat).
+    """
+    error = response_error(status, body)
+    if error:
+        return error
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return "Chat response is not valid JSON"
+    try:
+        content = payload["choices"][0]["message"]["content"] if "choices" in payload else payload["response"]
+    except (KeyError, IndexError, TypeError):
+        content = None
+    if not isinstance(content, str) or not content.strip():
+        return "Chat response has no content"
+    return None
+
+
+def print_warnings(summary: dict[str, Any], results: list[TestResult]):
+    """Print the rate limiting warning and the most common errors, if any."""
+    if summary.get("rate_limit_rate", 0) > 1:
+        print(f"\n⚠️  {summary['rate_limit_rate']:.1f}% of requests were rate limited (429). These results measure "
+              "the rate limiter, not server capacity.\n   For a capacity test, raise or disable "
+              "security.rate_limiting in the test server's config.yaml.")
+
+    errors = Counter((r.adapter, r.status_code, (r.error_message or "")[:200])
+                     for r in results if not r.success)
+    if errors:
+        print("\nMost common errors:")
+        for (adapter, status, message), count in errors.most_common(5):
+            print(f"  {count}x {f'[{adapter}] ' if adapter else ''}HTTP {status}: {message}")
 
 
 class PerformanceMetrics:
@@ -49,6 +114,8 @@ class PerformanceMetrics:
     def __init__(self):
         self.results: list[TestResult] = []
         self.start_time = time.time()
+        self.end_time: Optional[float] = None
+        self.offered_rps: Optional[float] = None
         self.lock = threading.Lock()
     
     def add_result(self, result: TestResult):
@@ -56,50 +123,47 @@ class PerformanceMetrics:
         with self.lock:
             self.results.append(result)
     
+    def finish(self):
+        """Mark the end of the run so later summaries don't keep counting time."""
+        self.end_time = time.time()
+
     def get_summary(self) -> dict[str, Any]:
-        """Generate a summary of all test results."""
+        """Generate a summary of all test results.
+
+        failed_requests excludes 429s, which are counted in rate_limited_requests.
+        Response times cover successful requests only.
+        """
         if not self.results:
             return {}
 
-        successful_results = [r for r in self.results if r.success]
-        failed_results = [r for r in self.results if not r.success]
-        rate_limited_results = [r for r in self.results if r.rate_limited]
+        total = len(self.results)
+        response_times = [r.response_time for r in self.results if r.success]
+        rate_limited = sum(1 for r in self.results if r.rate_limited)
+        duration = (self.end_time or time.time()) - self.start_time
 
-        if successful_results:
-            response_times = [r.response_time for r in successful_results]
-            summary = {
-                "total_requests": len(self.results),
-                "successful_requests": len(successful_results),
-                "failed_requests": len(failed_results),
-                "rate_limited_requests": len(rate_limited_results),
-                "success_rate": len(successful_results) / len(self.results) * 100,
-                "rate_limit_rate": len(rate_limited_results) / len(self.results) * 100,
-                "response_time_stats": {
-                    "min": min(response_times),
-                    "max": max(response_times),
-                    "mean": statistics.mean(response_times),
-                    "median": statistics.median(response_times),
-                    "p95": self._percentile(response_times, 95),
-                    "p99": self._percentile(response_times, 99)
-                },
-                "requests_per_second": len(self.results) / (time.time() - self.start_time),
-                "test_duration": time.time() - self.start_time
-            }
-        else:
-            summary = {
-                "total_requests": len(self.results),
-                "successful_requests": 0,
-                "failed_requests": len(failed_results),
-                "rate_limited_requests": len(rate_limited_results),
-                "success_rate": 0.0,
-                "rate_limit_rate": len(rate_limited_results) / max(1, len(self.results)) * 100,
-                "response_time_stats": {},
-                "requests_per_second": 0.0,
-                "test_duration": time.time() - self.start_time
+        stats = {}
+        if response_times:
+            stats = {
+                "min": min(response_times),
+                "max": max(response_times),
+                "mean": statistics.mean(response_times),
+                "median": statistics.median(response_times),
+                "p95": self._percentile(response_times, 95),
+                "p99": self._percentile(response_times, 99)
             }
 
-        return summary
-    
+        return {
+            "total_requests": total,
+            "successful_requests": len(response_times),
+            "failed_requests": total - len(response_times) - rate_limited,
+            "rate_limited_requests": rate_limited,
+            "success_rate": len(response_times) / total * 100,
+            "rate_limit_rate": rate_limited / total * 100,
+            "response_time_stats": stats,
+            "requests_per_second": total / duration if duration > 0 else 0.0,
+            "test_duration": duration
+        }
+
     def _percentile(self, data: list[float], percentile: int) -> float:
         """Calculate the nth percentile of a dataset."""
         if not data:
@@ -118,7 +182,7 @@ class PerformanceMetrics:
         with open(filename, 'w', newline='') as csvfile:
             fieldnames = ['timestamp', 'endpoint', 'method', 'status_code', 'response_time',
                          'success', 'rate_limited', 'rate_limit', 'rate_remaining', 'error_message',
-                         'adapter', 'first_token_time']
+                         'adapter', 'first_token_time', 'stage']
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
 
             writer.writeheader()
@@ -135,16 +199,19 @@ class PerformanceMetrics:
                     'rate_remaining': result.rate_remaining or '',
                     'error_message': result.error_message or '',
                     'adapter': result.adapter or '',
-                    'first_token_time': result.first_token_time if result.first_token_time is not None else ''
+                    'first_token_time': result.first_token_time if result.first_token_time is not None else '',
+                    'stage': result.stage if result.stage is not None else ''
                 })
 
 
 class LoadGenerator:
     """Generates different types of load patterns."""
 
-    def __init__(self, base_url: str, api_key: Optional[str] = None):
+    def __init__(self, base_url: str, api_key: Optional[str] = None,
+                 admin_token: Optional[str] = None):
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
+        self.admin_token = admin_token
         self.session: Optional[aiohttp.ClientSession] = None
         self.metrics = PerformanceMetrics()
         self.session_id = f"perf_test_{int(time.time())}"
@@ -153,7 +220,8 @@ class LoadGenerator:
     async def __aenter__(self):
         """Async context manager entry."""
         timeout = aiohttp.ClientTimeout(total=60)
-        self.session = aiohttp.ClientSession(timeout=timeout)
+        # No connection cap: queueing inside the client would be reported as server latency.
+        self.session = aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(limit=0))
         return self
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -183,7 +251,10 @@ class LoadGenerator:
 
         try:
             async with self.session.request(method, url, **kwargs) as response:
+                body = await response.read()
                 response_time = time.time() - start_time
+                check = chat_response_error if endpoint.startswith('/v1/chat') else response_error
+                error_message = check(response.status, body)
 
                 # Check for rate limiting
                 is_rate_limited = response.status == 429
@@ -196,18 +267,12 @@ class LoadGenerator:
                     status_code=response.status,
                     response_time=response_time,
                     timestamp=start_time,
-                    success=200 <= response.status < 400,
+                    success=error_message is None,
+                    error_message=error_message,
                     rate_limited=is_rate_limited,
                     rate_limit=rate_limit,
                     rate_remaining=rate_remaining
                 )
-
-                if not result.success:
-                    try:
-                        error_data = await response.json()
-                        result.error_message = str(error_data)
-                    except Exception:
-                        result.error_message = f"HTTP {response.status}"
 
                 self.metrics.add_result(result)
                 return result
@@ -221,7 +286,7 @@ class LoadGenerator:
                 response_time=response_time,
                 timestamp=start_time,
                 success=False,
-                error_message=str(e)
+                error_message=describe_exception(e)
             )
             self.metrics.add_result(result)
             return result
@@ -235,28 +300,40 @@ class LoadGenerator:
         except (ValueError, TypeError):
             return None
     
+    def _health_requests(self) -> list[tuple]:
+        """Health requests as (method, endpoint, kwargs). All but /health need an admin token."""
+        health = [('GET', '/health', {})]
+        if self.admin_token:
+            admin = {'headers': {'Authorization': f'Bearer {self.admin_token}'}}
+            health += [('GET', path, admin) for path in ('/health/ready', '/health/adapters', '/health/system')]
+        return health
+
+    async def _run_at_rate(self, duration: float, rps_at: Callable[[float], float],
+                           send: Callable[[int], Awaitable[TestResult]]):
+        """Start requests on a fixed schedule, without waiting for earlier ones to finish.
+
+        If the server slows down, requests pile up as they would with real
+        traffic, instead of the load quietly dropping below the target rate.
+        """
+        tasks = []
+        start = time.monotonic()
+        next_at = 0.0
+        while next_at < duration:
+            delay = start + next_at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            tasks.append(asyncio.create_task(send(len(tasks))))
+            next_at += 1 / max(rps_at(next_at), 1)
+
+        self.metrics.offered_rps = len(tasks) / max(duration, time.monotonic() - start)
+        await asyncio.gather(*tasks)
+
     async def health_check_load(self, duration: int, requests_per_second: int):
         """Generate health check load."""
         print(f"Generating health check load: {requests_per_second} req/s for {duration}s")
-        
-        end_time = time.time() + duration
+        await self._run_at_rate(duration, lambda _: requests_per_second,
+                                lambda _: self.make_request('GET', '/health'))
 
-        while time.time() < end_time:
-            start_batch = time.time()
-
-            tasks = []
-            for _ in range(requests_per_second):
-                task = self.make_request('GET', '/health')
-                tasks.append(task)
-            
-            # Execute batch
-            await asyncio.gather(*tasks, return_exceptions=True)
-            
-            # Wait for next batch
-            elapsed = time.time() - start_batch
-            if elapsed < 1.0:
-                await asyncio.sleep(1.0 - elapsed)
-    
     async def chat_load(self, duration: int, requests_per_second: int):
         """Generate chat endpoint load."""
         if not self.api_key:
@@ -265,40 +342,14 @@ class LoadGenerator:
 
         print(f"Generating chat load: {requests_per_second} req/s for {duration}s")
 
-        end_time = time.time() + duration
+        def send(i: int):
+            return self.make_request('POST', '/v1/chat', json={
+                "messages": [{"role": "user", "content": f"Performance test message {i}: Hello, this is a test."}],
+                "stream": False
+            })
 
-        while time.time() < end_time:
-            start_batch = time.time()
+        await self._run_at_rate(duration, lambda _: requests_per_second, send)
 
-            # Create batch of chat requests
-            tasks = []
-            for i in range(requests_per_second):
-                # REST API format for /v1/chat endpoint
-                chat_data = {
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": f"Performance test message {i}: Hello, this is a test."
-                        }
-                    ],
-                    "stream": False
-                }
-
-                headers = {
-                    "Content-Type": "application/json"
-                }
-
-                task = self.make_request('POST', '/v1/chat', json=chat_data, headers=headers)
-                tasks.append(task)
-
-            # Execute batch
-            await asyncio.gather(*tasks, return_exceptions=True)
-            
-            # Wait for next batch
-            elapsed = time.time() - start_batch
-            if elapsed < 1.0:
-                await asyncio.sleep(1.0 - elapsed)
-    
     async def mixed_load(self, duration: int, requests_per_second: int):
         """Generate mixed load across different endpoints."""
         print(f"Generating mixed load: {requests_per_second} req/s for {duration}s")
@@ -306,54 +357,33 @@ class LoadGenerator:
         # /health and /admin endpoints are excluded from the server's application
         # throughput tracking (they are infrastructure endpoints, not user traffic).
         # Include a /v1/ endpoint so the dashboard Throughput metric is populated.
-        infra_endpoints = [
-            ('GET', '/health', {}),
-            ('GET', '/health/ready', {}),
-            ('GET', '/health/adapters', {}),
-            ('GET', '/health/system', {}),
-        ]
-
-        app_endpoints = []
+        endpoints = self._health_requests()
         if self.api_key:
             chat_payload = {
                 "messages": [{"role": "user", "content": "Performance test"}],
                 "stream": False,
             }
-            app_endpoints = [
-                ('POST', '/v1/chat/completions',
-                 {'json': chat_payload, 'headers': {'Content-Type': 'application/json'}}),
-            ]
+            endpoints.append(('POST', '/v1/chat/completions', {'json': chat_payload}))
 
-        endpoints = infra_endpoints + app_endpoints
-        end_time = time.time() + duration
+        def send(i: int):
+            method, endpoint, kwargs = endpoints[i % len(endpoints)]
+            return self.make_request(method, endpoint, **kwargs)
 
-        while time.time() < end_time:
-            start_batch = time.time()
+        await self._run_at_rate(duration, lambda _: requests_per_second, send)
 
-            tasks = []
-            for i in range(requests_per_second):
-                method, endpoint, kwargs = endpoints[i % len(endpoints)]
-                task = self.make_request(method, endpoint, **kwargs)
-                tasks.append(task)
-
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-            elapsed = time.time() - start_batch
-            if elapsed < 1.0:
-                await asyncio.sleep(1.0 - elapsed)
-    
     async def burst_load(self, burst_size: int, burst_count: int, delay: float):
         """Generate burst load pattern."""
         print(f"Generating burst load: {burst_size} requests per burst, {burst_count} bursts")
         
+        endpoints = self._health_requests()
         for burst in range(burst_count):
             print(f"Burst {burst + 1}/{burst_count}")
             
             # Create burst of requests
             tasks = []
             for i in range(burst_size):
-                method, endpoint = ('GET', '/health') if i % 2 == 0 else ('GET', '/health/ready')
-                task = self.make_request(method, endpoint)
+                method, endpoint, kwargs = endpoints[i % len(endpoints)]
+                task = self.make_request(method, endpoint, **kwargs)
                 tasks.append(task)
             
             # Execute burst
@@ -367,28 +397,13 @@ class LoadGenerator:
         """Generate gradually increasing load."""
         print(f"Generating ramp load: {start_rps} to {end_rps} req/s over {duration}s")
         
-        end_time = time.time() + duration
-        
-        while time.time() < end_time:
-            elapsed = time.time() - (end_time - duration)
-            progress = elapsed / duration
-            
-            # Calculate current RPS
-            current_rps = start_rps + (end_rps - start_rps) * progress
-            
-            # Generate load for this second
-            tasks = []
-            for _ in range(int(current_rps)):
-                method, endpoint = ('GET', '/health') if _ % 2 == 0 else ('GET', '/health/ready')
-                task = self.make_request(method, endpoint)
-                tasks.append(task)
-            
-            # Execute requests
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            
-            # Wait for next second
-            await asyncio.sleep(1.0)
+        endpoints = self._health_requests()
+
+        def send(i: int):
+            method, endpoint, kwargs = endpoints[i % len(endpoints)]
+            return self.make_request(method, endpoint, **kwargs)
+
+        await self._run_at_rate(duration, lambda t: start_rps + (end_rps - start_rps) * t / duration, send)
 
 
 async def main():
@@ -396,6 +411,9 @@ async def main():
     parser = argparse.ArgumentParser(description='Advanced Performance Test for Orbit Inference Server')
     parser.add_argument('--host', default='http://localhost:3000', help='Server host URL')
     parser.add_argument('--api-key', help='API key for authenticated endpoints')
+    parser.add_argument('--admin-token', default=os.environ.get('ORBIT_PERF_ADMIN_TOKEN'),
+                       help='Admin bearer token, to include admin-only health endpoints '
+                            '(default: $ORBIT_PERF_ADMIN_TOKEN)')
     parser.add_argument('--scenario', choices=['health', 'chat', 'mixed', 'burst', 'ramp'], default='mixed',
                        help='Load test scenario')
     parser.add_argument('--duration', type=int, default=60, help='Test duration in seconds')
@@ -421,7 +439,7 @@ async def main():
     print(f"Duration: {args.duration}s")
     print(f"Target RPS: {args.rps}")
     
-    async with LoadGenerator(args.host, args.api_key) as loader:
+    async with LoadGenerator(args.host, args.api_key, args.admin_token) as loader:
         start_time = time.time()
         
         # Run selected scenario
@@ -437,6 +455,7 @@ async def main():
             await loader.ramp_load(args.start_rps, args.end_rps, args.duration)
         
         end_time = time.time()
+        loader.metrics.finish()
         
         # Generate and display results
         summary = loader.metrics.get_summary()
@@ -449,6 +468,8 @@ async def main():
         print(f"Failed (other): {summary.get('failed_requests', 0)}")
         print(f"Success Rate: {summary.get('success_rate', 0):.2f}%")
         print(f"Rate Limit Rate: {summary.get('rate_limit_rate', 0):.2f}%")
+        if loader.metrics.offered_rps is not None:
+            print(f"Offered Load: {loader.metrics.offered_rps:.2f} req/s sent")
         print(f"Requests/Second: {summary.get('requests_per_second', 0):.2f}")
         print(f"Test Duration: {summary.get('test_duration', 0):.2f}s")
         
@@ -462,6 +483,8 @@ async def main():
             print(f"  95th Percentile: {stats['p95']:.3f}s")
             print(f"  99th Percentile: {stats['p99']:.3f}s")
         
+        print_warnings(summary, loader.metrics.results)
+
         # Export results
         csv_file = output_dir / f"performance_test_{args.scenario}_{timestamp}.csv"
         html_file = output_dir / f"performance_test_{args.scenario}_{timestamp}.html"

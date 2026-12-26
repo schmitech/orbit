@@ -31,7 +31,9 @@ from typing import Any, Optional
 
 import aiohttp
 
-from advanced_performance_test import PerformanceMetrics, TestResult
+from advanced_performance_test import (
+    PerformanceMetrics, TestResult, chat_response_error, describe_exception, print_warnings,
+)
 
 
 def safe_int(value: Optional[str]) -> Optional[int]:
@@ -115,6 +117,39 @@ def target_at(elapsed: float, schedule: list[tuple], spawn_rate: float) -> int:
     return schedule[-1][4] if schedule else 0
 
 
+def stage_at(elapsed: float, schedule: list[tuple]) -> Optional[int]:
+    """1-based number of the stage being held at `elapsed`, or None while ramping."""
+    for i, (_, ramp_end, hold_end, _, _) in enumerate(schedule, start=1):
+        if ramp_end <= elapsed < hold_end:
+            return i
+    return None
+
+
+def parse_sse_line(line: str) -> tuple[bool, bool, Optional[str]]:
+    """Read one SSE line as (has_content, done, error).
+
+    Handles both the OpenAI format (/v1/chat/completions) and ORBIT's own (/v1/chat).
+    """
+    if not line.startswith("data:"):
+        return False, False, None
+    data = line[len("data:"):].strip()
+    if data == "[DONE]":
+        return False, True, None
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return False, False, None
+    if not isinstance(payload, dict):
+        return False, False, None
+
+    choice = (payload.get("choices") or [{}])[0]
+    error = payload.get("error") or (payload.get("orbit") or {}).get("error")
+    if not error and choice.get("finish_reason") == "error":
+        error = "Stream finished with an error"
+    has_content = bool((choice.get("delta") or {}).get("content") or payload.get("response"))
+    return has_content, bool(payload.get("done")), str(error)[:500] if error else None
+
+
 async def send_chat_request(session: aiohttp.ClientSession, host: str, endpoint: str,
                              adapter: dict[str, Any], prompt: str, stream: bool,
                              timeout: float, session_id: str) -> TestResult:
@@ -137,24 +172,21 @@ async def send_chat_request(session: aiohttp.ClientSession, host: str, endpoint:
             error_message = None
 
             if stream and status == 200:
-                saw_done = False
+                done = False
                 async for line_bytes in response.content:
                     line = line_bytes.decode("utf-8", errors="ignore").strip()
-                    if not line:
-                        continue
-                    if first_token_time is None:
+                    has_content, done, error_message = parse_sse_line(line)
+                    if has_content and first_token_time is None:
                         first_token_time = time.time() - start
-                    if line.startswith("data:") and line[len("data:"):].strip() == "[DONE]":
-                        saw_done = True
+                    if done or error_message:
                         break
-                success = saw_done
-                if not success:
-                    error_message = "Stream closed before [DONE] was received"
+                if not error_message:
+                    if not done:
+                        error_message = "Stream closed before it was complete"
+                    elif first_token_time is None:
+                        error_message = "Stream finished without any content"
             else:
-                body = await response.read()
-                success = 200 <= status < 400
-                if not success:
-                    error_message = body.decode("utf-8", errors="ignore")[:500]
+                error_message = chat_response_error(status, await response.read())
 
             response_time = time.time() - start
             return TestResult(
@@ -163,7 +195,7 @@ async def send_chat_request(session: aiohttp.ClientSession, host: str, endpoint:
                 status_code=status,
                 response_time=response_time,
                 timestamp=start,
-                success=success,
+                success=error_message is None,
                 error_message=error_message,
                 rate_limited=(status == 429),
                 rate_limit=rate_limit,
@@ -180,7 +212,7 @@ async def send_chat_request(session: aiohttp.ClientSession, host: str, endpoint:
             response_time=response_time,
             timestamp=start,
             success=False,
-            error_message=str(e),
+            error_message=describe_exception(e),
             adapter=adapter["id"],
             first_token_time=first_token_time,
         )
@@ -188,7 +220,7 @@ async def send_chat_request(session: aiohttp.ClientSession, host: str, endpoint:
 
 async def user_worker(worker_id: int, config: dict[str, Any], session: aiohttp.ClientSession,
                        args: argparse.Namespace, target_ref: dict[str, int],
-                       stop_event: asyncio.Event, metrics: PerformanceMetrics):
+                       stop_event: asyncio.Event, metrics: PerformanceMetrics, schedule: list[tuple]):
     session_id_base = f"perf_mu_{int(time.time())}_{worker_id}"
     counter = 0
 
@@ -209,6 +241,7 @@ async def user_worker(worker_id: int, config: dict[str, Any], session: aiohttp.C
             session, config["host"], config["endpoint"], adapter, prompt,
             args.stream, args.timeout, f"{session_id_base}_{counter}"
         )
+        result.stage = stage_at(result.timestamp - metrics.start_time, schedule)
         metrics.add_result(result)
 
         think_time = random.uniform(args.think_time_min, args.think_time_max)
@@ -227,15 +260,28 @@ def per_adapter_summaries(metrics: PerformanceMetrics) -> dict[str, dict[str, An
     for adapter_id, results in groups.items():
         pm = PerformanceMetrics()
         pm.start_time = metrics.start_time
+        pm.end_time = metrics.end_time
         pm.results = results
         summaries[adapter_id] = pm.get_summary()
     return summaries
 
 
-async def run_load_test(config: dict[str, Any], args: argparse.Namespace) -> PerformanceMetrics:
-    stages = parse_stages(args.stages) if args.stages else [(args.users, args.duration)]
-    max_users = max(t for t, _ in stages)
-    schedule = build_stage_schedule(stages, args.spawn_rate)
+def per_stage_summaries(metrics: PerformanceMetrics, schedule: list[tuple]) -> list[dict[str, Any]]:
+    """Summarize each stage's hold window. Requests sent while ramping are left out."""
+    summaries = []
+    for i, (_, ramp_end, hold_end, _, target) in enumerate(schedule, start=1):
+        pm = PerformanceMetrics()
+        pm.results = [r for r in metrics.results if r.stage == i]
+        pm.start_time = metrics.start_time + ramp_end
+        pm.end_time = min(metrics.start_time + hold_end, metrics.end_time or time.time())
+        if pm.results:
+            summaries.append({"stage": i, "users": target, **pm.get_summary()})
+    return summaries
+
+
+async def run_load_test(config: dict[str, Any], args: argparse.Namespace,
+                         schedule: list[tuple]) -> PerformanceMetrics:
+    max_users = max(target for *_, target in schedule)
     total_duration = schedule[-1][2] if schedule else 0.0
 
     metrics = PerformanceMetrics()
@@ -245,11 +291,11 @@ async def run_load_test(config: dict[str, Any], args: argparse.Namespace) -> Per
     connector = aiohttp.TCPConnector(limit=max_users + 10)
     async with aiohttp.ClientSession(connector=connector) as session:
         workers = [
-            asyncio.create_task(user_worker(i, config, session, args, target_ref, stop_event, metrics))
+            asyncio.create_task(user_worker(i, config, session, args, target_ref, stop_event, metrics, schedule))
             for i in range(max_users)
         ]
 
-        start = time.time()
+        start = metrics.start_time = time.time()
         last_status = 0.0
         try:
             while time.time() - start < total_duration:
@@ -264,17 +310,23 @@ async def run_load_test(config: dict[str, Any], args: argparse.Namespace) -> Per
                           f"requests={total:<6d} failed={failed}")
 
                 await asyncio.sleep(0.5)
-        except KeyboardInterrupt:
-            print("\nInterrupted — stopping and generating report from partial results...")
-        finally:
+
+            # Stop sending, then let in-flight requests finish.
             stop_event.set()
-            target_ref["value"] = 0
+            await asyncio.gather(*workers)
+        except asyncio.CancelledError:
+            # asyncio.run() turns Ctrl+C into a cancellation of this task.
+            print("\nInterrupted — stopping and generating report from partial results...")
+            for worker in workers:
+                worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
 
+    metrics.finish()
     return metrics
 
 
-def print_report(metrics: PerformanceMetrics, adapter_summaries: dict[str, dict[str, Any]], stream: bool):
+def print_report(metrics: PerformanceMetrics, adapter_summaries: dict[str, dict[str, Any]],
+                 stage_summaries: list[dict[str, Any]], stream: bool):
     summary = metrics.get_summary()
 
     print("\n" + "=" * 70)
@@ -309,6 +361,19 @@ def print_report(metrics: PerformanceMetrics, adapter_summaries: dict[str, dict[
               f"{s.get('success_rate', 0):>8.1f}% {p50:>7.3f} {p95:>7.3f} {p99:>7.3f} "
               f"{s.get('requests_per_second', 0):>7.2f}")
 
+    if stage_summaries:
+        print("\n" + "=" * 70)
+        print("PER-STAGE BREAKDOWN (ramp-up requests excluded)")
+        print("=" * 70)
+        header = f"{'stage':<6} {'users':>6} {'reqs':>6} {'success%':>9} {'p50':>7} {'p95':>7} {'p99':>7} {'rps':>7}"
+        print(header)
+        print("-" * len(header))
+        for s in stage_summaries:
+            stats = s["response_time_stats"]
+            print(f"{s['stage']:<6} {s['users']:>6} {s['total_requests']:>6} {s['success_rate']:>8.1f}% "
+                  f"{stats.get('median', 0):>7.3f} {stats.get('p95', 0):>7.3f} {stats.get('p99', 0):>7.3f} "
+                  f"{s['requests_per_second']:>7.2f}")
+
     if stream:
         ttft_values = [r.first_token_time for r in metrics.results if r.first_token_time is not None and r.success]
         if ttft_values:
@@ -318,14 +383,11 @@ def print_report(metrics: PerformanceMetrics, adapter_summaries: dict[str, dict[
             print(f"\nTime to First Token: mean={mean_ttft:.3f}s p95={p95_ttft:.3f}s "
                   f"(n={len(ttft_values)})")
 
-    errors = [r for r in metrics.results if not r.success and r.error_message]
-    if errors:
-        print("\nSample errors:")
-        for r in errors[:5]:
-            print(f"  [{r.adapter}] HTTP {r.status_code}: {r.error_message[:200]}")
+    print_warnings(summary, metrics.results)
 
 
 def generate_html_report(summary: dict[str, Any], adapter_summaries: dict[str, dict[str, Any]],
+                          stage_summaries: list[dict[str, Any]],
                           args: argparse.Namespace, timestamp: str) -> str:
     rows = ""
     for adapter_id, s in sorted(adapter_summaries.items(), key=lambda kv: -kv[1].get("total_requests", 0)):
@@ -340,6 +402,25 @@ def generate_html_report(summary: dict[str, Any], adapter_summaries: dict[str, d
             <td>{stats.get('p99', 0):.3f}s</td>
             <td>{s.get('requests_per_second', 0):.2f}</td>
         </tr>"""
+
+    stage_section = ""
+    if stage_summaries:
+        stage_rows = ""
+        for s in stage_summaries:
+            stats = s["response_time_stats"]
+            stage_rows += f"""
+                <tr><td>{s['stage']}</td><td>{s['users']}</td><td>{s['total_requests']}</td>
+                <td>{s['success_rate']:.1f}%</td><td>{stats.get('median', 0):.3f}s</td>
+                <td>{stats.get('p95', 0):.3f}s</td><td>{stats.get('p99', 0):.3f}s</td>
+                <td>{s['requests_per_second']:.2f}</td></tr>"""
+        stage_section = f"""
+        <div class="metric">
+            <h3>Per-Stage Breakdown (ramp-up requests excluded)</h3>
+            <table>
+                <tr><th>Stage</th><th>Users</th><th>Requests</th><th>Success</th><th>p50</th><th>p95</th><th>p99</th><th>RPS</th></tr>
+                {stage_rows}
+            </table>
+        </div>"""
 
     stats = summary.get("response_time_stats", {})
     return f"""
@@ -376,6 +457,7 @@ def generate_html_report(summary: dict[str, Any], adapter_summaries: dict[str, d
             <div class="stats-grid">
                 <div class="stat-card"><div class="stat-value">{summary.get('total_requests', 0)}</div><div class="stat-label">Total Requests</div></div>
                 <div class="stat-card"><div class="stat-value">{summary.get('success_rate', 0):.1f}%</div><div class="stat-label">Success Rate</div></div>
+                <div class="stat-card"><div class="stat-value">{summary.get('rate_limited_requests', 0)}</div><div class="stat-label">Rate Limited (429)</div></div>
                 <div class="stat-card"><div class="stat-value">{summary.get('requests_per_second', 0):.2f}</div><div class="stat-label">Requests/Second</div></div>
                 <div class="stat-card"><div class="stat-value">{stats.get('p95', 0):.3f}s</div><div class="stat-label">p95 Latency</div></div>
                 <div class="stat-card"><div class="stat-value">{stats.get('p99', 0):.3f}s</div><div class="stat-label">p99 Latency</div></div>
@@ -388,6 +470,7 @@ def generate_html_report(summary: dict[str, Any], adapter_summaries: dict[str, d
                 {rows}
             </table>
         </div>
+        {stage_section}
     </div>
 </body>
 </html>
@@ -428,9 +511,12 @@ async def main_async():
         print(f"Users: {args.users}  Spawn rate: {args.spawn_rate}/s  Duration: {args.duration}s")
     print(f"Streaming: {args.stream}\n")
 
-    metrics = await run_load_test(config, args)
+    stages = parse_stages(args.stages) if args.stages else [(args.users, args.duration)]
+    schedule = build_stage_schedule(stages, args.spawn_rate)
+    metrics = await run_load_test(config, args, schedule)
     adapter_summaries = per_adapter_summaries(metrics)
-    print_report(metrics, adapter_summaries, args.stream)
+    stage_summaries = per_stage_summaries(metrics, schedule) if args.stages else []
+    print_report(metrics, adapter_summaries, stage_summaries, args.stream)
 
     output_dir = Path(args.output)
     output_dir.mkdir(exist_ok=True, parents=True)
@@ -441,7 +527,7 @@ async def main_async():
 
     metrics.export_csv(str(csv_file))
     with open(html_file, "w") as f:
-        f.write(generate_html_report(metrics.get_summary(), adapter_summaries, args, timestamp))
+        f.write(generate_html_report(metrics.get_summary(), adapter_summaries, stage_summaries, args, timestamp))
 
     print(f"\nResults exported to:\n  CSV:  {csv_file}\n  HTML: {html_file}")
 
