@@ -370,9 +370,22 @@ See [who ORBIT is for](docs/ORBIT_AUDIENCE_MATRIX.md) for organization types, ne
 
 ## What's new
 
-- **December 2026:** MCP 2026-07-28 support for both ORBIT's MCP server and client, still compatible with older versions.
-- **October 2026:** Opt-in [follow-up query rewriting](docs/adapters/playbook-intent-followup-rewrite.md) for SQL and HTTP data sources, so a question can build on the previous one.
-- **October 2026:** Opt-in [auto model selection](docs/adapters/auto-model-selection.md), which picks a model based on how much reasoning a request needs.
+**December 2026**
+
+- [Costs for one user](docs/token-usage-and-cost-tracking.md): filter the admin Costs tab by user to see their models, days, and totals.
+- Opt-in [thinking effort per request](docs/adapters/adapter-configuration.md#client-selectable-thinking-effort), so clients can choose how much a model reasons, within the levels an admin allows.
+- Security fixes for roles, sessions, 2FA, API keys, and adapters. Upgrading is recommended; read the [changelog](CHANGELOG.md) first, as some releases have breaking changes or database upgrade steps.
+- MCP 2026-07-28 support for both ORBIT's MCP server and client, still compatible with older versions.
+
+**November 2026**
+
+- New [document chunking strategies](docs/roadmap/chunking/chunking-strategies.md): hierarchical, which adds the surrounding text to each match, and sentence-first, for long prose.
+- [Laya decision models](docs/adapters/decision-models.md), which run inside ORBIT with no external service.
+
+**October 2026**
+
+- Opt-in [follow-up query rewriting](docs/adapters/playbook-intent-followup-rewrite.md) for SQL and HTTP data sources, so a question can build on the previous one.
+- Opt-in [auto model selection](docs/adapters/auto-model-selection.md), which picks a model based on how much reasoning a request needs.
 
 See the [changelog](CHANGELOG.md) for every release.
 
