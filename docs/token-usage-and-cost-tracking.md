@@ -284,7 +284,16 @@ the matching/precedence rules above don't change, and it should preserve the
   active key's `client_name` (falling back to the group's own key if none
   matches, or marked `ambiguous` if two active keys share a masked suffix and
   the group wasn't matched by the exact stable id — see
-  `docs/roadmap/costs-by-api-key.md`). Backed
+  `docs/roadmap/costs-by-api-key.md`). Filters narrow the whole response
+  (totals, series and groups) and combine with each other: `provider`,
+  `adapter_name`, `call_type`, `api_key` and `user_id`. For `api_key` and
+  `user_id`, pass a group row's `key`, e.g.
+  `?days=7&group_by=model&user_id=alice`. `user_id` is matched exactly, and
+  an empty value is rejected with a 422. Requests recorded without a user
+  count in the totals but have no row under `group_by=user_id`. In the Costs
+  tab, **Filter** on a user or API key row (or a click on its bar) does the
+  same; picking a user switches the breakdown to that user's models, and each
+  active filter has its own chip to remove it. Backed
   by `AuditStorageStrategy.aggregate_usage()`, implemented per storage
   backend (SQLite, Postgres, MongoDB, Elasticsearch) in
   `server/services/audit/`. Both endpoints are gated by the existing

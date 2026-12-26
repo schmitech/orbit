@@ -1827,12 +1827,11 @@ class TestGroupByFieldMapping:
 class TestFilterFieldMapping:
     """Every backend must accept the same logical filter dimension names,
     reusing _resolve_dimension_field for non-api_key fields, and must not
-    accept filters outside that allowlist (e.g. user_id, which is groupable
-    but not filterable) or raw backend field names. api_key itself is
-    special-cased inside each aggregate_usage (see the mixed-legacy/new-row
-    tests), not resolved through this method."""
+    accept filters outside that allowlist (e.g. session_id) or raw backend
+    field names. api_key itself is special-cased inside each aggregate_usage
+    (see the mixed-legacy/new-row tests), not resolved through this method."""
 
-    _SHARED = ("provider", "adapter_name", "model", "call_type")
+    _SHARED = ("provider", "adapter_name", "model", "user_id", "call_type")
     _MINIMAL_CONFIG = {'internal_services': {'audit': {}}}
 
     def _strategies(self):
@@ -1854,12 +1853,18 @@ class TestFilterFieldMapping:
                 assert dimension in strategy._FILTERABLE_DIMENSIONS, f"{strategy.__name__}:{dimension}"
 
     @pytest.mark.unit
-    def test_user_id_is_not_filterable(self):
-        """user_id is a valid group_by dimension but was never added to the
-        filter allowlist — reusing _resolve_dimension_field for the mapping
-        must not silently widen what's filterable."""
+    def test_user_id_is_filterable(self):
+        """Decided in docs/roadmap/cost-alerts-and-notifications.md for all
+        four backends. The behaviour is tested in test_audit_user_filter.py."""
         for strategy in self._strategies():
-            assert "user_id" not in strategy._FILTERABLE_DIMENSIONS, strategy.__name__
+            assert "user_id" in strategy._FILTERABLE_DIMENSIONS, strategy.__name__
+
+    @pytest.mark.unit
+    def test_nothing_else_is_filterable(self):
+        """Reusing _resolve_dimension_field for the mapping must not silently
+        widen what's filterable."""
+        for strategy in self._strategies():
+            assert strategy._FILTERABLE_DIMENSIONS == {*self._SHARED, "api_key"}, strategy.__name__
 
     @pytest.mark.unit
     def test_every_non_api_key_filterable_dimension_has_a_field_mapping(self):

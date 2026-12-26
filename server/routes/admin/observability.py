@@ -126,6 +126,7 @@ async def get_observability_usage(
     adapter_name: Optional[str] = Query(None),
     call_type: Optional[str] = Query(None, pattern="^(chat|decision|moderation|embedding|reranking|image|video|audio|document)$"),
     api_key: Optional[str] = Query(None),
+    user_id: Optional[str] = Query(None, min_length=1),
     limit_groups: int = Query(10, ge=1, le=100),
 ):
     """
@@ -145,6 +146,13 @@ async def get_observability_usage(
     and groups — to one key, identified by its masked value exactly as
     returned in a group row's `key` (e.g. `...abc123`); it composes with the
     other filters rather than replacing them.
+
+    `user_id` narrows the whole response to one user in the same way. Pass a
+    group row's `key` from `group_by=user_id`; it is matched exactly (case
+    included, never as a pattern). An empty value is rejected rather than
+    ignored, so a caller with a blank variable gets an error and not
+    everybody's spend. Requests recorded without a user count in the
+    unfiltered totals but have no group row, so they cannot be selected.
 
     Reuses the audit.read permission (the same dependency that gates
     /admin/audit/events) — it already grants reading full chat
@@ -181,6 +189,8 @@ async def get_observability_usage(
         filters["call_type"] = call_type
     if api_key:
         filters["api_key"] = api_key
+    if user_id:
+        filters["user_id"] = user_id
 
     result = await audit_service.aggregate_usage(
         since=since,

@@ -214,6 +214,63 @@ def test_observability_usage_api_key_filter_composes_with_other_filters():
     }
 
 
+@pytest.mark.parametrize("user_id", [
+    "alice", "o'brien", "50%_off", "a&b=c#d", "\" OR 1=1 --", "<b>x</b>", "Zoë 李", "u" * 2000,
+])
+def test_observability_usage_filters_by_user_id(user_id):
+    """The name reaches the aggregation unchanged, whatever characters it has."""
+    audit_service = FakeAuditService()
+    app = _build_app(["admin"], audit_service=audit_service)
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/usage", params={"user_id": user_id})
+
+    assert resp.status_code == 200
+    assert audit_service.last_call_kwargs["filters"] == {"user_id": user_id}
+
+
+def test_observability_usage_user_id_filter_composes_with_api_key():
+    audit_service = FakeAuditService()
+    app = _build_app(["admin"], audit_service=audit_service)
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/usage?user_id=alice&api_key=...aaa111")
+
+    assert resp.status_code == 200
+    assert audit_service.last_call_kwargs["filters"] == {"user_id": "alice", "api_key": "...aaa111"}
+
+
+def test_observability_usage_rejects_empty_user_id():
+    """A blank filter must not quietly answer with everybody's spend."""
+    audit_service = FakeAuditService()
+    app = _build_app(["admin"], audit_service=audit_service)
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/usage?user_id=")
+
+    assert resp.status_code == 422
+    assert audit_service.last_call_kwargs is None
+
+
+def test_observability_usage_without_user_id_sends_no_filter():
+    audit_service = FakeAuditService()
+    app = _build_app(["admin"], audit_service=audit_service)
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/usage")
+
+    assert resp.status_code == 200
+    assert audit_service.last_call_kwargs["filters"] == {}
+
+
+@pytest.mark.parametrize("roles", [["operator"], ["analyst"], ["user"]])
+def test_observability_usage_user_id_filter_still_requires_audit_read(roles):
+    """Not even for the caller's own id ("u1")."""
+    audit_service = FakeAuditService()
+    app = _build_app(roles, audit_service=audit_service)
+    with TestClient(app) as client:
+        resp = client.get("/admin/observability/usage?user_id=u1")
+
+    assert resp.status_code == 403
+    assert audit_service.last_call_kwargs is None
+
+
 def test_observability_usage_groups_by_api_key():
     audit_service = FakeAuditService()
     app = _build_app(["admin"], audit_service=audit_service)

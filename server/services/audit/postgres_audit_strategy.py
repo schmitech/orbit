@@ -320,9 +320,9 @@ class PostgresAuditStrategy(AuditStorageStrategy):
     }
 
     # Dimensions accepted in `filters`. Reuses _resolve_dimension_field for
-    # the logical-name -> column/expression mapping; user_id is groupable
-    # but not (yet) filterable, so it is deliberately excluded here.
-    _FILTERABLE_DIMENSIONS = {"provider", "adapter_name", "model", "call_type", "api_key"}
+    # the logical-name -> column/expression mapping. Every value is matched
+    # exactly and bound as a parameter, never interpolated or used as a pattern.
+    _FILTERABLE_DIMENSIONS = {"provider", "adapter_name", "model", "user_id", "call_type", "api_key"}
 
     def _resolve_dimension_field(self, dimension: str) -> Optional[str]:
         """Return the SQL expression backing a logical dimension, for both
