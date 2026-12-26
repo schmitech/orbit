@@ -6,6 +6,7 @@ import re
 import logging
 from typing import Any, Optional
 from datetime import date, datetime
+from decimal import Decimal
 from ...domain import DomainConfig
 
 logger = logging.getLogger(__name__)
@@ -314,6 +315,55 @@ class ValueExtractor:
         except ValueError:
             return None
 
+    _SCALES = {'': 1, 'k': 1_000, 'thousand': 1_000, 'm': 1_000_000, 'million': 1_000_000}
+
+    _OVER = r'above|over|more\s+than|exceed(?:s|ed)?|greater\s+than'
+    _UNDER = r'below|under|less\s+than|no\s+more\s+than|up\s+to'
+
+    @staticmethod
+    def _amount_pattern(name: str = 'amount') -> str:
+        """Regex for an amount such as "$1,000.50", "$50k" or "2 million", in groups called after name.
+
+        A lowercase "m" only means million after a money sign: "10m" may be metres or minutes.
+        """
+        return (
+            rf'(?P<{name}_sign>\$\s*)?(?P<{name}>\d+(?:,\d{{3}})*(?:\.\d+)?)'
+            rf'(?:(?P<{name}_scale>k|(?({name}_sign)m|(?-i:M))|\s*thousand|\s*million)\b)?'
+        )
+
+    def _scale_of(self, match: re.Match, name: str) -> int:
+        """Multiplier written after an amount, 1 if there is none."""
+        return self._SCALES[(match[f'{name}_scale'] or '').strip().lower()]
+
+    def _read_amount(self, match: re.Match, name: str = 'amount', scale: int | None = None) -> float:
+        """Value of an amount matched by _amount_pattern."""
+        # Decimal, because 1.005 * 1000 is not 1005 in floating point
+        return float(Decimal(match[name].replace(',', '')) * (scale or self._scale_of(match, name)))
+
+    def _find_amount_range(self, user_query: str) -> tuple[float, float] | None:
+        """Find "between X and Y", or "X to Y" / "X - Y" when it is written as money."""
+        low, high = self._amount_pattern('low'), self._amount_pattern('high')
+        match = re.search(rf'between\s+{low}\s+and\s+{high}', user_query, re.IGNORECASE)
+
+        # "over $500 to 2 customers" is a limit, not a range
+        if not match and not re.search(rf'\b(?:{self._OVER}|{self._UNDER})\s+\$', user_query, re.IGNORECASE):
+            joined = rf'{low}\s*(?:to|-|–|—)\s*{high}\b(?!\s*days?|[-/.,]\d)'
+            match = (
+                re.search(rf'(?=\$){joined}', user_query, re.IGNORECASE)
+                or re.search(rf'(?<![\w.,/-]){joined}\s*(?:dollars?|usd)\b', user_query, re.IGNORECASE)
+            )
+            # "refunds of $500 to 2 customers"
+            if match and not match['high_sign'] and self._read_amount(match, 'high') < self._read_amount(match, 'low'):
+                match = None
+        if not match:
+            return None
+
+        # In "$50 to $200k" the scale is written once, for both
+        scale = None
+        if not match['low_scale'] and self._read_amount(match, 'low', 1) < self._read_amount(match, 'high', 1):
+            scale = self._scale_of(match, 'high')
+        return self._read_amount(match, 'low', scale), self._read_amount(match, 'high')
+
     def _parse_boolean(self, value_str: str) -> Optional[bool]:
         """Parse boolean values"""
         value_lower = value_str.lower().strip()
@@ -392,60 +442,40 @@ class ValueExtractor:
             param_lower = param_name.lower()
             is_min = any(kw in param_lower for kw in {'min', 'from', 'above', 'over', 'start', 'lower', 'floor', 'minimum'})
             is_max = any(kw in param_lower for kw in {'max', 'below', 'under', 'end', 'upper', 'ceil', 'ceiling', 'maximum'})
-            _NUM = r'\d+(?:,\d{3})*(?:\.\d{1,2})?'
+            amount = self._amount_pattern()
 
-            def _parse_amount(s: str) -> Optional[float]:
-                try:
-                    return float(s.replace(',', ''))
-                except (ValueError, TypeError):
-                    return None
+            # Range — first for min, second for max
+            amount_range = self._find_amount_range(user_query) if is_min or is_max else None
+            if amount_range:
+                return amount_range[0] if is_min else amount_range[1]
 
-            # Range "between X and Y" — pick first for min, second for max
-            range_m = re.search(
-                rf'between\s+\$?\s*({_NUM})\s+and\s+\$?\s*({_NUM})',
-                user_query, re.IGNORECASE,
-            )
-            if range_m:
-                if is_min:
-                    return _parse_amount(range_m.group(1))
-                if is_max:
-                    return _parse_amount(range_m.group(2))
+            patterns = []
 
             # Lower-bound directional patterns
             if is_min:
-                for pat in [
-                    rf'(?:above|over|more\s+than|exceed(?:s|ed)?|greater\s+than|from)\s+\$?\s*({_NUM})\b(?!\s*days?)',
-                    rf'\$\s*({_NUM})\s*(?:and\s+(?:up|above|over))',
-                ]:
-                    m = re.search(pat, user_query, re.IGNORECASE)
-                    if m:
-                        v = _parse_amount(m.group(1))
-                        if v is not None:
-                            return v
+                patterns += [
+                    # In "from 2024 over $500" the year is not the amount, so it only counts if nothing else does
+                    rf'(?:{self._OVER}|from(?!\s+(?:(?:19|20)\d{{2}}\b|\d+[-/]\d)))\s+{amount}\b(?!\s*days?)',
+                    rf'(?=\$){amount}\s*(?:and\s+(?:up|above|over))',
+                    rf'from\s+{amount}\b(?!\s*days?)',
+                ]
 
             # Upper-bound directional patterns
             if is_max:
-                for pat in [
-                    rf'(?:below|under|less\s+than|no\s+more\s+than|up\s+to)\s+\$?\s*({_NUM})\b(?!\s*days?)',
-                ]:
-                    m = re.search(pat, user_query, re.IGNORECASE)
-                    if m:
-                        v = _parse_amount(m.group(1))
-                        if v is not None:
-                            return v
+                patterns.append(rf'(?:{self._UNDER})\s+{amount}\b(?!\s*days?)')
 
             # Generic fallback: only for required params or params with no clear direction
             # (avoids filling optional min/max with a stray amount from an unrelated clause)
             if param.get('required', False) or not (is_min or is_max):
-                for pat in [
-                    rf'\$\s*({_NUM})',
-                    rf'({_NUM})\s*(?:dollars?|usd)',
-                ]:
-                    m = re.search(pat, user_query, re.IGNORECASE)
-                    if m:
-                        v = _parse_amount(m.group(1))
-                        if v is not None:
-                            return v
+                patterns += [
+                    rf'(?=\$){amount}',
+                    rf'{amount}\s*(?:dollars?|usd)',
+                ]
+
+            for pattern in patterns:
+                match = re.search(pattern, user_query, re.IGNORECASE)
+                if match:
+                    return self._read_amount(match)
 
             return None
 

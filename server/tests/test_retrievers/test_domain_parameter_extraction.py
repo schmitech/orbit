@@ -288,3 +288,102 @@ def test_early_years_parse_where_strftime_does_not_pad_them():
 ])
 def test_dates_without_a_year_borrow_the_right_one(query, expected):
     assert _extract_dates(query, "start_date", "end_date") == expected
+
+
+def _extract_amounts(query, *names, required=True, param_type="decimal"):
+    domain_config = DomainConfig({})
+    extractor = ValueExtractor(domain_config, patterns={}, domain_strategy=GenericDomainStrategy(domain_config))
+    return tuple(
+        extractor.extract_template_parameter(query, {"name": name, "type": param_type, "required": required})
+        for name in names
+    )
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("query, expected", [
+    # nl_examples of the shipped find_orders_between_amounts template
+    ("Show orders between $100 and $500", (100, 500)),
+    ("Find orders from $50 to $200", (50, 200)),
+    ("Show me orders in the range of $100 to $300", (100, 300)),
+    ("Orders of $50 to 200", (50, 200)),
+    ("Orders of 50 to 200 dollars", (50, 200)),
+    ("Orders of $50-$200", (50, 200)),
+    ("Orders from $1,000 to $2,500.50.", (1000, 2500.5)),
+    ("Orders from $50 to $200 between 2024-01-01 and 2024-03-31", (50, 200)),
+    ("Orders between $50k and $200k", (50_000, 200_000)),
+    ("Orders from $500 to $5k", (500, 5_000)),
+    # The scale is written once, for both amounts
+    ("Orders from $50 to $200k", (50_000, 200_000)),
+    ("Orders between $1 and $5 million", (1_000_000, 5_000_000)),
+    # Bounds stay as written, like a reversed date range
+    ("Orders between $500 and $100", (500, 100)),
+    ("Orders from $200 to $50", (200, 50)),
+])
+def test_amount_range_binds_each_bound_to_its_own_amount(required, query, expected):
+    assert _extract_amounts(query, "min_amount", "max_amount", required=required) == expected
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Orders over $50k", (50_000, None)),
+    ("Orders over $50K from last month", (50_000, None)),
+    ("Orders over $1.5M", (1_500_000, None)),
+    ("Orders over $1.125m", (1_125_000, None)),
+    ("Orders over $1.005k", (1_005, None)),
+    ("Orders of $20 thousand and up", (20_000, None)),
+    ("Orders under $2 million", (None, 2_000_000)),
+    ("Employees earning over 80k", (80_000, None)),
+    # Units that only start like a scale
+    ("Routes over 5 km", (5, None)),
+    ("Calls over 10 min", (10, None)),
+    ("Ropes over 10m", (None, None)),
+    ("Ropes between 5 and 10m", (5, 10)),
+    ("Routes between 5 and 10km", (5, 10)),
+])
+def test_amounts_are_read_with_their_scale(query, expected):
+    assert _extract_amounts(query, "min_amount", "max_amount", required=False) == expected
+
+
+def test_scale_applies_without_a_direction():
+    assert _extract_amounts("Who earns $45k?", "salary") == (45_000,)
+    assert _extract_amounts("Who earns 45k dollars?", "salary") == (45_000,)
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Orders from 2024 over $500", (500, None)),
+    ("Orders from 25/07/2025 over $1000", (1000, None)),
+    ("Orders over $500 from last month", (500, None)),
+    ("Orders from 2000", (2000, None)),
+    ("Top 5 orders over $100", (100, None)),
+    ("Orders over 30 days old", (None, None)),
+    ("Orders over $500 to 2 customers", (500, None)),
+    ("Refunds of $500 to 2 customers", (None, None)),
+    ("Orders of $500 to 2024-03-31", (None, None)),
+    ("Fees of $20 - 30 days overdue", (None, None)),
+    ("Orders on 2024-07-20 - 500 dollars", (None, None)),
+    ("Orders over $1000 with shipping of $5 to $10", (1000, None)),
+    ("Movies from 2010 to 2020", (2010, None)),
+    ("Orders from last month", (None, None)),
+])
+def test_numbers_that_are_not_an_amount_range_do_not_become_one(query, expected):
+    assert _extract_amounts(query, "min_amount", "max_amount", required=False) == expected
+
+
+def test_amount_range_does_not_fill_integer_params():
+    query = "Top 5 orders from $50 to $200"
+    assert _extract_amounts(query, "limit", "quantity", param_type="integer") == (5, None)
+
+
+@pytest.mark.asyncio
+async def test_amount_range_reaches_the_template_without_the_llm():
+    inference_client = AsyncMock()
+    domain_config = DomainConfig({})
+    extractor = DomainParameterExtractor(inference_client, domain_config, GenericDomainStrategy(domain_config))
+    template = {
+        "description": "Find orders between two specific amounts",
+        "parameters": [{"name": name, "type": "decimal", "required": True} for name in ("min_amount", "max_amount")],
+    }
+
+    parameters = await extractor.extract_parameters("Find orders from $50 to $200", template)
+
+    assert parameters == {"min_amount": 50, "max_amount": 200}
+    assert not inference_client.mock_calls
