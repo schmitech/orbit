@@ -1026,9 +1026,8 @@ CREATE TABLE IF NOT EXISTS system_state (
 
 Cost budget thresholds that were passed, and the alerts to send for them. One
 row per rule, period, threshold and transport, shared by all workers — see
-`server/services/alert_delivery_store.py`. Not written yet: the background
-evaluation that fills it is still to be built
-(`docs/roadmap/cost-alerts-and-notifications.md`).
+`server/services/alert_delivery_store.py`. Filled only when a budget has
+`transports`; see "Cost alerts" in `docs/token-usage-and-cost-tracking.md`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS cost_alert_deliveries (

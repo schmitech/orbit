@@ -315,7 +315,7 @@ ORBIT maintains an active security architecture roadmap to extend its security c
 - **Cloud KMS & Envelope Encryption**: Cloud KMS, envelope encryption, and key rotation: planned future enhancement; see the file-encryption roadmap ([File Encryption Roadmap](../adapters/file-adapter-guide.md#future-enhancements)).
 
 ### 5.3 Resource & Budget Governance
-- **Real-Time Cost Alerts & Notifications**: Configurable spend thresholds, budget notifications, and automated alerts for API key and tenant usage ([Cost Notifications Roadmap](https://github.com/schmitech/orbit/blob/main/docs/roadmap/cost-alerts-and-notifications.md)).
+- **Cost Budgets & Alerts**: Daily, weekly or monthly budgets with spend thresholds, overall or for one provider, model, adapter, user or API key, and signed webhook alerts when a threshold is passed. Alerts are checked at an interval and never block requests. Evidence: [Cost Alerts implementation plan](https://github.com/schmitech/orbit/blob/main/docs/roadmap/complete/cost-alerts-and-notifications.md).
 
 ---
 

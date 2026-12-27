@@ -366,8 +366,9 @@ cost_alerts:
 ## Cost alerts
 
 A budget with `transports` also sends a webhook when its spend passes a
-threshold. Set the two environment variables, name the transport in the rule and
-restart the server:
+threshold. Turn on the audit log (`internal_services.audit.enabled: true` in
+`config/config.yaml`; the shipped file has it off), set the two environment
+variables, name the transport in the rule and restart the server:
 
 ```yaml
 cost_alerts:
@@ -464,6 +465,7 @@ valid = hmac.compare_digest(expected, signature) and abs(time.time() - int(times
   server log and rows with state `dead` in `cost_alert_deliveries` have them all.
 - **Records.** Alerts are kept in the table `cost_alert_deliveries` with their state
   and last error. Alerts need the audit log and pricing, like budgets.
+- **To try it**, follow the [playbook](playbook-cost-alerts.md).
 
 ## Media services: image/video/audio/vision/OCR
 

@@ -1915,7 +1915,7 @@ class TestFilterFieldMapping:
 
     @pytest.mark.unit
     def test_user_id_is_filterable(self):
-        """Decided in docs/roadmap/cost-alerts-and-notifications.md for all
+        """Decided in docs/roadmap/complete/cost-alerts-and-notifications.md for all
         four backends. The behaviour is tested in test_audit_user_filter.py."""
         for strategy in self._strategies():
             assert "user_id" in strategy._FILTERABLE_DIMENSIONS, strategy.__name__

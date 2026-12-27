@@ -362,6 +362,7 @@ An AI gateway, retrieval engine, and agent host in one Apache 2.0 project, with 
 | **Your own chat experience** | Build custom chat apps with the [TypeScript/JavaScript client](clients/node-api/), with streaming, file uploads, conversation history, autocomplete, and feedback. |
 | **Real-time decisions** | Get structured choices, yes/no answers, and scores with probabilities for routing, triage, and moderation. |
 | **Your infrastructure** | Self-host on-premises or in a private cloud, including air-gapped deployments with local models. |
+| **Spending under watch** | Set daily, weekly, or monthly budgets, overall or per model, user, or API key, and get a [signed webhook alert](docs/token-usage-and-cost-tracking.md#cost-alerts) when spending passes a threshold. |
 | **Security and operations built in** | SSO, role-based access, PII detection, moderation, quotas, audit logs, and cost estimates, plus an admin UI for day-to-day management. |
 
 ORBIT stores its own data (users, API keys, prompts, chat history, audit logs) in one of three backends: **SQLite** (default), **PostgreSQL**, or **MongoDB**. Pick one with `internal_services.backend.type` in [`config/config.yaml`](config/config.yaml). See the [SQLite](docs/sqlite-schema.md) and [PostgreSQL](docs/postgres-schema.md) schema docs.

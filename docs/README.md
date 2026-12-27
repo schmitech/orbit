@@ -181,6 +181,7 @@ For power users and contributors.
 | [Datasource Pooling](datasource-pooling.md) | Connection pooling for data sources |
 | [PostgreSQL Startup Lock Troubleshooting](postgres-startup-lock-troubleshooting.md) | Diagnose startup hangs/statement timeouts against a Postgres backend |
 | [Token Usage & Cost Tracking](token-usage-and-cost-tracking.md) | Per-request token/cost auditing, adding a new provider, and maintaining `config/pricing.yaml` |
+| [Cost Alerts Playbook](playbook-cost-alerts.md) | Manual steps to test cost budgets and webhook alerts |
 
 ### Protocols & Extensions
 
