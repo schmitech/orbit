@@ -60,8 +60,11 @@ cases:
         instead_of: search_opportunities
       - type: answer_contains
         values:
-          - "${pipeline.totalPipeline}"
-          - "${pipeline.weightedPipeline}"
+          # Two different figures: the labels keep a swapped pair from passing.
+          - value: "${pipeline.totalPipeline}"
+            label: [total, unweighted, non-weighted]
+          - value: "${pipeline.weightedPipeline}"
+            label: [weighted, total weighted, weighted total, total open weighted, total probability-weighted]
       - type: answer_not_contains
         # summarize_pipeline returns no owner data, so naming a rep here means
         # the model invented an owner breakdown.

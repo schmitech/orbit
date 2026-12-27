@@ -113,6 +113,7 @@ against.
 | `schema.py` | Case/Suite dataclasses, YAML loading, `${binding}` resolution |
 | `ground_truth.py` | Runs a case's ground-truth program; `DERIVERS` for computed expectations |
 | `evaluators.py` | The 15 check types in the `CHECKS` registry, each returning a `CheckOutcome` |
+| `figures.py` | Reads the figures in an answer with unit, precision and name, for `answer_contains` and the other answer checks |
 | `judge.py` | The single LLM-as-judge check, `groundedness` |
 | `sandbox.py` | Snapshot/restore around mutating CRUD cases |
 | `runner.py` | Orchestration: suite × model × variant → `EvalResult` |
@@ -234,7 +235,7 @@ Three tiers, each cheaper than the last to run:
 
 | File | Needs | Purpose |
 |---|---|---|
-| `tests/test_evaluators.py`, `test_models.py`, `test_langsmith_sync.py` | nothing | Check functions, the provider registry and the LangSmith dataset/target agreement — no server, no keys, no network (`-m unit`) |
+| `tests/test_evaluators.py`, `test_figures.py`, `test_models.py`, `test_langsmith_sync.py` | nothing | Check functions, the provider registry and the LangSmith dataset/target agreement — no server, no keys, no network (`-m unit`) |
 | `tests/test_judge.py` | server + a key | Judge discrimination: a faithful answer must score clearly above a fabricated one |
 | `tests/test_protocol.py`, `test_tools_direct.py`, `test_sandbox.py` | the server | Pin the invariants the ground truth relies on: 36 customers, 72 opportunities, default limit 10, max 25, sort orders, error shape |
 | `tests/test_regression.py` | server + API keys | The behavioural gate |
