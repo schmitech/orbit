@@ -706,9 +706,12 @@ class TestRateLimitMiddlewareRedisFailure:
         
         client = TestClient(app)
         
-        # Request should succeed even when Redis fails to initialize
+        # Request should succeed even when Redis fails to initialize,
+        # but still count against the in-memory limit
         response = client.get("/test")
         assert response.status_code == 200
+        response = client.get("/test")
+        assert response.status_code == 429
 
 
 class TestRateLimitMiddlewareRemainingHeader:

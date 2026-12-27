@@ -100,7 +100,7 @@ performance:
   # for how this is implemented and its known limitations (e.g. /admin/restart
   # is disabled when workers > 1; use `orbit restart` instead).
   workers: 1                        # Uvicorn worker processes (scale with CPU cores)
-  # Rate-limit fallback note: when the cache service is disabled or unavailable,
+  # Rate-limit fallback note: when the cache service is enabled but unavailable,
   # each worker enforces its own in-memory fixed-window counters. With
   # workers > 1, the aggregate fallback ceiling can be up to limit * workers.
   keep_alive_timeout: 30
@@ -559,10 +559,11 @@ internal_services:
   cache:
     # Master switch. When false, NO cache provider is created at all - no
     # connection pool, no cache database file - regardless of `provider` below.
-    # Dependent features (quota/throttling hard limits, autocomplete distributed
-    # cache, query burst cache, cache-backed conversation threading) fall back
-    # to in-memory/no-op behavior and log a warning. Use for light deployments
-    # that don't need caching.
+    # Dependent features (autocomplete distributed cache, query burst cache,
+    # cache-backed conversation threading) fall back to in-memory/no-op behavior
+    # and log a warning. Use for light deployments that don't need caching.
+    # security.rate_limiting and security.throttling require the cache: ORBIT
+    # refuses to start if either is enabled while this is false.
     enabled: false
     provider: "sqlite"  # sqlite | redis | memcached
     # Cache startup behavior
@@ -1084,10 +1085,11 @@ security:
 
   # Rate limiting configuration
   # The configured cache provider (internal_services.cache.provider) enforces
-  # limits atomically. If the cache service is disabled or an operation fails,
-  # a per-worker in-memory fixed-window fallback is used.
+  # limits atomically. ORBIT refuses to start if this is enabled while the cache
+  # is disabled. If the cache is enabled but unavailable, a per-worker in-memory
+  # fixed-window fallback is used.
   rate_limiting:
-    enabled: false # Master switch
+    enabled: false # Master switch; requires internal_services.cache.enabled: true
 
     # Proxy header trust configuration
     # SECURITY: Only enable trust_proxy_headers when behind a trusted reverse proxy
@@ -1181,7 +1183,7 @@ security:
   # Throttling configuration (executes BEFORE rate limiting)
   # Delays requests progressively instead of rejecting them
   throttling:
-    enabled: false # Master switch for throttling
+    enabled: false # Master switch; requires internal_services.cache.enabled: true
 
     # Default quotas for API keys (can be overridden per-key)
     default_quotas:

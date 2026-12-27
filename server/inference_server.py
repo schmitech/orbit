@@ -29,6 +29,7 @@ from services.mcp_auth_policy import adapters_requiring_auth_list
 logger = logging.getLogger(__name__)
 ADMIN_DIR = Path(__file__).parent / "admin"
 TLS_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!eNULL:!MD5:!RC4:!3DES"
+WORKER_HEALTHCHECK_TIMEOUT = 30  # seconds
 
 # Lazy imports for retrievers - only imported when needed
 RetrieverFactory = None
@@ -124,7 +125,7 @@ class InferenceServer:
         self.app = FastAPI(
             title="ORBIT",
             description="A FastAPI server with chat endpoint and RAG capabilities",
-            version="2.4.1",
+            version="2.4.2",
             lifespan=self._create_lifespan_manager(),
             docs_url="/docs" if docs_enabled else None,
             redoc_url="/redoc" if docs_enabled else None,
@@ -693,6 +694,10 @@ class InferenceServer:
                 # instead of their own os.getpid().
                 os.environ['ORBIT_SUPERVISOR_PID'] = str(os.getpid())
                 config_kwargs["workers"] = workers
+                # Workers can't answer uvicorn's health check until they have
+                # imported the app, which can take longer than its default 5s.
+                # A worker that misses the check is killed and replaced.
+                config_kwargs["timeout_worker_healthcheck"] = WORKER_HEALTHCHECK_TIMEOUT
                 config = uvicorn.Config("main:create_app", factory=True, **config_kwargs)
                 sock = config.bind_socket()
                 from uvicorn.supervisors import Multiprocess

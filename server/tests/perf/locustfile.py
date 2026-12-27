@@ -17,8 +17,11 @@ from locust import HttpUser, task, between, events
 from urllib3.util import Retry
 from requests.adapters import HTTPAdapter
 
+from advanced_performance_test import chat_response_error
+
 
 PERF_API_KEY_ENV = "ORBIT_PERF_API_KEY"
+PERF_ADMIN_TOKEN_ENV = "ORBIT_PERF_ADMIN_TOKEN"
 
 
 def str_to_bool(val):
@@ -31,7 +34,8 @@ def str_to_bool(val):
 def init_parser(parser):
     parser.add_argument("--connection-timeout", type=int, default=60, help="Connection timeout in seconds")
     parser.add_argument("--max-redirects", type=int, default=5, help="Maximum number of redirects allowed")
-    parser.add_argument("--max-retries", type=int, default=3, help="Maximum number of retries")
+    parser.add_argument("--max-retries", type=int, default=0,
+                        help="Maximum number of retries (retries hide server errors from the results)")
     parser.add_argument("--retry-delay", type=float, default=1.0, help="Delay between retries in seconds")
     parser.add_argument("--http2", type=str_to_bool, default=False, help="Enable HTTP/2")
     parser.add_argument("--keep-alive", type=str_to_bool, default=True, help="Enable keep-alive connections")
@@ -72,7 +76,7 @@ def configure_client(user: HttpUser):
         user.client.request = request_with_timeout
 
     # Retries
-    retries = getattr(options, "max_retries", 3)
+    retries = getattr(options, "max_retries", 0)
     retry_delay = getattr(options, "retry_delay", 1.0)
     if retries > 0:
         retry_strategy = Retry(
@@ -95,6 +99,13 @@ def get_perf_api_key():
     return os.environ.get(PERF_API_KEY_ENV) or None
 
 
+def admin_get(user: HttpUser, path: str):
+    """GET an admin-only endpoint. Skipped when no admin token was supplied."""
+    token = os.environ.get(PERF_ADMIN_TOKEN_ENV)
+    if token:
+        user.client.get(path, headers={"Authorization": f"Bearer {token}"})
+
+
 class OrbitInferenceServerUser(HttpUser):
     """
     Simulates a user interacting with the Orbit Inference Server.
@@ -102,7 +113,7 @@ class OrbitInferenceServerUser(HttpUser):
     This user performs various operations including:
     - Health checks
     - Chat requests
-    - Admin operations (if authenticated)
+    - Admin operations (if an admin token is supplied)
     """
     
     # Wait between 1-3 seconds between tasks
@@ -113,41 +124,9 @@ class OrbitInferenceServerUser(HttpUser):
         configure_client(self)
         self.api_key = get_perf_api_key()
         self.session_id = None
-        self.user_id = None
-        self.admin_token = None
 
         if self.api_key:
             self.client.headers.update({"X-API-Key": self.api_key})
-        else:
-            # Try to authenticate if auth is enabled
-            self._try_authenticate()
-    
-    def _try_authenticate(self):
-        """Attempt to authenticate the user."""
-        try:
-            # Try to create an API key (admin operation)
-            api_key_data = {
-                "name": f"perf_test_key_{int(time.time())}",
-                "collections": ["test_collection"],
-                "client_id": f"perf_test_client_{int(time.time())}",
-                "notes": "Performance test API key"
-            }
-            
-            response = self.client.post(
-                "/admin/api-keys",
-                json=api_key_data,
-                headers={"Content-Type": "application/json"}
-            )
-            
-            if response.status_code == 200:
-                self.api_key = response.json().get("api_key")
-                self.client.headers.update({"X-API-Key": self.api_key})
-                print(f"Successfully created API key: {self.api_key[:8]}...")
-            else:
-                print(f"Failed to create API key: {response.status_code}")
-                
-        except Exception as e:
-            print(f"Authentication failed: {e}")
     
     @task(3)
     def health_check(self):
@@ -161,20 +140,12 @@ class OrbitInferenceServerUser(HttpUser):
     @task(2)
     def health_adapters(self):
         """Test the adapters health endpoint."""
-        with self.client.get("/health/adapters", catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
-            else:
-                response.failure(f"Adapters health check failed: {response.status_code}")
+        admin_get(self, "/health/adapters")
     
     @task(2)
     def health_ready(self):
         """Test the readiness endpoint."""
-        with self.client.get("/health/ready", catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
-            else:
-                response.failure(f"Readiness check failed: {response.status_code}")
+        admin_get(self, "/health/ready")
     
     @task(1)
     def chat_request(self):
@@ -202,34 +173,21 @@ class OrbitInferenceServerUser(HttpUser):
         }
         
         with self.client.post("/v1/chat", json=chat_data, headers=headers, catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
+            error = chat_response_error(response.status_code, response.content or b"")
+            if error:
+                response.failure(f"Chat request failed: {response.status_code} {error}")
             else:
-                response.failure(f"Chat request failed: {response.status_code}")
+                response.success()
     
     @task(1)
     def admin_api_keys_list(self):
         """Test listing API keys (admin endpoint)."""
-        if not self.api_key:
-            return
-            
-        with self.client.get("/admin/api-keys", catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
-            else:
-                response.failure(f"API keys list failed: {response.status_code}")
+        admin_get(self, "/admin/api-keys")
     
     @task(1)
     def admin_prompts_list(self):
         """Test listing system prompts (admin endpoint)."""
-        if not self.api_key:
-            return
-            
-        with self.client.get("/admin/prompts", catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
-            else:
-                response.failure(f"Prompts list failed: {response.status_code}")
+        admin_get(self, "/admin/prompts")
 
 
 class HealthCheckUser(HttpUser):
@@ -257,11 +215,7 @@ class HealthCheckUser(HttpUser):
     @task(1)
     def health_ready(self):
         """Readiness check."""
-        with self.client.get("/health/ready", catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
-            else:
-                response.failure(f"Readiness check failed: {response.status_code}")
+        admin_get(self, "/health/ready")
 
 
 class ChatUser(HttpUser):
@@ -280,21 +234,6 @@ class ChatUser(HttpUser):
         self.session_id = None
         if self.api_key:
             self.client.headers.update({"X-API-Key": self.api_key})
-        else:
-            self._try_get_api_key()
-    
-    def _try_get_api_key(self):
-        """Try to get an existing API key."""
-        try:
-            # Try to list existing API keys
-            response = self.client.get("/admin/api-keys")
-            if response.status_code == 200:
-                keys = response.json()
-                if keys and len(keys) > 0:
-                    self.api_key = keys[0].get("api_key")
-                    self.client.headers.update({"X-API-Key": self.api_key})
-        except Exception:
-            pass
     
     @task(1)
     def chat_request(self):
@@ -321,10 +260,11 @@ class ChatUser(HttpUser):
         }
         
         with self.client.post("/v1/chat", json=chat_data, headers=headers, catch_response=True) as response:
-            if response.status_code == 200:
-                response.success()
+            error = chat_response_error(response.status_code, response.content or b"")
+            if error:
+                response.failure(f"Chat request failed: {response.status_code} {error}")
             else:
-                response.failure(f"Chat request failed: {response.status_code}")
+                response.success()
 
 
 # Event handlers for monitoring
@@ -333,6 +273,10 @@ def on_test_start(environment, **kwargs):
     """Called when a test is starting."""
     print("🚀 Starting Orbit Inference Server performance tests")
     print(f"Target host: {environment.host}")
+    if not get_perf_api_key():
+        print(f"⚠️ {PERF_API_KEY_ENV} is not set: chat requests will be skipped")
+    if not os.environ.get(PERF_ADMIN_TOKEN_ENV):
+        print(f"⚠️ {PERF_ADMIN_TOKEN_ENV} is not set: admin-only endpoints will be skipped")
     print(f"Number of users: {environment.runner.user_count if environment.runner else 'N/A'}")
 
 

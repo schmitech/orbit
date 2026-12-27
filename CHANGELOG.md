@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.4.2] - 2026-12-26
+
+### Security
+- **Missing protections**: starting with `python server/main.py` skipped the admin IP allowlist, rate limiting, throttling and admin audit logging. They now load however ORBIT is started.
+- **Startup fails if an enabled protection can't run**, instead of only logging a warning. **May need action:** rate limiting and throttling need a cache (`internal_services.cache`), and with throttling on, Redis or Memcached must be running before ORBIT starts.
+- **Security on/off settings are checked**: typos such as `ture` stop startup, and text values such as `"false"` now count as off. **May need action:** an admin IP allowlist set to the text `"false"` was enforced before and is now off.
+- **Rate limiting on cache errors**: requests are now limited in memory if the cache can't be set up, instead of not at all.
+
+### Bug Fixes
+- **Workers killed while starting**: with `performance.workers` above 1, workers now have 30 seconds to load instead of 5.
+
 ## [2.4.1] - 2026-12-26
 
 ### Improvements

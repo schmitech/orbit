@@ -12,11 +12,10 @@
 #   ./run_performance_tests.sh --scenario chat --api-key default-key --users 10 --run-time 5m
 #
 # Scenarios:
-#   health     Only calls unauthenticated health/readiness endpoints.
+#   health     Calls /health, plus /health/ready if an admin token is given.
 #   basic      Runs the default mixed Locust user. This includes admin/chat tasks.
-#   chat       Runs ChatUser only. Current locustfile.py tries to discover an
-#              API key by listing /admin/api-keys.
-#   admin      Exercises admin endpoints.
+#   chat       Runs ChatUser only. Requires --api-key.
+#   admin      Runs the default mixed Locust user. Requires --admin-token.
 #   stress     Multiplies the requested users/spawn rate for higher load.
 #   endurance  Runs a longer fixed 30 minute test.
 #
@@ -26,10 +25,10 @@
 #   these Locust users start as fresh HTTP clients and do not read that saved
 #   token or cookie.
 #
-#   Use --api-key for chat/basic scenarios that need authenticated /v1 traffic.
-#   If --api-key is not provided, the Locust users may try /admin/api-keys and
-#   receive 401 responses from servers that require admin auth. Use the health
-#   scenario for an auth-free smoke/perf check:
+#   Use --api-key for chat requests and --admin-token (or the
+#   ORBIT_PERF_ADMIN_TOKEN environment variable) for admin-only endpoints,
+#   which include /health/ready and /health/adapters. Requests that need a
+#   missing credential are skipped. For an auth-free smoke/perf check:
 #     ./run_performance_tests.sh --scenario health
 #
 # Output:
@@ -53,6 +52,8 @@ RUN_TIME="5m"
 OUTPUT_DIR="results"
 SCENARIO="basic"
 API_KEY=""
+ADMIN_TOKEN="${ORBIT_PERF_ADMIN_TOKEN:-}"
+TEST_EXIT=0
 
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -86,6 +87,7 @@ show_usage() {
     echo "  -o, --output DIR         Output directory (default: results)"
     echo "  -S, --scenario SCENARIO  Test scenario (default: basic)"
     echo "  --api-key KEY            Existing API key for authenticated chat/basic tests"
+    echo "  --admin-token TOKEN      Admin bearer token for admin-only endpoints"
     echo "  --help                   Show this help message"
     echo ""
     echo "Available scenarios:"
@@ -132,7 +134,6 @@ create_output_dir() {
 # Function to run basic performance test
 run_basic_test() {
     print_status "Running basic performance test..."
-    export ORBIT_PERF_API_KEY="$API_KEY"
     
     locust \
         --locustfile="$SCRIPT_DIR/locustfile.py" \
@@ -173,7 +174,6 @@ run_chat_test() {
     
     # Override user classes to focus on chat
     export LOCUST_USER_CLASSES="ChatUser"
-    export ORBIT_PERF_API_KEY="$API_KEY"
     
     locust \
         --locustfile="$SCRIPT_DIR/locustfile.py" \
@@ -191,7 +191,6 @@ run_chat_test() {
 # Function to run admin-focused test
 run_admin_test() {
     print_status "Running admin endpoints focused test..."
-    export ORBIT_PERF_API_KEY="$API_KEY"
     
     # Use all user classes but focus on admin operations
     locust \
@@ -210,7 +209,6 @@ run_admin_test() {
 # Function to run stress test
 run_stress_test() {
     print_status "Running high load stress test..."
-    export ORBIT_PERF_API_KEY="$API_KEY"
     
     # Increase load for stress testing
     STRESS_USERS=$((USERS * 3))
@@ -232,7 +230,6 @@ run_stress_test() {
 # Function to run endurance test
 run_endurance_test() {
     print_status "Running long duration endurance test..."
-    export ORBIT_PERF_API_KEY="$API_KEY"
     
     # Longer run time for endurance testing
     ENDURANCE_TIME="30m"
@@ -315,6 +312,10 @@ while [[ $# -gt 0 ]]; do
             API_KEY="$2"
             shift 2
             ;;
+        --admin-token)
+            ADMIN_TOKEN="$2"
+            shift 2
+            ;;
         --help)
             show_usage
             exit 0
@@ -341,6 +342,18 @@ main() {
         print_status "API Key: not provided"
     fi
     
+    export ORBIT_PERF_API_KEY="$API_KEY"
+    export ORBIT_PERF_ADMIN_TOKEN="$ADMIN_TOKEN"
+
+    if [ "$SCENARIO" = "chat" ] && [ -z "$API_KEY" ]; then
+        print_error "The chat scenario requires --api-key"
+        exit 1
+    fi
+    if [ "$SCENARIO" = "admin" ] && [ -z "$ADMIN_TOKEN" ]; then
+        print_error "The admin scenario requires --admin-token or ORBIT_PERF_ADMIN_TOKEN"
+        exit 1
+    fi
+
     # Check if locust is installed
     if ! command -v locust &> /dev/null; then
         print_error "Locust is not installed. Please install it first:"
@@ -357,22 +370,22 @@ main() {
     # Run appropriate test based on scenario
     case $SCENARIO in
         basic)
-            run_basic_test
+            run_basic_test || TEST_EXIT=$?
             ;;
         health)
-            run_health_test
+            run_health_test || TEST_EXIT=$?
             ;;
         chat)
-            run_chat_test
+            run_chat_test || TEST_EXIT=$?
             ;;
         admin)
-            run_admin_test
+            run_admin_test || TEST_EXIT=$?
             ;;
         stress)
-            run_stress_test
+            run_stress_test || TEST_EXIT=$?
             ;;
         endurance)
-            run_endurance_test
+            run_endurance_test || TEST_EXIT=$?
             ;;
         *)
             print_error "Unknown scenario: $SCENARIO"
@@ -384,8 +397,12 @@ main() {
     # Generate summary
     generate_summary
     
-    print_success "Performance test completed successfully!"
     print_status "Results saved in: $SCENARIO_DIR"
+    if [ "$TEST_EXIT" -ne 0 ]; then
+        print_error "Locust reported failures (exit code $TEST_EXIT)"
+        exit "$TEST_EXIT"
+    fi
+    print_success "Performance test completed successfully!"
 }
 
 # Run main function
