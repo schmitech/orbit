@@ -11,7 +11,7 @@
 ### Bug Fixes
 - **Workers killed while starting**: with `performance.workers` above 1, workers now have 30 seconds to load instead of 5.
 
-## [2.4.2] - 2026-12-26
+## [2.4.1] - 2026-12-26
 
 ### Improvements
 - **Costs for one user**: on the Costs tab, group by User and press **Filter** on a row, or click its bar, to see that user's models, days and totals. It can be combined with the API key filter, and the usage endpoint accepts `user_id` too. ([#509](https://github.com/schmitech/orbit/pull/509))
