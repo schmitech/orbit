@@ -34,6 +34,12 @@ was a no-op — see "History" below for why.
 
 ## Known limitations under `workers > 1`
 
+- **Worker health checks**: uvicorn's supervisor kills and replaces a worker
+  that doesn't answer a health check in time. A worker can't answer until it
+  has imported the app, which can take longer than uvicorn's 5s default, so
+  ORBIT allows 30s (`WORKER_HEALTHCHECK_TIMEOUT` in
+  `server/inference_server.py`). The cost is that a hung worker, or one that
+  crashes while a check is pending, can take up to 30s to be noticed.
 - **`/admin/info` PID**: reports `ORBIT_SUPERVISOR_PID` (the supervisor
   process that all workers descend from) instead of `os.getpid()` (which
   would be whichever worker happened to answer the request). This is what

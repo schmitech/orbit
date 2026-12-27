@@ -3,12 +3,13 @@
 ## [2.4.2] - Unreleased
 
 ### Security
-- **Protections missing when started with `python server/main.py`**: without the project root on `PYTHONPATH`, ORBIT started with only a log warning and without the admin IP allowlist, admin rate limiting, admin audit logging, rate limiting, throttling and metrics. They now load however ORBIT is started. `bin/orbit.sh`, `bin/orbit.bat` and the Docker images set the path and were not affected.
-- **Startup now fails if a security protection can't load**: this covers the admin IP allowlist, and admin rate limiting, admin audit logging, rate limiting and throttling when enabled. ORBIT used to log a warning and run without them.
-  - It also covers rate limiting or throttling being enabled without a cache, which they need, and throttling being enabled when the cache can't be reached or quotas can't be set up. With a Redis or Memcached cache, make sure it is running before ORBIT starts.
-  - **May need action:** if ORBIT refuses to start, the error names the protection, the cause and, except for the IP allowlist, the setting that turns it off. If you enabled rate limiting or throttling with the cache off, turn on `internal_services.cache` (the `sqlite` provider needs no extra service) or turn the protection off.
-- **Typos in security settings are rejected**: ORBIT refuses to start if the `enabled` setting of the admin IP allowlist, rate limiting, admin rate limiting, throttling, auditing or admin audit events isn't a recognized true or false value, such as `ture`. Text values like `"false"` and `"off"` now turn these off correctly.
-- **Rate limiting skipped on a cache error**: if the cache couldn't be set up when a request arrived, that request wasn't rate limited. It now counts against the in-memory limit, as with other cache errors.
+- **Missing protections**: starting with `python server/main.py` skipped the admin IP allowlist, rate limiting, throttling and admin audit logging. They now load however ORBIT is started.
+- **Startup fails if an enabled protection can't run**, instead of only logging a warning. **May need action:** rate limiting and throttling need a cache (`internal_services.cache`), and with throttling on, Redis or Memcached must be running before ORBIT starts.
+- **Security on/off settings are checked**: typos such as `ture` stop startup, and text values such as `"false"` now count as off. **May need action:** an admin IP allowlist set to the text `"false"` was enforced before and is now off.
+- **Rate limiting on cache errors**: requests are now limited in memory if the cache can't be set up, instead of not at all.
+
+### Bug Fixes
+- **Workers killed while starting**: with `performance.workers` above 1, workers now have 30 seconds to load instead of 5.
 
 ## [2.4.1] - 2026-12-26
 
