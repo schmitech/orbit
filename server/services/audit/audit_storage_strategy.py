@@ -98,7 +98,7 @@ class AuditRecord:
     cost_usd: Optional[float] = None
     input_rate_per_1m: Optional[float] = None
     output_rate_per_1m: Optional[float] = None
-    pricing_source: Optional[str] = None  # exact | pattern | provider_default | local_zero | unpriced | unreported
+    pricing_source: Optional[str] = None  # exact | pattern | provider_default | local_zero | mixed | partial | unpriced | unreported
     # Discrete-unit media spend (images/video seconds/TTS characters/STT
     # seconds/OCR pages) — cost_usd above is the single summable cost column
     # for both token-billed and unit-billed requests; these two describe what
@@ -397,7 +397,8 @@ class AuditStorageStrategy(ABC):
 
             requests_without_price counts the requests whose cost is missing
             from totals.cost_usd: no cost stored, or a stored cost that covers
-            only a side call because the main one was unpriced or unreported.
+            only some of the request's calls. Messages blocked by moderation
+            before any model call (call_type "moderation") are not counted.
             Priced media has no tokens, so it is in totals.unreported_requests
             but not in this count.
 

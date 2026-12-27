@@ -475,9 +475,10 @@ class DocumentGenerationStep(PipelineStep):
                     usage["cost_usd"] = round(sum(priced_costs), 6)
                     if len(priced_attempts) != 1:
                         all_priced = len(priced_costs) == len(priced_attempts)
-                        usage["pricing_source"] = (
-                            sources.pop() if all_priced and len(sources) == 1 else "mixed"
-                        )
+                        if not all_priced:
+                            usage["pricing_source"] = "partial"
+                        else:
+                            usage["pricing_source"] = sources.pop() if len(sources) == 1 else "mixed"
             except Exception:
                 logger.debug("Pricing estimate failed for document spec generation", exc_info=True)
 

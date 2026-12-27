@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.5.0] - Unreleased
+
+### Core Features
+- **Cost budgets**: set daily, weekly or monthly budgets in `config/notifications.yaml`, for all requests or for one provider, model, adapter, user or API key, and see the spend and the thresholds passed at `GET /admin/observability/budgets`. Off by default; nothing is sent or blocked. [Cost budgets](docs/token-usage-and-cost-tracking.md#cost-budgets) ([#513](https://github.com/schmitech/orbit/pull/513))
+  - If you keep your own `config.yaml`, add `"notifications.yaml"` to its `import:` list.
+
+### Improvements
+- **Partly priced requests**: a request in which at least one call had no price is now recorded with the pricing source `partial` instead of `mixed`, so budgets can tell that its cost is too low.
+
 ## [2.4.2] - 2026-12-26
 
 ### Security

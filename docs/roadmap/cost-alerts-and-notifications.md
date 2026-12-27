@@ -1,15 +1,18 @@
 # Cost Alerts and Notifications — Implementation Plan
 
-> **Status:** part 1 is built: budget rules in `config/notifications.yaml`, their
-> validation at startup, the spend per rule and period, and the read-only
-> `GET /admin/observability/budgets` (see "Cost budgets" in
-> `docs/token-usage-and-cost-tracking.md`). It also accepts weekly budgets and a
-> `timezone` per rule, which this plan doesn't list.
+> **Status:** part 1 is done (#513 and its follow-up fixes); part 2 is next.
+> `[x]` is built and tested, `[ ]` is still to build.
 >
-> **Still to build:** the `notifications.transports` section and the `transports`
-> and `evaluation_interval_seconds` settings (refused until then), the background
-> evaluation, stored thresholds and deliveries, retries, the signed webhook,
-> running on several workers, and the Prometheus counters.
+> **Part 1, budgets (done):** rules in `config/notifications.yaml`, validated at
+> startup; the spend per rule and period; and the read-only
+> `GET /admin/observability/budgets`. See "Cost budgets" in
+> `docs/token-usage-and-cost-tracking.md`. Beyond this plan, it also has weekly
+> budgets and a `timezone` per rule.
+>
+> **Part 2, alerts (to build):** the `notifications.transports` section and the
+> `transports` and `evaluation_interval_seconds` settings (refused until then),
+> the background evaluation, stored thresholds and deliveries, retries, the
+> signed webhook, running on several workers, and the Prometheus counters.
 
 ## Summary
 
@@ -18,20 +21,26 @@ aggregates.
 
 The first release will:
 
-- Support webhook notifications.
-- Manage rules through YAML.
-- Evaluate global or exact-match filtered budgets by provider, model, adapter,
+- [ ] Support webhook notifications.
+- [x] Manage rules through YAML.
+- [x] Evaluate global or exact-match filtered budgets by provider, model, adapter,
   user, or API key.
-- Support daily and monthly calendar budgets in a configured timezone.
-- Notify once per threshold, coalescing multiple newly crossed thresholds into
+- [x] Support daily and monthly calendar budgets in a configured timezone.
+- [ ] Notify once per threshold, coalescing multiple newly crossed thresholds into
   the highest alert.
-- Persist delivery state and retry failures safely across restarts and workers.
-- Treat calculated spend as a lower bound when usage is unpriced or unreported.
+- [ ] Persist delivery state and retry failures safely across restarts and workers.
+- [x] Treat calculated spend as a lower bound when usage is unpriced or unreported.
 
 ## Configuration and interfaces
 
-Add an imported `config/notifications.yaml`, mirrored in
-`install/default-config`, with alerts disabled by default:
+- [x] Add an imported `config/notifications.yaml`, mirrored in
+  `install/default-config` and imported by the basic Docker image, disabled by
+  default.
+- [x] The `cost_alerts` section, except the two settings below.
+- [ ] The `notifications` section, `evaluation_interval_seconds` and a rule's
+  `transports`.
+
+The complete file will be:
 
 ```yaml
 notifications:
@@ -64,20 +73,22 @@ stable key id from `docs/roadmap/costs-by-api-key.md` Phase 4 (falling back to
 the masked value for a key that has never written an id-bearing audit row,
 same as the Costs tab). Validate:
 
-- Unique rule and transport IDs.
-- Positive budgets.
-- Unique, ascending, positive thresholds.
-- Supported periods.
-- Referenced transports.
-- HTTPS webhook URLs.
-- Required secrets whenever the feature is enabled.
+- [x] Unique rule IDs.
+- [ ] Unique transport IDs.
+- [x] Positive budgets.
+- [x] Unique, ascending, positive thresholds.
+- [x] Supported periods.
+- [ ] Referenced transports.
+- [ ] HTTPS webhook URLs.
+- [ ] Required secrets whenever the feature is enabled.
+- [x] An `api_key` filter that is a key's id or masked value, never the key itself.
 
-Define a transport contract such as
+**To build.** Define a transport contract such as
 `NotificationTransport.send(notification)`, with a registry or factory keyed by
 transport type. Implement only `WebhookTransport` initially, while preserving
 the interface for a later SMTP email transport.
 
-Use a versioned webhook payload containing:
+**To build.** Use a versioned webhook payload containing:
 
 - Stable event and delivery IDs.
 - Rule, budget period, timezone, and filters.
@@ -87,51 +98,59 @@ Use a versioned webhook payload containing:
 - A flag indicating that known spend is a lower bound.
 - Evaluation and period timestamps.
 
-Send an idempotency header and an HMAC-SHA256 signature over the exact request
+**To build.** Send an idempotency header and an HMAC-SHA256 signature over the exact request
 body.
 
 ## Implementation design
 
 ### Service lifecycle
 
-- Add a lifecycle-managed `CostAlertService` after database, audit, pricing,
-  and cache initialization.
-- Run evaluation outside request handling.
-- Cancel background tasks and release delivery leases during graceful
+- [x] Add a `CostAlertService` (`server/services/cost_alert_service.py`), created
+  after the audit service. It evaluates only when the endpoint is called.
+- [ ] Give it a managed lifecycle, started after database, audit, pricing, and
+  cache initialization.
+- [ ] Run evaluation outside request handling.
+- [ ] Cancel background tasks and release delivery leases during graceful
   shutdown.
-- Do not create tasks or make outbound requests when cost alerts are disabled.
-- **Restart required for rule changes in v1.** `cost_alerts`/`notifications`
+- [x] Do not create tasks or make outbound requests when cost alerts are disabled.
+- [x] **Restart required for rule changes in v1.** `cost_alerts`/`notifications`
   config is loaded at startup, consistent with `pricing.yaml` and every other
   imported config file — no hot-reload path. Editing rules or transports
   requires a server restart to take effect; document this plainly in the
   admin-facing docs so operators don't expect a `reload-adapters`-style
   live update. Revisit hot-reload only if this becomes a real operational
-  pain point post-launch.
+  pain point post-launch. An invalid rule stops startup, but doesn't block
+  adapter or MCP reloads.
 
 ### Cost evaluation
 
-- Calculate calendar-day and calendar-month boundaries with `zoneinfo`.
-- Query the existing audit aggregate for each enabled rule.
-- **Filters are in place on all four audit backends** (SQLite, Postgres,
+- [x] Calculate calendar-day and calendar-month boundaries with `zoneinfo`.
+- [x] Query the existing audit aggregate for each enabled rule.
+- [x] **Filters are in place on all four audit backends** (SQLite, Postgres,
   MongoDB, and Elasticsearch): `aggregate_usage()` accepts `provider`/
   `adapter_name`/`model`/`user_id`/`call_type`/`api_key` (see each strategy's
   `_FILTERABLE_DIMENSIONS`), so alert rules need no further backend work for
   them. `api_key` resolves the Phase 4 stable id with a masked-value
   fallback. `user_id` is an exact match, also available as a query parameter
   of `GET /admin/observability/usage` and from the Costs tab.
-- Add a strict aggregation path for alerts so backend failures are recorded as
-  evaluation failures instead of appearing as zero spend.
-- Compare known `cost_usd` against each configured percentage of `budget_usd`.
-- If multiple unseen thresholds are crossed in one evaluation, enqueue only
+- [x] Add a strict aggregation path for alerts so backend failures are recorded as
+  evaluation failures instead of appearing as zero spend
+  (`AuditService.aggregate_usage_strict`). It also refuses partial
+  Elasticsearch answers.
+- [x] Compare known `cost_usd` against each configured percentage of `budget_usd`.
+- [ ] If multiple unseen thresholds are crossed in one evaluation, enqueue only
   the highest notification and persist the lower thresholds as
   coalesced/satisfied.
-- Reset threshold state naturally when a new calendar period begins.
-- Never estimate missing costs. Continue evaluating known spend, label it as a
-  lower bound, and include pricing-coverage gaps in the payload.
+- [ ] Reset threshold state naturally when a new calendar period begins.
+- [x] Never estimate missing costs. Continue evaluating known spend and label it
+  as a lower bound (`is_lower_bound`, `requests_without_price`). Requests with
+  `pricing_source: "partial"` count as missing a price; messages blocked by
+  moderation before any model call don't.
+- [ ] Include these pricing-coverage gaps in the webhook payload.
 
 ### Durable delivery
 
-Persist threshold and delivery records in the shared application database,
+**To build, all of this section.** Persist threshold and delivery records in the shared application database,
 supporting SQLite, PostgreSQL, and MongoDB (the internal-services backends —
 Elasticsearch is an audit-only backend and never stores this outbox state
 regardless of which backend audit events use). Use deterministic IDs derived
@@ -160,60 +179,62 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 
 ### Webhook security and observability
 
-- Require HTTPS unless `allow_insecure_http` is explicitly enabled.
-- Sign the exact request body with the configured HMAC-SHA256 secret.
-- Never log webhook credentials, authorization headers, or signatures.
-- Add structured logs for evaluations, threshold crossings, delivery
+- [ ] Require HTTPS unless `allow_insecure_http` is explicitly enabled.
+- [ ] Sign the exact request body with the configured HMAC-SHA256 secret.
+- [ ] Never log webhook credentials, authorization headers, or signatures.
+- [ ] Add structured logs for evaluations, threshold crossings, delivery
   attempts, retries, failures, and dead-lettered notifications.
-- Add Prometheus counters for evaluations and deliveries, labelled by status
+- [ ] Add Prometheus counters for evaluations and deliveries, labelled by status
   and transport without exposing rule secrets or recipient URLs.
 
 ## Test plan
 
 ### Configuration
 
-- Enabled and disabled configurations.
-- Environment-resolved URLs and secrets.
-- Duplicate IDs, malformed budgets, invalid thresholds, unsupported periods,
-  missing transports, and insecure URLs.
+- [x] Enabled and disabled configurations.
+- [ ] Environment-resolved URLs and secrets.
+- [x] Duplicate rule IDs, malformed budgets, invalid thresholds, and unsupported
+  periods.
+- [ ] Duplicate transport IDs, missing transports, and insecure URLs.
 
 ### Evaluation
 
-- Daily and monthly boundaries.
-- Configured timezone and daylight-saving transitions.
-- Period resets.
-- Global and exact provider, model, adapter, user, and API key filters —
+- [x] Daily and monthly boundaries.
+- [x] Configured timezone and daylight-saving transitions.
+- [x] Period resets.
+- [x] Global and exact provider, model, adapter, user, and API key filters —
   the last against both a Phase-4 stable id and, for a key that has never
   written an id-bearing row, its masked value.
-- One event per threshold and period.
-- Multi-threshold jump coalescing.
-- Known-spend alerts containing unpriced or unreported requests.
-- Aggregate-backend failures that must not be interpreted as zero spend.
+- [ ] One event per threshold and period.
+- [ ] Multi-threshold jump coalescing.
+- [x] Known spend with unpriced or partly priced requests, reported by the endpoint.
+- [ ] Known-spend alerts containing unpriced or unreported requests.
+- [x] Aggregate-backend failures that must not be interpreted as zero spend.
 
 ### Delivery
 
-- Versioned payload serialization.
-- HMAC signatures and idempotency headers.
-- HTTP 2xx success.
-- Permanent HTTP 4xx failures.
-- HTTP 408/429/5xx retries.
-- `Retry-After`, timeouts, exponential backoff, and maximum attempts.
-- Lease recovery after worker termination.
-- Restart deduplication and concurrent-worker claims.
-- Secret and header redaction in logs.
+- [ ] Versioned payload serialization.
+- [ ] HMAC signatures and idempotency headers.
+- [ ] HTTP 2xx success.
+- [ ] Permanent HTTP 4xx failures.
+- [ ] HTTP 408/429/5xx retries.
+- [ ] `Retry-After`, timeouts, exponential backoff, and maximum attempts.
+- [ ] Lease recovery after worker termination.
+- [ ] Restart deduplication and concurrent-worker claims.
+- [ ] Secret and header redaction in logs.
 
 ### Storage and compatibility
 
-- Backend contract tests for SQLite, PostgreSQL, and MongoDB outbox state.
-- Rule-evaluation tests exercising a `user_id`-filtered and an
-  `api_key`-filtered rule end to end. The aggregate filters themselves are
+- [ ] Backend contract tests for SQLite, PostgreSQL, and MongoDB outbox state.
+- [x] Rule-evaluation tests exercising a `user_id`-filtered and an
+  `api_key`-filtered rule end to end (`TestCostBudgetContract`). The aggregate filters themselves are
   already covered per backend: `user_id` in
   `server/tests/test_services/test_audit_user_filter.py`, `api_key` from
   `docs/roadmap/costs-by-api-key.md` Phase 3/4. Elasticsearch has no
   outbox-state tests (it never stores that data — see "Durable delivery"
   above).
-- Schema creation and additive migrations for existing installations.
-- Existing cost tracking and observability behavior remains unchanged when
+- [ ] Schema creation and additive migrations for existing installations.
+- [x] Existing cost tracking and observability behavior remains unchanged when
   alerts are disabled.
 
 ## Assumptions

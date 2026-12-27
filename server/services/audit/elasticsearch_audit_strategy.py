@@ -588,11 +588,14 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             return {}, False
 
         masked_to_id: dict[str, str] = {}
-        for bucket in response.get("aggregations", {}).get("by_masked", {}).get("buckets", []):
+        by_masked = response.get("aggregations", {}).get("by_masked", {})
+        for bucket in by_masked.get("buckets", []):
             id_buckets = bucket.get("resolved_id", {}).get("buckets", [])
             if id_buckets:
                 masked_to_id[bucket["key"]] = id_buckets[0]["key"]
-        return masked_to_id, not self._is_partial(response)
+        # sum_other_doc_count is above 0 when there are more keys than `size`.
+        complete = not self._is_partial(response) and not by_masked.get("sum_other_doc_count")
+        return masked_to_id, complete
 
     @staticmethod
     def _is_partial(response: Any) -> bool:
@@ -690,8 +693,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             ]}}},
             "requests_without_price": {"filter": {"bool": {"should": [
                 {"bool": {"must_not": [{"exists": {"field": "cost_usd"}}]}},
-                {"terms": {"pricing_source": ["unpriced", "unreported"]}},
-            ], "minimum_should_match": 1}}},
+                {"terms": {"pricing_source": ["unpriced", "unreported", "partial"]}},
+            ], "minimum_should_match": 1, "must_not": [{"term": {"call_type": "moderation"}}]}}},
             "series": {
                 "date_histogram": {
                     "field": "timestamp",

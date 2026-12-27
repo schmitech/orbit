@@ -36,6 +36,7 @@ from services.cost_alert_service import CostAlertService, parse_cost_budgets
 MINIMAL_CONFIG = {"internal_services": {"audit": {}}}
 WINDOW = {"since": "2026-01-05T00:00:00", "until": "2026-01-12T00:00:00"}
 KEY_A, KEY_B = "...aaa111", "...bbb222"
+KEY_A_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 # $100 in one week, $40 of it by alice, $50 by bob, $10 without a user.
 #   user, day, model, key, cost
@@ -392,7 +393,7 @@ async def _spend(service, local_time, cost, **fields):
     fields = {**PRICED, "provider": "openai", "model": "large", **fields}
     assert await service._strategy.store(AuditRecord(
         timestamp=datetime.fromisoformat(local_time), query="q", response="r", blocked=False,
-        ip="127.0.0.1", call_type="chat", cost_usd=cost, **fields,
+        ip="127.0.0.1", cost_usd=cost, **{"call_type": "chat", **fields},
     ))
 
 
@@ -481,7 +482,7 @@ class TestCostBudgetContract:
     async def test_every_filter(self, audit_service, server_zone):
         """Key A has an id and an older row without it; key B never had one."""
         server_zone("UTC")
-        key_a, old_a, key_b = {"key": KEY_A, "id": "id-a"}, {"key": KEY_A}, {"key": KEY_B}
+        key_a, old_a, key_b = {"key": KEY_A, "id": KEY_A_ID}, {"key": KEY_A}, {"key": KEY_B}
         for cost, fields in (
             (1.0, {"provider": "openai", "model": "large", "adapter_name": "chat", "user_id": "alice", "api_key": key_a}),
             (2.0, {"provider": "openai", "model": "small", "adapter_name": "docs", "user_id": "bob", "api_key": old_a}),
@@ -497,7 +498,7 @@ class TestCostBudgetContract:
             ({"model": "large"}, 5),
             ({"adapter_name": "docs"}, 6),
             ({"user_id": "alice"}, 5),
-            ({"api_key": "id-a"}, 3),
+            ({"api_key": KEY_A_ID}, 3),
             ({"api_key": KEY_B}, 12),
             ({"provider": "azure", "user_id": "alice"}, 4),
             ({"user_id": "nobody"}, 0),
@@ -522,6 +523,21 @@ class TestCostBudgetContract:
         await _spend(audit_service, "2026-11-03T10:00:00", 0.01, total_tokens=None, pricing_source="unpriced")
         [budget] = await _budgets(audit_service, now, {})
         assert (budget["spend_usd"], budget["requests_without_price"], budget["is_lower_bound"]) == (0.09, 2, True)
+
+    @pytest.mark.asyncio
+    async def test_partly_priced_requests_count_and_blocked_messages_do_not(self, audit_service, server_zone):
+        server_zone("UTC")
+        now = "2026-11-20T12:00:00+00:00"
+        # Blocked before any model call; and two calls that are both priced, from different sources.
+        blocked = {"total_tokens": None, "pricing_source": "unreported", "call_type": "moderation"}
+        await _spend(audit_service, "2026-11-03T10:00:00", None, **blocked)
+        await _spend(audit_service, "2026-11-03T10:00:00", 2.0, pricing_source="mixed")
+        [budget] = await _budgets(audit_service, now, {})
+        assert (budget["requests"], budget["requests_without_price"], budget["is_lower_bound"]) == (2, 0, False)
+
+        await _spend(audit_service, "2026-11-03T10:00:00", 0.0001, pricing_source="partial")
+        [budget] = await _budgets(audit_service, now, {})
+        assert (budget["requests"], budget["requests_without_price"], budget["is_lower_bound"]) == (3, 1, True)
 
     @pytest.mark.asyncio
     async def test_threshold_is_passed_when_reached_exactly(self, audit_service, server_zone):
@@ -583,11 +599,13 @@ class TestStrictAggregate:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("failure", ["timed_out", "shards", "key_map", "key_map_shards"])
+    @pytest.mark.parametrize("failure", ["timed_out", "shards", "key_map", "key_map_shards", "key_map_too_long"])
     async def test_partial_elasticsearch_answer_is_refused(self, failure):
         whole = {"timed_out": False, "_shards": {"failed": 0}, "aggregations": {"cost_usd": {"value": 5.0}}}
         partial = {**whole, **({"timed_out": True} if failure == "timed_out" else {"_shards": {"failed": 1}})}
+        truncated = {**whole, "aggregations": {"by_masked": {"buckets": [], "sum_other_doc_count": 7}}}
         answers = {
+            "key_map_too_long": [truncated, whole],
             "timed_out": [whole, partial], "shards": [whole, partial],
             "key_map": [ConnectionError("down"), whole], "key_map_shards": [partial, whole],
         }[failure]

@@ -402,8 +402,8 @@ class PostgresAuditStrategy(AuditStorageStrategy):
                         SUM(cost_usd) AS cost_usd,
                         SUM(CASE WHEN cost_usd IS NULL AND total_tokens IS NOT NULL THEN 1 ELSE 0 END) AS unpriced_requests,
                         SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END) AS unreported_requests,
-                        SUM(CASE WHEN cost_usd IS NULL OR pricing_source IN ('unpriced', 'unreported')
-                            THEN 1 ELSE 0 END) AS requests_without_price
+                        SUM(CASE WHEN (cost_usd IS NULL OR pricing_source IN ('unpriced', 'unreported', 'partial'))
+                            AND COALESCE(call_type, '') <> 'moderation' THEN 1 ELSE 0 END) AS requests_without_price
                     FROM {self._collection_name}
                     WHERE {where_sql}
                     """,

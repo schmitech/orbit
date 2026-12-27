@@ -244,6 +244,32 @@ async def test_flush_realtime_usage_includes_grounding_embedding_cost():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("voice_cost,lookup_cost,source", [
+    (1.0, 0.5, "mixed"), (1.0, None, "partial"), (None, 0.5, "partial"), (None, None, "unpriced"),
+    ("unreported", 0.5, "partial"),
+])
+async def test_flush_realtime_usage_tells_whether_every_call_has_a_price(voice_cost, lookup_cost, source):
+    audit_service = AsyncMock()
+    audit_service.chat_events_enabled = True
+    costs = {"gpt-realtime": voice_cost, "text-embedding-3-small": lookup_cost}
+    pricing_service = MagicMock()
+    pricing_service.estimate.side_effect = lambda provider, model, *args, **kwargs: MagicMock(
+        cost_usd=costs[model], pricing_source="unpriced" if costs[model] is None else "exact",
+    )
+    handler = _make_handler(audit_service=audit_service, pricing_service=pricing_service)
+    if voice_cost != "unreported":
+        handler._accumulate_realtime_usage("openai", "gpt-realtime", 100, 20)
+    handler._accumulate_embedding_usage({
+        "prompt_tokens": 500, "completion_tokens": 0, "total_tokens": 500,
+        "provider": "openai", "model": "text-embedding-3-small", "reported": True,
+    })
+
+    await handler._flush_realtime_usage()
+
+    assert audit_service.log_conversation.call_args.kwargs["usage"]["pricing_source"] == source
+
+
+@pytest.mark.asyncio
 async def test_flush_realtime_usage_noop_without_audit_service():
     handler = _make_handler(audit_service=None)
     handler._accumulate_realtime_usage("openai", "gpt-realtime", 100, 20)

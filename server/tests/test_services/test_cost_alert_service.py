@@ -16,9 +16,10 @@ import yaml
 SERVER_DIR = Path(__file__).parent.parent.parent.absolute()
 sys.path.insert(0, str(SERVER_DIR))
 
-from config.config_manager import clear_config_cache, load_config
+from config.config_manager import clear_config_cache, load_config, reload_adapters_config
 from services.cost_alert_service import CostAlertService, _zone, parse_cost_budgets, period_bounds
 from services.service_factory import ServiceFactory
+from utils.id_utils import generate_id
 
 RULE = {
     "id": "monthly-total", "period": "month", "budget_usd": 500,
@@ -148,11 +149,19 @@ class TestRules:
                 parse_cost_budgets(config)
 
     @pytest.mark.unit
-    def test_whole_api_key_is_refused_and_not_repeated(self):
-        config = {**_config({**RULE, "filters": {"api_key": "team_s3cret"}}), "api_keys": {"prefix": "team_"}}
+    @pytest.mark.parametrize("key", ["api_s3cret", "acme-s3cret-key", "...s3cret-longer-than-a-mask"])
+    def test_whole_api_key_is_refused_and_not_repeated(self, key):
+        """Whatever it starts with: a renamed key need not have the configured prefix."""
         with pytest.raises(ValueError, match="never the key itself") as error:
-            parse_cost_budgets(config)
+            parse_cost_budgets(_config({**RULE, "filters": {"api_key": key}}))
         assert "s3cret" not in str(error.value)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("backend", ["sqlite", "postgres", "mongodb"])
+    def test_id_of_an_api_key_is_accepted(self, backend):
+        key_id = str(generate_id(backend))
+        [budget] = parse_cost_budgets(_config({**RULE, "filters": {"api_key": key_id}}))
+        assert budget.filters == {"api_key": key_id}
 
 
 class TestStartup:
@@ -177,6 +186,25 @@ class TestStartup:
         try:
             with pytest.raises(RuntimeError, match="cost_alerts rule 'monthly-total': budget_usd must be"):
                 load_config(str(tmp_path / "config.yaml"))
+        finally:
+            clear_config_cache()
+
+    @pytest.mark.unit
+    def test_docker_minimal_config_imports_the_file(self):
+        config = yaml.safe_load((SERVER_DIR.parent / "docker/config/config.yaml.minimal").read_text())
+        assert "notifications.yaml" in config["import"]
+
+    @pytest.mark.unit
+    def test_invalid_rule_does_not_block_a_reload(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text('import: ["notifications.yaml"]\nauth: {default_admin_password: secret}\n')
+        rules = tmp_path / "notifications.yaml"
+        rules.write_text(yaml.safe_dump(_config(RULE)))
+        clear_config_cache()
+        try:
+            load_config(str(path))
+            rules.write_text(yaml.safe_dump(_config({**RULE, "budget_usd": 0})))
+            assert reload_adapters_config(str(path))["auth"] == {"default_admin_password": "secret"}
         finally:
             clear_config_cache()
 

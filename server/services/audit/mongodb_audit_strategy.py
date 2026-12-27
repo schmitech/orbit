@@ -367,7 +367,10 @@ class MongoDBDAuditStrategy(AuditStorageStrategy):
                 }},
                 "unreported_requests": {"$sum": {"$cond": [tokens_unknown, 1, 0]}},
                 "requests_without_price": {"$sum": {"$cond": [
-                    {"$or": [cost_unknown, {"$in": ["$pricing_source", ["unpriced", "unreported"]]}]}, 1, 0,
+                    {"$and": [
+                        {"$or": [cost_unknown, {"$in": ["$pricing_source", ["unpriced", "unreported", "partial"]]}]},
+                        {"$ne": ["$call_type", "moderation"]},
+                    ]}, 1, 0,
                 ]}},
             }},
         ]

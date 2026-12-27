@@ -101,10 +101,10 @@ def summarize_embedding_usage(
             usage["output_rate_per_1m"] = estimates[0].output_rate_per_1m
         elif not priced:
             usage["pricing_source"] = "unpriced"
-        elif all_priced and len(sources) == 1:
-            usage["pricing_source"] = sources.pop()
+        elif not all_priced:
+            usage["pricing_source"] = "partial"
         else:
-            usage["pricing_source"] = "mixed"
+            usage["pricing_source"] = sources.pop() if len(sources) == 1 else "mixed"
     except Exception:
         logger.debug("Embedding usage pricing failed", exc_info=True)
 
@@ -162,10 +162,12 @@ def extract_reranking_usage(container, context) -> Optional[dict[str, Any]]:
             if priced:
                 usage["cost_usd"] = round(sum(priced), 6)
             sources = {estimate.pricing_source for estimate in estimates}
-            usage["pricing_source"] = (
-                sources.pop() if len(priced) == len(estimates) and len(sources) == 1
-                else "mixed" if priced else "unpriced"
-            )
+            if not priced:
+                usage["pricing_source"] = "unpriced"
+            elif len(priced) < len(estimates):
+                usage["pricing_source"] = "partial"
+            else:
+                usage["pricing_source"] = sources.pop() if len(sources) == 1 else "mixed"
         except Exception:
             logger.debug("Reranking usage pricing failed", exc_info=True)
     context.metadata["reranking_usage"] = usage
@@ -579,7 +581,7 @@ def record_usage(
                 if len(line_items) != 1:
                     all_priced = len(priced_costs) == len(line_items)
                     if not all_priced:
-                        usage["pricing_source"] = "mixed"
+                        usage["pricing_source"] = "partial"
                         # The only genuinely actionable case: a line item's
                         # tokens counted toward prompt_tokens/total_tokens
                         # above but contributed $0 to cost_usd, silently
@@ -587,7 +589,7 @@ def record_usage(
                         # ledger keeps no per-call breakdown, so this is the
                         # only place to see which call it was.
                         logger.warning(
-                            "Request priced as 'mixed' with %d/%d line items unpriced "
+                            "Request priced as 'partial' with %d/%d line items unpriced "
                             "(cost_usd is understated by their tokens): %s",
                             len(unpriced_items), len(line_items), unpriced_items,
                         )
@@ -603,6 +605,9 @@ def record_usage(
                             "Multi-call request priced as '%s' (total cost_usd=%s) from %d line items: %s",
                             usage["pricing_source"], usage["cost_usd"], len(line_items), per_item_debug,
                         )
+                if has_generation and not primary_reported:
+                    # Only side calls are priced; what the main call cost is unknown.
+                    usage["pricing_source"] = "partial"
         except Exception:
             logger.debug("Pricing estimate failed", exc_info=True)
 
@@ -677,7 +682,8 @@ def record_media_generation_usage(
     unpriced component contributes $0 to the total rather than blocking the
     other, consistent with cost already being labeled an estimate everywhere
     in the UI. `pricing_source` reflects the generation call, since that's
-    the dominant, request-defining cost.
+    the dominant, request-defining cost, unless only the rewrite is unpriced:
+    then it is "partial".
     """
     embedding_usage = extract_embedding_usage(container, context)
     reranking_usage = extract_reranking_usage(container, context)
@@ -749,6 +755,8 @@ def record_media_generation_usage(
                 if rewrite_estimate.cost_usd is not None:
                     total_cost += rewrite_estimate.cost_usd
                     have_cost = True
+                elif have_cost:
+                    usage["pricing_source"] = "partial"
             except Exception:
                 logger.debug("Pricing estimate failed for rewrite LLM call", exc_info=True)
 

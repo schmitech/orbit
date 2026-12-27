@@ -285,12 +285,14 @@ class BaseRealtimeWebSocketHandler:
             if embedding_usage.get("embedding_cost_usd") is not None:
                 usage["embedding_cost_usd"] = embedding_usage["embedding_cost_usd"]
             embedding_cost = embedding_usage.get("cost_usd")
+            # embedding_cost_usd is only set when every embedding call has a price.
+            all_priced = usage["cost_usd"] is not None and embedding_usage.get("embedding_cost_usd") is not None
             if embedding_cost is not None:
                 usage["cost_usd"] = round((usage.get("cost_usd") or 0.0) + embedding_cost, 6)
-            if acc.get("reported"):
-                usage["pricing_source"] = "mixed"
+            if usage["cost_usd"] is None:
+                usage["pricing_source"] = "unpriced"
             else:
-                usage["pricing_source"] = embedding_usage["pricing_source"]
+                usage["pricing_source"] = "mixed" if all_priced else "partial"
 
         try:
             await self.audit_service.log_conversation(

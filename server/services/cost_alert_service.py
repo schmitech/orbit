@@ -13,6 +13,7 @@ docs/roadmap/cost-alerts-and-notifications.md for that part.
 
 import logging
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
@@ -31,6 +32,8 @@ _SECTION_KEYS = {"enabled", "timezone", "rules"}
 _RULE_KEYS = {"id", "enabled", "period", "timezone", "budget_usd", "thresholds_percent", "filters"}
 # Settings from the roadmap that would promise an alert nobody sends yet.
 _DELIVERY_KEYS = {"transports", "evaluation_interval_seconds"}
+# A masked key as audit rows store it, or a key's id: an ObjectId or a UUID.
+_API_KEY_FILTER = re.compile(r"\.{3}.{1,6}|[0-9a-f]{24}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 @dataclass(frozen=True)
@@ -77,7 +80,7 @@ def _positive(value: Any, where: str) -> Decimal:
     return number
 
 
-def _parse_filters(value: Any, where: str, key_prefix: str) -> dict[str, str]:
+def _parse_filters(value: Any, where: str) -> dict[str, str]:
     filters = {} if value is None else value
     if not isinstance(filters, dict):
         raise ValueError(f"{where}: filters must be a mapping, e.g. {{provider: openai}}.")
@@ -88,7 +91,7 @@ def _parse_filters(value: Any, where: str, key_prefix: str) -> dict[str, str]:
             raise ValueError(f"{where}: unknown filter '{name}'. Use: {', '.join(FILTERS)}.")
         if not isinstance(wanted, str) or not wanted.strip():
             raise ValueError(f"{where}: filter '{name}' must be non-empty text. Put numbers in quotes.")
-        if name == "api_key" and key_prefix and wanted.startswith(key_prefix):
+        if name == "api_key" and not _API_KEY_FILTER.fullmatch(wanted):
             raise ValueError(
                 f"{where}: filter 'api_key' must be the key's id, or its masked value (...abc123) "
                 "if it has no id on the Costs tab, never the key itself."
@@ -114,7 +117,6 @@ def parse_cost_budgets(config: dict[str, Any]) -> list[CostBudget]:
     rules = section.get("rules") or []
     if not isinstance(rules, list):
         raise ValueError("cost_alerts: rules must be a list.")
-    key_prefix = (config.get("api_keys") or {}).get("prefix", "api_")
 
     budgets: list[CostBudget] = []
     seen: set[str] = set()
@@ -146,7 +148,7 @@ def parse_cost_budgets(config: dict[str, Any]) -> list[CostBudget]:
             timezone=_timezone_name(rule.get("timezone", default_timezone), where),
             budget_usd=_positive(rule.get("budget_usd"), f"{where}: budget_usd"),
             thresholds_percent=percents,
-            filters=_parse_filters(rule.get("filters"), where, key_prefix),
+            filters=_parse_filters(rule.get("filters"), where),
         )
         if is_true_value(rule.get("enabled", True)):
             budgets.append(budget)

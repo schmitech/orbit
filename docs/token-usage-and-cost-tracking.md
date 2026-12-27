@@ -338,9 +338,10 @@ cost_alerts:
 
 - **Read this one as "at least $610".** `is_lower_bound` is true when
   `requests_without_price` requests are missing from the spend, in full or in
-  part. A passed threshold is certain; one that isn't passed may be. Requests
-  stored with `pricing_source: "mixed"` are not counted here: the audit row
-  doesn't say whether one of their calls lacked a price.
+  part. A passed threshold is certain; one that isn't passed may be. Messages
+  blocked by moderation before any model call are not counted. Requests recorded
+  before 2.5.0 may be `mixed` instead of `partial` when a call had no price;
+  those are not counted either.
 - **`status: "error"`** means the spend could not be read. All figures are then
   `null`, never $0. The other budgets are still answered.
 - **`requests: 0`** may be a filter that matches nothing. Values match exactly.
@@ -351,6 +352,9 @@ cost_alerts:
 - **Nothing is sent and nothing is blocked.** The spend is calculated when the
   endpoint is called, with the same query as the Costs tab. Alerts are planned in
   `docs/roadmap/cost-alerts-and-notifications.md`.
+- **An `api_key` budget on Elasticsearch** has `status: "error"` when the index
+  holds more than 10,000 different masked keys, because older rows of the key
+  could be missed.
 - **Changes need a restart.** The server doesn't start with an invalid rule and
   names it. If you upgrade with your own `config.yaml`, add `"notifications.yaml"`
   to its `import:` list.
@@ -445,19 +449,16 @@ Costs tab's totals need no changes to include media spend.
   is a locally-computed number, not what the provider will actually invoice
   (rounding, committed-use discounts, free tier credits, etc. are all
   invisible to this feature).
-- **Diagnosing a `mixed`-priced row.** A request that combines more than one
-  priceable call in the same turn (e.g. inference plus a skill-routing/RAG/
-  MCP-tool-selection embedding call) gets `pricing_source: "mixed"` on its
-  audit row. The audit ledger only stores the *summed* totals, not a
-  per-call breakdown, so a `mixed` row alone can't tell you whether that's
-  benign (every call priced fine, just from different sources) or a real gap
-  (a call's tokens counted toward `prompt_tokens`/`total_tokens` but
-  contributed `$0` because nothing priced it, silently understating
-  `cost_usd`). `record_usage()` (`server/inference/pipeline/steps/_utils.py`)
+- **`mixed` and `partial` rows.** A request can combine several priceable
+  calls (e.g. inference plus a skill-routing/RAG/MCP-tool-selection embedding
+  call). Its `pricing_source` is `mixed` when every call was priced, from
+  different sources, and `partial` when at least one had no price, so
+  `cost_usd` is too low. Rows from before 2.5.0 say `mixed` for both. The audit
+  ledger only stores the *summed* totals. `record_usage()` (`server/inference/pipeline/steps/_utils.py`)
   logs the full per-call breakdown when this happens — at `WARNING` only for
   the genuine-gap case (so it doesn't drown in noise on every routine
   embedding-plus-inference turn, which logs at `DEBUG`). Check `orbit.log`
-  for `Request priced as 'mixed'` when a `mixed` row's cost looks off.
+  for `Request priced as 'partial'` to see which call had no price.
 
 ## Reducing prompt-token cost per turn
 

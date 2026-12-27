@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from inference.pipeline.base import ProcessingContext
-from inference.pipeline.steps._utils import record_usage
+from inference.pipeline.steps._utils import add_usage_component, record_media_generation_usage, record_usage
 from services.pricing_service import PricingService
 
 
@@ -80,8 +80,36 @@ class TestRecordUsageMixedPricing:
         assert usage["completion_tokens"] == 24
         # cost_usd only reflects the item that actually priced.
         assert usage["cost_usd"] == pytest.approx((465 / 1e6) * 3.0 + (10 / 1e6) * 15.0)
-        assert usage["pricing_source"] == "mixed"
-        assert any(r.levelname == "WARNING" and "mixed" in r.message for r in caplog.records)
+        assert usage["pricing_source"] == "partial"
+        assert any(r.levelname == "WARNING" and "partial" in r.message for r in caplog.records)
+
+    def test_media_with_an_unpriced_rewrite_is_partial(self):
+        """The image has a price and the call that rewrote its prompt has none; then the reverse."""
+        def source(generation, rewrite):
+            context = ProcessingContext(message="a cat", adapter_name="image")
+            tokens = {"reported": True, "prompt_tokens": 100, "completion_tokens": 10}
+            record_media_generation_usage(
+                _make_container(_pricing_service()), context, *generation, call_type="image",
+                token_usage=tokens, rewrite_sink={**tokens, "provider": rewrite[0], "model": rewrite[1]},
+            )
+            assert context.metadata["usage"]["cost_usd"] > 0
+            return context.metadata["usage"]["pricing_source"]
+
+        priced, unpriced = ("anthropic", "claude-sonnet-5"), ("unknown", "whatever")
+        assert source(priced, unpriced) == "partial"
+        assert source(unpriced, priced) == "unpriced"
+        assert source(priced, priced) == "pattern"
+
+    def test_priced_side_call_does_not_hide_an_unreported_main_call(self):
+        context = ProcessingContext(message="hello", adapter_name="test-adapter")
+        add_usage_component(context, {
+            "provider": "anthropic", "model": "claude-sonnet-5", "reported": True,
+            "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105,
+        }, "skill_routing")
+        record_usage(_make_container(_pricing_service()), context, {}, "anthropic", "claude-sonnet-5")
+        usage = context.metadata["usage"]
+        assert usage["cost_usd"] > 0
+        assert usage["pricing_source"] == "partial"
 
     def test_mixed_via_differing_sources_logs_debug_not_warning(self, caplog):
         """
