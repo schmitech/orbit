@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from services.alert_delivery_store import AlertDeliveryStore, Delivery
+from services.metrics_service import get_metrics_service_instance
 from services.notification_transports import SendResult, WebhookTransport
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,7 @@ class AlertDispatcher:
             if not await self._store.mark_delivered(delivery, result.status, now):
                 self._log_lost_lease(delivery, "delivered")
                 return
+            self._count(delivery, "delivered")
             logger.info("Cost alert %s delivered through '%s'", delivery.id, delivery.transport)
             return
         retry_at = None
@@ -116,6 +118,7 @@ class AlertDispatcher:
         ):
             self._log_lost_lease(delivery, result.error)
             return
+        self._count(delivery, "retry" if retry_at else "dead")
         logger.log(
             logging.WARNING if retry_at else logging.ERROR,
             "Cost alert %s through '%s' failed on attempt %d (%s); %s",
@@ -124,7 +127,12 @@ class AlertDispatcher:
         )
 
     @staticmethod
-    def _log_lost_lease(delivery: Delivery, result: str) -> None:
+    def _count(delivery: Delivery, status: str) -> None:
+        if metrics := get_metrics_service_instance():
+            metrics.record_cost_alert_delivery(delivery.transport, status)
+
+    def _log_lost_lease(self, delivery: Delivery, result: str) -> None:
+        self._count(delivery, "lease_lost")
         logger.warning(
             "Cost alert %s through '%s': the lease of attempt %d ended before its result (%s) was stored; "
             "another worker has taken it over",

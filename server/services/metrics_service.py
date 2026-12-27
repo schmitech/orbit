@@ -245,6 +245,32 @@ class MetricsService:
             ['adapter', 'reason'],
             registry=self.registry
         )
+
+        # Cost alert metrics
+        self.cost_budget_evaluations = Counter(
+            'orbit_cost_budget_evaluations_total',
+            'Background checks of a cost budget (ok/error)',
+            ['status'],
+            registry=self.registry
+        )
+        for status in ('ok', 'error'):
+            self.cost_budget_evaluations.labels(status=status)
+
+        self.cost_alert_deliveries = Counter(
+            'orbit_cost_alert_deliveries_total',
+            'Attempts to send a cost alert, by outcome (delivered/retry/dead/lease_lost)',
+            ['transport', 'status'],
+            registry=self.registry
+        )
+
+        # Absent until an alert is given up. Unlike the counter, it shows a failure
+        # that happened before the first scrape after a start.
+        self.cost_alert_last_dead = Gauge(
+            'orbit_cost_alert_last_dead_timestamp_seconds',
+            'Unix time at which a cost alert was last given up',
+            ['transport'],
+            registry=self.registry
+        )
         
         # Time series data for dashboard - support up to 1 hour for time window selector
         max_data_points = max(self.time_series_window, 3600) // self.collection_interval
@@ -466,6 +492,30 @@ class MetricsService:
         if not self.enabled:
             return
         self.intent_guard_rejections.labels(adapter=adapter, reason=reason).inc()
+
+    def record_cost_budget_evaluation(self, status: str):
+        """Record a background check of one cost budget (ok/error)."""
+        if not self.enabled:
+            return
+        self.cost_budget_evaluations.labels(status=status).inc()
+
+    def prepare_cost_alert_deliveries(self, transports: list[str]):
+        """Export every outcome as 0 from the start: Prometheus' increase() does not
+        see the first event of a series that did not exist before. An event before
+        the first scrape is still missed; see cost_alert_last_dead."""
+        if not self.enabled:
+            return
+        for transport in transports:
+            for status in ('delivered', 'retry', 'dead', 'lease_lost'):
+                self.cost_alert_deliveries.labels(transport=transport, status=status)
+
+    def record_cost_alert_delivery(self, transport: str, status: str):
+        """Record the outcome of one attempt to send a cost alert."""
+        if not self.enabled:
+            return
+        self.cost_alert_deliveries.labels(transport=transport, status=status).inc()
+        if status == 'dead':
+            self.cost_alert_last_dead.labels(transport=transport).set_to_current_time()
 
     def update_circuit_breaker_state(self, adapter: str, state: str):
         """Update circuit breaker state metric"""

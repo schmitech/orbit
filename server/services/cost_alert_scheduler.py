@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from services.alert_delivery_store import AlertDeliveryStore
 from services.alert_dispatcher import AlertDispatcher
 from services.cost_alert_service import CostAlertService, CostBudget, alert_payload, budget_period
+from services.metrics_service import get_metrics_service_instance
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,12 @@ class CostAlertScheduler:
                     ended.remove(start)
 
     async def _check(self, budget: CostBudget, start: datetime, now: datetime) -> bool:
+        succeeded = await self._store_alerts(budget, start, now)
+        if metrics := get_metrics_service_instance():
+            metrics.record_cost_budget_evaluation("ok" if succeeded else "error")
+        return succeeded
+
+    async def _store_alerts(self, budget: CostBudget, start: datetime, now: datetime) -> bool:
         """Store the alerts of the period that begins at `start`; return False when that failed."""
         try:
             result = await self._service.evaluate_budget(budget, start)

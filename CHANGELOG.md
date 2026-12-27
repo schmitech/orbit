@@ -8,6 +8,7 @@
 - **Webhook alerts for cost budgets**: a budget with `transports` sends a webhook when its spend passes a threshold, once per threshold and period, also with several workers. Off by default. [Cost alerts](docs/token-usage-and-cost-tracking.md#cost-alerts)
   - **Settings**: webhooks go under `notifications.transports` in `config/notifications.yaml`. `cost_alerts.evaluation_interval_seconds` sets how often the spend is checked. Invalid settings of a webhook in use stop startup, including a malformed `security.ssrf_denylist`.
   - **Delivery**: alerts are signed with HMAC-SHA256 and retried after temporary failures. They are stored in a new table, `cost_alert_deliveries`, created at startup.
+  - **Metrics**: `orbit_cost_budget_evaluations_total` and `orbit_cost_alert_deliveries_total` count checks and deliveries by outcome, and `orbit_cost_alert_last_dead_timestamp_seconds` tells when an alert was last given up.
   - **Security**: webhooks need HTTPS and a public address unless `allow_insecure_http` or `allow_private_network` is set. Cloud metadata addresses and `security.ssrf_denylist` are always refused, and redirects and proxies are not used.
 
 ### Improvements

@@ -440,6 +440,28 @@ valid = hmac.compare_digest(expected, signature) and abs(time.time() - int(times
 - **Load.** Each worker process reads the spend of every budget that has
   `transports` at every check. With many budgets or a large audit log, use a longer
   interval.
+- **Metrics.** `/metrics` has:
+
+  | Metric | Labels | Meaning |
+  |---|---|---|
+  | `orbit_cost_budget_evaluations_total` | `status`: `ok`, `error` | Background checks of a budget with `transports`. `error`: the spend couldn't be read or an alert couldn't be stored |
+  | `orbit_cost_alert_deliveries_total` | `transport`, `status`: `delivered`, `retry`, `dead`, `lease_lost` | Attempts to send an alert. `dead`: given up; `lease_lost`: another worker took over before the result was stored |
+  | `orbit_cost_alert_last_dead_timestamp_seconds` | `transport` | When an alert was last given up. Absent if none was since the server started |
+
+  To be warned about alerts that nobody received, use the timestamp:
+
+  ```promql
+  time() - orbit_cost_alert_last_dead_timestamp_seconds < 3600
+  ```
+
+  Don't use `increase()` of the `dead` counter for this. Pending alerts are sent as
+  soon as the server starts, so the counter can already be 1 at the first scrape, and
+  `increase()` then sees no change. The counters are for rates and graphs.
+
+  Two cases remain that no metric shows: a failure just before the server stops,
+  if it wasn't scraped in between, and failures in other workers, because `/metrics`
+  shows only the worker that answers (see `docs/multi-worker-support.md`). The
+  server log and rows with state `dead` in `cost_alert_deliveries` have them all.
 - **Records.** Alerts are kept in the table `cost_alert_deliveries` with their state
   and last error. Alerts need the audit log and pricing, like budgets.
 

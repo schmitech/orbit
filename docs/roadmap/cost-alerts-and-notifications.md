@@ -1,6 +1,6 @@
 # Cost Alerts and Notifications — Implementation Plan
 
-> **Status:** alerts are sent. Only the Prometheus counters are still to build.
+> **Status:** done. All of this plan is built.
 > `[x]` is built and tested, `[ ]` is still to build.
 >
 > **Part 1, budgets (done):** rules in `config/notifications.yaml`, validated at
@@ -16,7 +16,7 @@
 >    `server/services/alert_dispatcher.py`: done.
 > 4. Background evaluation, `server/services/cost_alert_scheduler.py`: done, with
 >    logs and user docs ("Cost alerts" in `docs/token-usage-and-cost-tracking.md`).
-> 5. Prometheus counters. Next.
+> 5. Prometheus counters, in `server/services/metrics_service.py`: done.
 
 ## Summary
 
@@ -205,7 +205,9 @@ to collapse the narrow send-before-ack failure window.
   which operators can write, is ignored.
 - [x] Log delivery attempts, retries and dead-lettered notifications.
 - [x] Log failed evaluations and threshold crossings.
-- [ ] Add Prometheus counters for evaluations and deliveries, labelled by status
+- [x] A timestamp of the last alert given up, for alert rules: a counter misses a
+  failure before the first scrape after a start.
+- [x] Prometheus counters for evaluations and deliveries, labelled by status
   and transport without exposing rule secrets or recipient URLs.
 
 ## Test plan

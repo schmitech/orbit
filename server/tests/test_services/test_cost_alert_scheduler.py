@@ -7,11 +7,13 @@ records what it is given.
 import asyncio
 import json
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from prometheus_client import generate_latest
 from pytest_asyncio import fixture
 
 SERVER_DIR = Path(__file__).parent.parent.parent.absolute()
@@ -22,7 +24,9 @@ from services.alert_delivery_store import COLLECTION, AlertDeliveryStore
 from services.alert_dispatcher import AlertDispatcher
 from services.cost_alert_scheduler import CostAlertScheduler
 from services.cost_alert_service import CostAlertService, _to_audit_time, parse_cost_budgets
+from services.metrics_service import MetricsService, set_metrics_service_instance
 from services.notification_transports import SendResult
+from services.service_factory import ServiceFactory
 from services.sqlite_service import SQLiteService
 
 NOW = datetime(2026, 11, 20, 12, tzinfo=UTC)
@@ -323,3 +327,128 @@ async def test_shutdown_ends_when_the_database_fails_meanwhile(world, monkeypatc
             for task in tasks:
                 task.cancel()
             await asyncio.sleep(0.005)
+
+
+@fixture
+async def metrics():
+    service = MetricsService({})
+    set_metrics_service_instance(service)
+
+    def values():
+        """What Prometheus reads, without the series that are 0."""
+        found = {}
+        for counter in (service.cost_budget_evaluations, service.cost_alert_deliveries):
+            for sample in counter.collect()[0].samples:
+                if sample.name.endswith("_total") and sample.value:
+                    found[tuple(sample.labels.values())] = sample.value
+        return found
+
+    yield values
+    set_metrics_service_instance(None)
+
+
+@pytest.mark.asyncio
+async def test_counts_checks_and_deliveries(world, metrics, monkeypatch):
+    answers = [SendResult(status=500, error="HTTP 500", can_retry=True), SendResult(status=403, error="HTTP 403"), SendResult(status=200)]
+
+    async def send(*args):
+        return answers.pop(0)
+
+    monkeypatch.setattr(world.transport, "send", send)
+    scheduler = world.scheduler({"id": "a"}, {"id": "b", "transports": []})
+    world.audit.spend[NOW] = 80
+    await world.check(scheduler)
+    assert metrics() == {("ok",): 1, ("operations", "retry"): 1}
+    world.now += timedelta(minutes=1)
+    world.audit.broken = True
+    await world.check(scheduler)
+    assert metrics() == {("ok",): 1, ("error",): 1, ("operations", "retry"): 1, ("operations", "dead"): 1}
+    world.audit.broken = False
+    world.audit.spend[NOW] = 100
+    await world.check(scheduler)
+    assert metrics() == {("ok",): 2, ("error",): 1, ("operations", "retry"): 1, ("operations", "dead"): 1, ("operations", "delivered"): 1}
+
+
+@pytest.mark.asyncio
+async def test_counts_a_lost_lease_as_that_and_not_as_an_outcome(world, metrics, monkeypatch):
+    async def stall(*args):
+        assert await world.store.claim(world.now + timedelta(hours=1), timedelta(minutes=1))
+        return SendResult(status=200)
+
+    monkeypatch.setattr(world.transport, "send", stall)
+    world.audit.spend[NOW] = 80
+    await world.check(world.scheduler())
+    assert metrics() == {("ok",): 1, ("operations", "lease_lost"): 1}
+
+
+@pytest.mark.asyncio
+async def test_startup_exports_every_outcome_before_the_first_check(world, metrics, monkeypatch):
+    """Without the url and the secret, and with metrics set up before the tasks start."""
+    order = []
+    factory = ServiceFactory.__new__(ServiceFactory)
+    factory.config = {}
+
+    async def record_async(name):
+        order.append(name)
+
+    for name in dir(ServiceFactory):
+        if name.startswith("_initialize_") and name != "_initialize_shared_services":
+            method = getattr(ServiceFactory, name)
+            stub = (lambda app, name=name: record_async(name)) if asyncio.iscoroutinefunction(method) else (lambda app, name=name: order.append(name))
+            monkeypatch.setattr(factory, name, stub, raising=False)
+    await factory._initialize_shared_services(SimpleNamespace(state=SimpleNamespace()))
+    alerts = order.index("_initialize_cost_alert_service")
+    assert max(order.index("_initialize_metrics_service"), order.index("_initialize_audit_service")) < alerts
+
+    service = MetricsService({})
+    factory = ServiceFactory.__new__(ServiceFactory)
+    factory.config = {
+        "cost_alerts": {"enabled": True, "rules": [{
+            "id": "daily", "period": "day", "budget_usd": 1, "thresholds_percent": [80], "transports": ["operations"],
+        }]},
+        "notifications": {"transports": {"operations": {
+            "type": "webhook", "url": "https://hooks.example.com/t0ken", "signing_secret": "s3cret-s3cret-s3cret",
+        }}},
+    }
+    state = SimpleNamespace(audit_service=world.audit, database_service=world.database, metrics_service=service)
+    factory._initialize_cost_alert_service(SimpleNamespace(state=state))
+    await state.cost_alert_scheduler.stop()
+    text = generate_latest(service.registry).decode()
+    for status in ("delivered", "retry", "dead", "lease_lost"):
+        assert f'orbit_cost_alert_deliveries_total{{status="{status}",transport="operations"}} 0.0' in text
+    for status in ("ok", "error"):
+        assert f'orbit_cost_budget_evaluations_total{{status="{status}"}} 0.0' in text
+    assert "t0ken" not in text and "s3cret" not in text and "hooks.example" not in text
+
+
+@pytest.mark.asyncio
+async def test_failure_before_the_first_scrape_is_visible(world, monkeypatch):
+    """A counter that is already 1 when first read shows no increase; the time of the failure does."""
+    async def refused(*args):
+        return SendResult(status=403, error="HTTP 403")
+
+    service = MetricsService({})
+    service.prepare_cost_alert_deliveries(["operations"])
+    name = "orbit_cost_alert_last_dead_timestamp_seconds"
+    labels = {"transport": "operations"}
+    set_metrics_service_instance(service)
+    try:
+        # Absent, not 0, while nothing failed.
+        assert service.registry.get_sample_value(name, labels) is None
+        world.audit.spend[NOW] = 80
+        await world.check(world.scheduler())
+        assert service.registry.get_sample_value(name, labels) is None
+        monkeypatch.setattr(world.transport, "send", refused)
+        world.audit.spend[NOW] = 100
+        await world.check(world.scheduler())
+        assert abs(time.time() - service.registry.get_sample_value(name, labels)) < 60
+    finally:
+        set_metrics_service_instance(None)
+
+
+@pytest.mark.unit
+def test_disabled_metrics_are_ignored():
+    service = MetricsService({"monitoring": {"enabled": False}})
+    service.prepare_cost_alert_deliveries(["operations"])
+    service.record_cost_alert_delivery("operations", "dead")
+    service.record_cost_budget_evaluation("ok")

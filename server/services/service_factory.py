@@ -177,15 +177,15 @@ class ServiceFactory:
         # Initialize Audit Service (for audit trail storage)
         await self._initialize_audit_service(app)
 
-        # Cost budgets read their spend from the audit service
-        self._initialize_cost_alert_service(app)
-
         # Initialize Tool Skill Service (Phase 3 DB-backed admin skills;
         # requires database to be initialized first, same as prompts/audit)
         await self._initialize_tool_skill_service(app)
 
         # Initialize Metrics Service (for monitoring dashboard)
         await self._initialize_metrics_service(app)
+
+        # Cost budgets read their spend from the audit service; alerts are counted in the metrics
+        self._initialize_cost_alert_service(app)
         
         # Initialize Clock Service
         await self._initialize_clock_service(app)
@@ -720,6 +720,8 @@ class ServiceFactory:
         if database_service is None:
             logger.warning("Cost alerts are configured but cannot be sent: the database is not available.")
             return
+        if metrics_service := getattr(app.state, 'metrics_service', None):
+            metrics_service.prepare_cost_alert_deliveries(list(settings.transports))
         store = AlertDeliveryStore(database_service)
         transports = {name: WebhookTransport(webhook) for name, webhook in settings.transports.items()}
         app.state.cost_alert_scheduler = CostAlertScheduler(
