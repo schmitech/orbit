@@ -2320,6 +2320,51 @@ class TestElasticsearchRawSubfieldSearch:
         for field in ("query", "response", "response_plain"):
             assert applied[field]["fields"]["raw"]["ignore_above"] == 8191
 
+    @pytest.mark.parametrize("index_exists", [True, False])
+    async def test_chat_index_accepts_any_client_value(self, index_exists):
+        """New and existing chat indexes must both get mappings with which no
+        client-supplied value makes Elasticsearch reject the record."""
+        from services.audit.elasticsearch_audit_strategy import ElasticsearchAuditStrategy
+
+        strategy = ElasticsearchAuditStrategy({})
+        strategy._es_client = AsyncMock()
+        strategy._es_client.indices.exists.return_value = index_exists
+
+        await strategy._setup_index()
+
+        indices = strategy._es_client.indices
+        if index_exists:
+            props = {k: v for c in indices.put_mapping.await_args_list for k, v in c.kwargs["properties"].items()}
+        else:
+            props = indices.create.await_args.kwargs["mappings"]["properties"]
+        for field in ("session_id", "user_id", "ip_chain"):
+            assert props[field]["ignore_above"] == 8191
+        assert props["ip_metadata"]["properties"]["originalValue"]["ignore_above"] == 8191
+        assert props["ip"]["ignore_malformed"] is True
+
+    @pytest.mark.parametrize("index_exists", [True, False])
+    async def test_admin_index_accepts_any_client_value(self, index_exists):
+        """New and existing admin indexes must both get mappings with which no
+        client-supplied value makes Elasticsearch reject the record."""
+        from services.audit.elasticsearch_admin_audit_strategy import ElasticsearchAdminAuditStrategy
+
+        strategy = ElasticsearchAdminAuditStrategy({})
+        strategy._es_client = AsyncMock()
+        strategy._es_client.indices.exists.return_value = index_exists
+
+        await strategy._setup_index()
+
+        indices = strategy._es_client.indices
+        if index_exists:
+            props = {k: v for c in indices.put_mapping.await_args_list for k, v in c.kwargs["properties"].items()}
+        else:
+            props = indices.create.await_args.kwargs["mappings"]["properties"]
+        for field in ("resource_id", "actor_username", "path", "user_agent", "ip_chain"):
+            assert props[field]["ignore_above"] == 8191
+        assert props["ip_metadata"]["properties"]["originalValue"]["ignore_above"] == 8191
+        assert props["ip"]["ignore_malformed"] is True
+        assert props["request_summary"]["dynamic"] is False
+
     @pytest.mark.asyncio
     async def test_query_builds_wildcard_clauses_against_raw_fields(self):
         """End-to-end (mocked client): the actual search query sent to

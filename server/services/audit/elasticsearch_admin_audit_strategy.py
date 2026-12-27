@@ -9,19 +9,39 @@ Stores AdminAuditRecord documents into an Elasticsearch index
 import asyncio
 import logging
 import os
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from elasticsearch import AsyncElasticsearch
 from elasticsearch.exceptions import ApiError
 
 from .admin_audit_storage_strategy import AdminAuditRecord, AdminAuditStorageStrategy
-from .elasticsearch_audit_strategy import extract_client_ip
+from .elasticsearch_audit_strategy import (
+    CLIENT_KEYWORD_MAPPING,
+    IP_MAPPING,
+    extract_client_ip,
+    update_field_mappings,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class ElasticsearchAdminAuditStrategy(AdminAuditStorageStrategy):
     """Elasticsearch implementation of admin audit storage."""
+
+    # Fields holding client-supplied values, mapped so that no value makes
+    # Elasticsearch reject the record. Also applied to existing indexes.
+    _CLIENT_FIELD_MAPPINGS: ClassVar[dict[str, Any]] = {
+        "resource_id": CLIENT_KEYWORD_MAPPING,
+        "actor_username": CLIENT_KEYWORD_MAPPING,
+        "path": CLIENT_KEYWORD_MAPPING,
+        "user_agent": CLIENT_KEYWORD_MAPPING,
+        "ip": IP_MAPPING,
+        "ip_chain": CLIENT_KEYWORD_MAPPING,
+        "ip_metadata": {"properties": {"originalValue": CLIENT_KEYWORD_MAPPING}},
+        # Only displayed, never searched. With dynamic mapping the first value of
+        # a field sets its type, e.g. a date, and later values may not fit it.
+        "request_summary": {"type": "object", "dynamic": False},
+    }
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
@@ -81,6 +101,7 @@ class ElasticsearchAdminAuditStrategy(AdminAuditStorageStrategy):
             exists = await self._es_client.indices.exists(index=self._index_name)
             if exists:
                 logger.debug(f"Using existing admin audit index: {self._index_name}")
+                await update_field_mappings(self._es_client, self._index_name, self._CLIENT_FIELD_MAPPINGS)
                 return
 
             logger.debug(f"Creating admin audit index: {self._index_name}")
@@ -93,31 +114,25 @@ class ElasticsearchAdminAuditStrategy(AdminAuditStorageStrategy):
                 },
                 mappings={
                     "properties": {
+                        **self._CLIENT_FIELD_MAPPINGS,
                         "timestamp": {"type": "date"},
                         "event_type": {"type": "keyword"},
                         "action": {"type": "keyword"},
                         "resource_type": {"type": "keyword"},
-                        "resource_id": {"type": "keyword"},
                         "actor_type": {"type": "keyword"},
                         "actor_id": {"type": "keyword"},
-                        "actor_username": {"type": "keyword"},
                         "method": {"type": "keyword"},
-                        "path": {"type": "keyword"},
                         "status_code": {"type": "integer"},
                         "success": {"type": "boolean"},
-                        "ip": {"type": "ip"},
-                        "ip_chain": {"type": "keyword"},
                         "ip_metadata": {
                             "properties": {
                                 "type": {"type": "keyword"},
                                 "isLocal": {"type": "boolean"},
                                 "source": {"type": "keyword"},
-                                "originalValue": {"type": "keyword"},
+                                "originalValue": CLIENT_KEYWORD_MAPPING,
                             }
                         },
-                        "user_agent": {"type": "keyword"},
                         "error_message": {"type": "text"},
-                        "request_summary": {"type": "object", "enabled": True},
                     }
                 },
             )

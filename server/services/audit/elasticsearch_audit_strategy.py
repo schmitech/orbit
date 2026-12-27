@@ -18,6 +18,31 @@ from .audit_storage_strategy import AuditStorageStrategy, AuditRecord, compress_
 
 logger = logging.getLogger(__name__)
 
+# `ignore_above` counts characters, while Elasticsearch rejects the whole
+# document when a keyword exceeds 32766 UTF-8 bytes, so the limit allows for 4
+# bytes per character. A longer value is stored but can't be searched.
+KEYWORD_IGNORE_ABOVE = 32766 // 4
+
+# For keyword fields whose value a client can choose, e.g. from a header.
+CLIENT_KEYWORD_MAPPING = {"type": "keyword", "ignore_above": KEYWORD_IGNORE_ABOVE}
+
+# The address is "unknown" for records written without a client, such as file
+# extraction. Without ignore_malformed, Elasticsearch rejects the document.
+IP_MAPPING = {"type": "ip", "ignore_malformed": True}
+
+
+async def update_field_mappings(client: AsyncElasticsearch, index: str, properties: dict[str, Any]) -> None:
+    """Apply mappings to an existing index, best effort.
+
+    One field at a time: Elasticsearch refuses a put_mapping as a whole, so a
+    field with a conflicting type would also hold back the others.
+    """
+    for field, mapping in properties.items():
+        try:
+            await client.indices.put_mapping(index=index, properties={field: mapping})
+        except Exception as e:  # noqa: BLE001 - best-effort mapping update; must not block startup
+            logger.warning(f"Failed to update the mapping of {field} on {index}; some records may not be stored: {e}")
+
 
 def extract_client_ip(ip_value: str) -> tuple[str, str | None]:
     """
@@ -155,14 +180,14 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                             "response_compressed": {"type": "boolean"},
                             "provider": {"type": "keyword"},
                             "blocked": {"type": "boolean"},
-                            "ip": {"type": "ip"},
-                            "ip_chain": {"type": "keyword"},  # Full IP chain when behind proxies (e.g., Cloudflare)
+                            "ip": IP_MAPPING,
+                            "ip_chain": CLIENT_KEYWORD_MAPPING,  # Full IP chain when behind proxies (e.g., Cloudflare)
                             "ip_metadata": {
                                 "properties": {
                                     "type": {"type": "keyword"},
                                     "isLocal": {"type": "boolean"},
                                     "source": {"type": "keyword"},
-                                    "originalValue": {"type": "keyword"}
+                                    "originalValue": CLIENT_KEYWORD_MAPPING
                                 }
                             },
                             "api_key": {
@@ -172,8 +197,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                                     "id": {"type": "keyword"}
                                 }
                             },
-                            "session_id": {"type": "keyword"},
-                            "user_id": {"type": "keyword"},
+                            "session_id": CLIENT_KEYWORD_MAPPING,
+                            "user_id": CLIENT_KEYWORD_MAPPING,
                             "adapter_name": {"type": "keyword"},
                             "model": {"type": "keyword"},
                             **self._usage_mapping_properties(),
@@ -197,10 +222,8 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
     # one literal string, including across word boundaries — true substring
     # search, not per-token. `ignore_above` excludes a value longer than that
     # from `.raw`'s index entirely (not truncates it), so the record is stored
-    # but its text can't be found by substring search. It counts characters,
-    # while Elasticsearch rejects the whole document when a keyword exceeds
-    # 32766 UTF-8 bytes, so the limit allows for 4 bytes per character.
-    _RAW_SUBFIELD_IGNORE_ABOVE = 32766 // 4
+    # but its text can't be found by substring search.
+    _RAW_SUBFIELD_IGNORE_ABOVE = KEYWORD_IGNORE_ABOVE
 
     @classmethod
     def _searchable_text_mapping(cls) -> dict[str, Any]:
@@ -260,19 +283,14 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         an index that already ingested an integer 0 for cost_usd before this
         change needs a reindex to fix the type. Never blocks startup.
         """
-        try:
-            # On its own: Elasticsearch refuses a put_mapping as a whole, so a
-            # mistyped usage field below would also keep the old `ignore_above`,
-            # with which long non-Latin text makes it reject the record.
-            await self._es_client.indices.put_mapping(
-                index=self._index_name,
-                properties=self._text_mapping_properties(),
-            )
-        except Exception as e:  # noqa: BLE001 - best-effort mapping backfill; must not block startup
-            logger.warning(
-                f"Failed to ensure text-field mapping on {self._index_name} "
-                f"(non-fatal, records with long non-Latin text may not be stored): {e}"
-            )
+        await update_field_mappings(self._es_client, self._index_name, {
+            **self._text_mapping_properties(),
+            "ip": IP_MAPPING,
+            "ip_chain": CLIENT_KEYWORD_MAPPING,
+            "ip_metadata": {"properties": {"originalValue": CLIENT_KEYWORD_MAPPING}},
+            "session_id": CLIENT_KEYWORD_MAPPING,
+            "user_id": CLIENT_KEYWORD_MAPPING,
+        })
 
         try:
             await self._es_client.indices.put_mapping(

@@ -4,6 +4,9 @@
 
 ### Security
 - **Missing audit records on Elasticsearch**: a request with a long question or answer in a non-Latin script, such as 20,000 Chinese characters, was left out of the audit trail. It is now saved. Existing indexes are updated at startup; records already missed can't be recovered. ([GHSA-x2xx-7grm-xppm](https://github.com/schmitech/orbit/security/advisories/GHSA-x2xx-7grm-xppm))
+  - **Other dropped records**: a very long session ID, user ID, IP address header, browser name (`User-Agent`) or URL path also kept a chat or admin event out of the audit trail, and an unusual value in one admin or login event could block later ones. These are now saved.
+    - **May need action:** if an admin event field in an existing index already has the wrong type, events that don't fit it are still dropped until you reindex. The server log shows `Elasticsearch API error (admin audit)` for each one.
+  - **Missing costs**: file extraction, realtime voice and background embedding records have no client IP address and were never saved on Elasticsearch, so their costs were missing. Costs and budgets can show higher amounts from now on.
   - Audit search no longer finds words inside a question or answer longer than 8,191 characters; the limit was 32,766. The record can still be found by its other fields.
 
 ### Core Features
