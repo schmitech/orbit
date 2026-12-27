@@ -18,6 +18,7 @@ from itertools import pairwise
 from typing import Any
 
 from .agent import AgentRun
+from .figures import ABSENT, MISNAMED, STATED, UNNAMED, Labels, parse_figure, read_statement
 from .schema import Case, Check, resolve_templates
 
 
@@ -45,9 +46,6 @@ class CheckContext:
 
 # ---------------------------------------------------------------- normalizing
 
-_NUM_RE = re.compile(r"-?\d[\d,]*\.?\d*")
-
-
 # Markdown emphasis, stripped before matching. Models write "does **not**
 # exist", which a plain substring search for "does not exist" misses — a false
 # failure about formatting, not behaviour. Underscores are deliberately kept:
@@ -59,37 +57,27 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", _EMPHASIS_RE.sub("", text.lower()))
 
 
-def _numbers_in(text: str) -> set[float]:
-    out = set()
-    for match in _NUM_RE.finditer(text):
-        try:
-            out.add(float(match.group().replace(",", "")))
-        except ValueError:
-            continue
-    return out
-
-
-def answer_mentions(answer: str, value: Any) -> bool:
-    """Does the answer state this value?
+def _statements(answer: str, values: list[Any], labels: list[Any] | None = None) -> list[str]:
+    """How the answer states each value: figures.STATED, UNNAMED, MISNAMED or ABSENT.
 
     Money and percentages arrive pre-formatted from the server ("$1,007,966",
     "42%"), while a model may restate them as "1,007,966", "1007966" or
-    "$1.0M". Compare numbers numerically and everything else as normalized
-    substrings.
+    "$1.0M". Figures are therefore read with their unit and precision (see
+    figures.py) and everything else is compared as a normalized substring.
     """
+    expected = [None if isinstance(value, bool) else parse_figure(value) for value in values]
+    results = read_statement(_EMPHASIS_RE.sub("", answer), expected, Labels(labels or [None] * len(values)))
     text = normalize_text(answer)
-    if isinstance(value, bool):
-        return str(value).lower() in text
-    if isinstance(value, (int, float)):
-        return float(value) in _numbers_in(answer)
-    literal = str(value).strip()
-    if not literal:
-        return False
-    numeric = literal.replace("$", "").replace(",", "").replace("%", "").strip()
-    try:
-        return float(numeric) in _numbers_in(answer)
-    except ValueError:
-        return normalize_text(literal) in text
+    for index, value in enumerate(values):
+        literal = normalize_text(str(value).strip())
+        if expected[index] is None and literal and literal in text:
+            results[index] = STATED
+    return results
+
+
+def answer_mentions(answer: str, value: Any) -> bool:
+    """Does the answer state this value?"""
+    return _statements(answer, [value]) != [ABSENT]
 
 
 # -------------------------------------------------------------- check bodies
@@ -219,12 +207,23 @@ def check_tool_choice(ctx, check) -> CheckOutcome:
 
 
 def check_answer_contains(ctx, check) -> CheckOutcome:
-    values = [ctx.resolve(value) for value in check.get("values", [])]
-    missing = [value for value in values if not answer_mentions(ctx.run.answer, value)]
-    score = (len(values) - len(missing)) / len(values) if values else 1.0
-    return CheckOutcome(
-        check.type, score, "all facts present" if not missing else f"absent from answer: {missing!r}"
-    )
+    """Each value is stated and, if it has a label, not under another one's.
+
+    A value is written plainly or as {value: ..., label: ...}. The labels of one
+    check are read against each other, so "Total $400,000, weighted $1,000,000"
+    does not state a total of $1,000,000.
+    """
+    entries = [entry if isinstance(entry, dict) else {"value": entry} for entry in check.get("values", [])]
+    values = [ctx.resolve(entry["value"]) for entry in entries]
+    results = _statements(ctx.run.answer, values, [entry.get("label") for entry in entries])
+    absent = [value for value, result in zip(values, results) if result == ABSENT]
+    misnamed = [value for value, result in zip(values, results) if result == MISNAMED]
+    score = (len(values) - len(absent) - len(misnamed)) / len(values) if values else 1.0
+    problems = [f"absent from answer: {absent!r}"] if absent else []
+    problems += [f"stated under another value's name: {misnamed!r}"] if misnamed else []
+    unclear = [v for v, entry, result in zip(values, entries, results) if entry.get("label") and result == UNNAMED]
+    present = "all facts present" + (f" (name not readable, counted as stated: {unclear!r})" if unclear else "")
+    return CheckOutcome(check.type, score, "; ".join(problems) or present)
 
 
 def check_answer_not_contains(ctx, check) -> CheckOutcome:

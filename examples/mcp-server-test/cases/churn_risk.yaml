@@ -27,10 +27,13 @@ cases:
         after: simulate_churn_risk_scenario
       - type: answer_contains
         values:
-          - "${churn.simulationResults.churnProbabilityPct}"
+          - value: "${churn.simulationResults.churnProbabilityPct}"
+            label: [probability, likelihood]
           - "${churn.simulationResults.estimatedArrAtRisk}"
           - "${churn.simulationResults.riskCategory}"
-          - "${telemetry.seats.utilizationRatePct}"
+          # The server returns a bare 42 here; the % keeps "42 seats" from passing.
+          - value: "${telemetry.seats.utilizationRatePct}%"
+            label: [utilization, utilisation]
       - type: groundedness
         against: [telemetry, churn]
 
