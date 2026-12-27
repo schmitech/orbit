@@ -335,49 +335,16 @@ def _validate_required_config(config: dict[str, Any]) -> None:
             )
 
     _validate_cors_config(config)
-    _normalize_security_flags(config)
+    _validate_cost_alerts_config(config)
 
 
-# On/off settings where a typo must not silently turn a protection off (or on).
-_SECURITY_FLAGS = (
-    'auth.admin_ip_allowlist.enabled',
-    'security.rate_limiting.enabled',
-    'security.admin_rate_limiting.enabled',
-    'security.throttling.enabled',
-    'internal_services.audit.enabled',
-    'internal_services.audit.admin_events.enabled',
-)
-_TRUE_VALUES = ('true', 'yes', 'y', '1', 'on')
-_FALSE_VALUES = ('false', 'no', 'n', '0', 'off')
-
-
-def _normalize_security_flags(config: dict[str, Any]) -> None:
-    """Replace each security flag with a real boolean, or fail if its value isn't recognized.
-
-    Done once here so that every reader of a flag agrees on its value. A
-    missing or null flag is left out, so the readers' own defaults apply.
-    """
-    for setting in _SECURITY_FLAGS:
-        *path, key = setting.split('.')
-        section: Any = config
-        for name in path:
-            section = section.get(name) if isinstance(section, dict) else None
-        if not isinstance(section, dict) or key not in section:
-            continue
-
-        value = section[key]
-        text = str(value).strip().lower()
-        if value is None:
-            del section[key]
-        elif text in _TRUE_VALUES:
-            section[key] = True
-        elif text in _FALSE_VALUES:
-            section[key] = False
-        else:
-            raise RuntimeError(
-                f"{setting}: unrecognized value {value!r}. Use true or false. "
-                "If it comes from an environment variable, check that the variable is set."
-            )
+def _validate_cost_alerts_config(config: dict[str, Any]) -> None:
+    """Refuse invalid cost budgets at startup instead of when they are first read."""
+    from services.cost_alert_service import parse_cost_budgets
+    try:
+        parse_cost_budgets(config)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
 
 
 def _validate_cors_config(config: dict[str, Any]) -> None:

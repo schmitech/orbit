@@ -301,6 +301,64 @@ the matching/precedence rules above don't change, and it should preserve the
   sensitive than the full query/response text `audit.read` already grants,
   so there's no separate permission for this.
 
+## Cost budgets
+
+`config/notifications.yaml` holds budgets per day, week (from Monday) or month,
+for all requests or for one provider, model, adapter, user or API key.
+`GET /admin/observability/budgets` compares each with its spend so far. It needs
+the `audit.read` permission, like the Costs tab, and
+`internal_services.audit.enabled: true`.
+
+```yaml
+cost_alerts:
+  enabled: true
+  timezone: "America/New_York"
+  rules:
+    - id: "monthly-total"
+      period: "month"
+      budget_usd: 500
+      thresholds_percent: [80, 100, 120]
+      filters: {}                      # or e.g. { provider: "openai", user_id: "alice" }
+```
+
+```json
+{
+  "enabled": true,
+  "evaluated_at": "2026-11-20T12:00:00+00:00",
+  "budgets": [{
+    "id": "monthly-total", "period": "month", "timezone": "America/New_York",
+    "period_start": "2026-11-01T00:00:00-04:00", "period_end": "2026-12-01T00:00:00-05:00",
+    "filters": {}, "budget_usd": 500.0, "thresholds_percent": [80.0, 100.0, 120.0],
+    "status": "ok", "error": null,
+    "spend_usd": 610.0, "percent_used": 122.0, "thresholds_passed": [80.0, 100.0, 120.0],
+    "requests": 6, "requests_without_price": 3, "is_lower_bound": true
+  }]
+}
+```
+
+- **Read this one as "at least $610".** `is_lower_bound` is true when
+  `requests_without_price` requests are missing from the spend, in full or in
+  part. A passed threshold is certain; one that isn't passed may be. Requests
+  stored with `pricing_source: "mixed"` are not counted here: the audit row
+  doesn't say whether one of their calls lacked a price.
+- **`status: "error"`** means the spend could not be read. All figures are then
+  `null`, never $0. The other budgets are still answered.
+- **`requests: 0`** may be a filter that matches nothing. Values match exactly.
+  For `api_key`, use the `key` shown by
+  `GET /admin/observability/usage?group_by=api_key`: an id, or the masked value
+  if the key has no id yet. Once a key has an id, its masked value may match
+  nothing.
+- **Nothing is sent and nothing is blocked.** The spend is calculated when the
+  endpoint is called, with the same query as the Costs tab. Alerts are planned in
+  `docs/roadmap/cost-alerts-and-notifications.md`.
+- **Changes need a restart.** The server doesn't start with an invalid rule and
+  names it. If you upgrade with your own `config.yaml`, add `"notifications.yaml"`
+  to its `import:` list.
+- **Time zones.** Audit rows store the server's local time. If the server's own
+  clock changes, the hour that repeats in autumn can't be told apart, which
+  matters only for a period that begins or ends in it. A server in UTC has no
+  such hour.
+
 ## Media services: image/video/audio/vision/OCR
 
 Non-text AI services are tracked using one of three billing shapes, all

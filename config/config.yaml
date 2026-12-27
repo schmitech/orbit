@@ -8,6 +8,7 @@ import:
   - "adapters.yaml"
   - "inference.yaml"
   - "pricing.yaml"
+  - "notifications.yaml"
   - "datasources.yaml"
   - "embeddings.yaml"
   - "rerankers.yaml"

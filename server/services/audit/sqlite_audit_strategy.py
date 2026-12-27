@@ -559,7 +559,9 @@ class SQLiteAuditStrategy(AuditStorageStrategy):
                         SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens),
                         SUM(cost_usd),
                         SUM(CASE WHEN cost_usd IS NULL AND total_tokens IS NOT NULL THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END)
+                        SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN cost_usd IS NULL OR pricing_source IN ('unpriced', 'unreported')
+                            THEN 1 ELSE 0 END)
                     FROM {self._collection_name}
                     WHERE {where_sql}
                     """,
@@ -567,7 +569,7 @@ class SQLiteAuditStrategy(AuditStorageStrategy):
                 )
                 (
                     requests, prompt_tokens, completion_tokens, total_tokens,
-                    cost_usd, unpriced_requests, unreported_requests,
+                    cost_usd, unpriced_requests, unreported_requests, requests_without_price,
                 ) = cursor.fetchone()
 
                 cursor.execute(
@@ -626,6 +628,7 @@ class SQLiteAuditStrategy(AuditStorageStrategy):
                     },
                     "series": series,
                     "groups": groups,
+                    "requests_without_price": requests_without_price or 0,
                 }
 
         loop = asyncio.get_running_loop()
