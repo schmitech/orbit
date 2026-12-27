@@ -275,6 +275,20 @@ Append to the relevant `cases/*.yaml`:
       values: ["${binding.customers[0].name}"]
 ```
 
+`answer_contains` reads a figure with its unit: `"${binding.ratePct}%"` is not
+met by "42 seats", and `$1.0M` states `$1,007,966`. When one check expects two
+figures that could be swapped, give each a label (a phrase or a list of them):
+
+```yaml
+    - type: answer_contains
+      values:
+        - {value: "${pipeline.totalPipeline}", label: total}
+        - {value: "${pipeline.weightedPipeline}", label: weighted}
+```
+
+A figure given another value's label does not count. One whose name cannot be
+read still does, and the check's comment says so.
+
 Check types live in `mcpeval/evaluators.py` (`CHECKS`); an unknown type is a
 loud error, not a silent skip. If an expectation needs sorting or filtering the
 server doesn't do, add a named function to `DERIVERS` in `ground_truth.py`
