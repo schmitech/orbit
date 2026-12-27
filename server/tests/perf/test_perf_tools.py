@@ -201,6 +201,79 @@ async def test_single_stage_breakdown_is_reported_for_staged_runs(load, shown, t
     assert ("Per-Stage Breakdown" in html) == shown
 
 
+def test_ttft_p95_is_interpolated_like_other_percentiles(capsys):
+    metrics = PerformanceMetrics()
+    metrics.results = [result(first_token_time=1.0), result(first_token_time=2.0)]
+    multi_user_load_test.print_report(metrics, {}, [], stream=True)
+    assert "mean=1.500s p95=1.950s" in capsys.readouterr().out
+
+
+async def run_cli(monkeypatch, tmp_path, *cli, **mock_options):
+    """Run the CLI against a mock LLM. Returns (exit code, JSON results, requests the server received)."""
+    received = []
+
+    @web.middleware
+    async def count(request, handler):
+        received.append(request)
+        return await handler(request)
+
+    app = mock_llm.create_app(**{"ttft": 0.05, "tokens": 1, **mock_options})
+    app.middlewares.append(count)
+    server = TestServer(app)
+    await server.start_server()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"host": str(server.make_url("")), "endpoint": PATH, "adapters": [ADAPTER]}))
+    output = tmp_path / f"out{len(list(tmp_path.iterdir()))}"
+    monkeypatch.setattr(sys, "argv", ["x", "--config", str(config), "--output", str(output), "--users", "2",
+                                      "--duration", "1", "--spawn-rate", "10", "--stream",
+                                      "--think-time-min", "0.01", "--think-time-max", "0.02", *cli])
+    code = await multi_user_load_test.main_async()
+    await server.close()
+    results = next(output.glob("*.json"))
+    return code, json.loads(results.read_text()), len(received), results
+
+
+async def test_limits_set_the_exit_code(monkeypatch, tmp_path):
+    limits = ["--max-p95", "1", "--max-ttft-p95", "1", "--max-error-rate", "0"]
+    code, data, _, _ = await run_cli(monkeypatch, tmp_path, *limits)
+    assert code == 0
+    assert [c["passed"] for c in data["checks"]] == [True, True, True]
+
+    code, data, _, _ = await run_cli(monkeypatch, tmp_path, "--max-p95", "0.01", "--max-ttft-p95", "0.01")
+    assert code == 1
+    assert [c["passed"] for c in data["checks"]] == [False, False]
+
+
+async def test_run_without_any_success_fails_even_without_limits(monkeypatch, tmp_path):
+    code, _, _, _ = await run_cli(monkeypatch, tmp_path, error_rate=1)
+    assert code == 1
+
+
+async def test_baseline_flags_a_slowdown(monkeypatch, tmp_path):
+    code, data, _, baseline = await run_cli(monkeypatch, tmp_path)
+    assert code == 0
+    assert '"api_key"' not in baseline.read_text()
+
+    code, _, _, _ = await run_cli(monkeypatch, tmp_path, "--baseline", str(baseline))
+    assert code == 0
+    code, data, _, _ = await run_cli(monkeypatch, tmp_path, "--baseline", str(baseline), ttft=0.2)
+    assert code == 1
+    assert "p95 latency vs baseline" in [c["name"] for c in data["checks"] if not c["passed"]]
+
+
+async def test_baseline_with_different_settings_is_rejected(monkeypatch, tmp_path, capsys):
+    _, _, _, baseline = await run_cli(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        await run_cli(monkeypatch, tmp_path, "--baseline", str(baseline), "--users", "3")
+    assert exit_info.value.code == 2
+    assert "different settings: stages" in capsys.readouterr().err
+
+
+async def test_warmup_requests_are_not_in_the_results(monkeypatch, tmp_path):
+    _, data, received, _ = await run_cli(monkeypatch, tmp_path, "--warmup", "3")
+    assert received == data["summary"]["total_requests"] + 3
+
+
 async def test_interrupt_keeps_partial_results():
     async def ok(_request):
         return web.json_response({})
@@ -216,6 +289,7 @@ async def test_interrupt_keeps_partial_results():
     await server.close()
     assert metrics.results
     assert metrics.end_time
+    assert metrics.interrupted
 
 
 async def test_mock_llm_paces_stream_and_reports_errors():

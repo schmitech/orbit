@@ -116,6 +116,7 @@ class PerformanceMetrics:
         self.start_time = time.time()
         self.end_time: Optional[float] = None
         self.offered_rps: Optional[float] = None
+        self.interrupted = False
         self.lock = threading.Lock()
     
     def add_result(self, result: TestResult):
@@ -141,17 +142,6 @@ class PerformanceMetrics:
         rate_limited = sum(1 for r in self.results if r.rate_limited)
         duration = (self.end_time or time.time()) - self.start_time
 
-        stats = {}
-        if response_times:
-            stats = {
-                "min": min(response_times),
-                "max": max(response_times),
-                "mean": statistics.mean(response_times),
-                "median": statistics.median(response_times),
-                "p95": self._percentile(response_times, 95),
-                "p99": self._percentile(response_times, 99)
-            }
-
         return {
             "total_requests": total,
             "successful_requests": len(response_times),
@@ -159,9 +149,23 @@ class PerformanceMetrics:
             "rate_limited_requests": rate_limited,
             "success_rate": len(response_times) / total * 100,
             "rate_limit_rate": rate_limited / total * 100,
-            "response_time_stats": stats,
+            "response_time_stats": self._stats(response_times),
+            "first_token_stats": self._stats([r.first_token_time for r in self.results
+                                              if r.success and r.first_token_time is not None]),
             "requests_per_second": total / duration if duration > 0 else 0.0,
             "test_duration": duration
+        }
+
+    def _stats(self, times: list[float]) -> dict[str, float]:
+        if not times:
+            return {}
+        return {
+            "min": min(times),
+            "max": max(times),
+            "mean": statistics.mean(times),
+            "median": statistics.median(times),
+            "p95": self._percentile(times, 95),
+            "p99": self._percentile(times, 99)
         }
 
     def _percentile(self, data: list[float], percentile: int) -> float:

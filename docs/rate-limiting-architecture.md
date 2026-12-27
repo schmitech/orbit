@@ -9,7 +9,7 @@ ORBIT implements a two-layer traffic control system:
 1. **Throttle Middleware** - Delays requests progressively as quota usage increases (soft limit)
 2. **Rate Limit Middleware** - Rejects requests that exceed hard limits (hard limit)
 
-Both systems use Redis-backed fixed window counters. Rate limits are applied based on **IP address** and optionally **API key**, while throttling supports **per-API-key daily/monthly quotas** with database persistence. When Redis is disabled or an operation fails, rate limiting falls back to per-worker in-memory fixed-window counters.
+Both systems use Redis-backed fixed window counters. Rate limits are applied based on **IP address** and optionally **API key**, while throttling supports **per-API-key daily/monthly quotas** with database persistence. When a cache operation fails, rate limiting falls back to per-worker in-memory fixed-window counters.
 
 **Note:** Fixed window counting resets at minute/hour boundaries. This means theoretically up to 2x the limit could occur at window boundaries (e.g., 60 requests at 11:59:59 + 60 at 12:00:00). For most use cases this is acceptable and provides simpler, faster Redis operations.
 
@@ -194,7 +194,7 @@ sensitive enough to always be throttled — key creation, bulk audit/log
 export, and outbound MCP connection probes — and protects a fresh install
 with no config changes. When a cache provider (Redis) is enabled it uses the
 same cache-backed fixed-window counter as `rate_limiting`; otherwise it falls
-back to an in-memory limiter, same as `rate_limiting`'s no-cache fallback.
+back to an in-memory limiter, so unlike `rate_limiting` it doesn't need a cache.
 Requests are keyed by the caller's bearer token (falling back to IP for
 unauthenticated requests, which the route's own auth dependency rejects
 regardless).
@@ -203,18 +203,22 @@ regardless).
 
 Both rate limiting and throttling require:
 
-1. **Redis enabled** - Used for distributed counter storage
+1. **A cache provider enabled** - Used for counter storage. For example, with Redis:
    ```yaml
    internal_services:
+     cache:
+       enabled: true
+       provider: "redis"
      redis:
        enabled: true
        host: localhost
        port: 6379
    ```
+   `provider: "sqlite"` needs no extra service or `enabled` flag.
 
 2. **Feature enabled** - Set `security.rate_limiting.enabled: true` and/or `security.throttling.enabled: true`
 
-If Redis is disabled or unavailable, throttling fails open. Rate limiting uses an in-memory fixed-window fallback when Redis is disabled or Redis operations fail; if Redis initialization fails at request time, rate limiting fails open for that request.
+If either feature is enabled without a cache provider, ORBIT refuses to start. It also refuses to start if throttling is enabled and the cache can't be reached or the quota service can't be initialized. If the cache becomes unavailable while ORBIT is running, throttling fails open. Rate limiting uses an in-memory fixed-window fallback.
 
 ## Rate Limit Keys
 
@@ -499,12 +503,14 @@ Rate limiting and throttling handle Redis outages differently:
 
 | Condition | Behavior |
 |-----------|----------|
-| Redis disabled (`enabled: false`) | Rate limiting uses per-worker in-memory fixed-window fallback; throttling passes through |
+| Cache disabled in config | ORBIT refuses to start if rate limiting or throttling is enabled |
+| Cache unreachable at startup | ORBIT refuses to start if throttling is enabled; rate limiting alone uses per-worker in-memory fixed-window fallback |
 | Redis not yet initialized and init succeeds | Redis-backed fixed-window limiting continues |
-| Redis not yet initialized and init fails at request time | Rate limiting fails open for that request, logs warning |
+| Redis not yet initialized and init fails at request time | Rate limiting uses per-worker in-memory fixed-window fallback for that request, logs warning |
 | Redis connection error during operation | Rate limiting invalidates Lua script and uses per-worker in-memory fixed-window fallback |
 | Redis operation fails | Rate limiting invalidates Lua script and uses per-worker in-memory fixed-window fallback |
-| Quota service unavailable or errors | Throttling fails open, logs warning |
+| Quota service can't be initialized at startup | ORBIT refuses to start if throttling is enabled |
+| Quota check errors during operation | Throttling fails open, logs warning |
 
 The in-memory fallback is process-local. In multi-worker deployments, each worker has an independent counter, so the aggregate fallback ceiling can be up to `configured_limit * worker_count`. Keep Redis enabled for strict distributed enforcement.
 

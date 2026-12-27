@@ -301,9 +301,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if self._should_skip_rate_limit(request):
             return await call_next(request)
         
-        # Check if a cache service is available
+        # Check if a cache service is available, initializing it if needed
         cache_service = getattr(request.app.state, 'cache_service', None)
-        if not cache_service or not cache_service.enabled:
+        cache_available = bool(cache_service and cache_service.enabled)
+        if cache_available and not cache_service.initialized:
+            try:
+                await cache_service.initialize()
+            except Exception as e:  # noqa: BLE001 - cache-backend boundary, must fall back to in-memory limiting not crash the request
+                logger.warning(f"Failed to initialize cache service for rate limiting, using in-memory fallback: {e}")
+                cache_available = False
+
+        if not cache_available:
             # Cache service not available — use in-memory fallback instead of passing through
             client_ip = self._get_client_ip(request)
             allowed, remaining = self._fallback_limiter.is_allowed(
@@ -317,14 +325,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 )
             response = await call_next(request)
             return response
-
-        # Ensure the cache service is initialized
-        if not cache_service.initialized:
-            try:
-                await cache_service.initialize()
-            except Exception as e:  # noqa: BLE001 - cache-backend boundary, must not block the request pipeline on init failure
-                logger.warning(f"Failed to initialize cache service for rate limiting: {e}")
-                return await call_next(request)
 
         # Extract identifiers
         client_ip = self._get_client_ip(request)

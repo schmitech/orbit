@@ -72,6 +72,28 @@ The mock prints its expected reply time at startup; anything above that in your
 results is overhead from ORBIT, including retrieval. Adapters that need meaningful
 LLM output (e.g. to extract query parameters) won't behave realistically.
 
+The mock only replaces the adapter's own LLM. Other providers are still called, and
+may cost money or add latency: embeddings, rerankers, and the skill router. For a
+plain chat test, set `skill_routing.auto_detect: false` in the test server's config.
+
+`perf_server.yaml` is a ready-made ORBIT config for this setup: one chat adapter on
+the mock LLM, its own database and logs under `results/server/`, and rate limiting,
+quotas and skill routing turned off. From the project root:
+
+```bash
+python server/tests/perf/mock_llm.py
+python server/main.py --config server/tests/perf/perf_server.yaml
+```
+
+Then log in to that server, create an API key for the `perf-chat` adapter, and put it
+in a copy of `load_test_config.sample.json`.
+
+### 6. Warm-Up
+
+The first chat request after a server start can take much longer than the rest
+(13s against 1s in one run) while clients and indexes are set up. Use
+`--warmup 1` with `multi_user_load_test.py`, or it will distort the maximum and p99.
+
 ## 🧪 Test Scenarios
 
 ### Basic Load Testing (Locust)
@@ -253,6 +275,30 @@ python multi_user_load_test.py --config load_test_config.json --stages "10:60,50
 python multi_user_load_test.py --config load_test_config.json --adapters qa-sql,hr-db-chatbot --users 15
 ```
 
+#### Pass/fail checks and baselines
+
+```bash
+# Fail if p95 is over 3s, p95 time to first token is over 0.5s, or over 1% of requests fail
+python multi_user_load_test.py --config load_test_config.json --users 20 --stream --warmup 1 \
+  --max-p95 3 --max-ttft-p95 0.5 --max-error-rate 1
+
+# Fail if results are more than 20% worse than an earlier run
+python multi_user_load_test.py --config load_test_config.json --users 20 --stream --warmup 1 \
+  --baseline results/multi_user_load_<timestamp>.json --max-regression 20
+```
+
+Checks apply to the overall results, not to each stage. A baseline must come from a run
+with the same load settings, and should come from the same machine. `--max-regression`
+covers median and p95 latency, p95 time to first token, and requests/second; the error
+rate may rise by at most 1 percentage point. Latency changes under 10ms are ignored.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Passed |
+| 1 | A check failed, or no request succeeded |
+| 2 | Bad arguments, or a baseline that can't be compared |
+| 130 | Interrupted; partial results were saved |
+
 #### Reading the output
 
 Console output shows periodic status lines during the run, then an overall
@@ -261,8 +307,8 @@ latency, RPS per adapter) — so you can see whether one adapter degrades
 faster than others. With `--stages`, a **per-stage breakdown** shows the same
 metrics for each user count, leaving out requests sent while ramping up. When `--stream` is used, mean/p95 time-to-first-token is
 also reported. Results are written to `results/multi_user_load_<timestamp>.csv`
-(including `adapter`, `first_token_time` and `stage` columns) and a matching HTML
-report.
+(including `adapter`, `first_token_time` and `stage` columns), with matching HTML and JSON
+reports.
 
 Interrupting with Ctrl+C stops all workers and still generates a report from
 whatever results were collected.
@@ -613,7 +659,8 @@ Add performance tests to your CI/CD pipeline:
 - name: Run Performance Tests
   run: |
     cd server/tests/perf
-    python advanced_performance_test.py --scenario mixed --duration 300 --rps 20
+    python multi_user_load_test.py --config load_test_config.json --users 20 --duration 60 \
+      --stream --warmup 1 --max-p95 3 --max-error-rate 1
 ```
 
 ### Automated Monitoring

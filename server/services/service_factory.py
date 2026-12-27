@@ -426,7 +426,12 @@ class ServiceFactory:
             app.state.message_consumer = None
 
     async def _initialize_quota_service(self, app: FastAPI) -> None:
-        """Initialize Quota Service for rate throttling."""
+        """
+        Initialize Quota Service for rate throttling.
+
+        Raises if throttling is enabled but can't be enforced: the throttle
+        middleware lets every request through when there is no quota service.
+        """
         throttle_config = self.config.get('security', {}).get('throttling', {})
         throttle_enabled = is_true_value(throttle_config.get('enabled', False))
 
@@ -439,13 +444,11 @@ class ServiceFactory:
         # Throttling requires a cache service
         cache_service = getattr(app.state, 'cache_service', None)
         if not cache_service or not cache_service.enabled:
-            app.state.quota_service = None
-            app.state.quota_background_tasks = None
-            logger.warning(
-                "Cache is disabled - please enable caching (internal_services.cache.enabled) to use "
-                "quota/throttling enforcement. Throttling will be disabled."
+            raise RuntimeError(
+                "Refusing to start: throttling is enabled but its cache is not available. Check that the "
+                "cache provider (internal_services.cache) is enabled and reachable, or set "
+                "security.throttling.enabled to false to start without it."
             )
-            return
 
         try:
             from services.quota_service import QuotaService
@@ -472,10 +475,11 @@ class ServiceFactory:
 
             logger.info("Quota Service initialized successfully")
 
-        except Exception as e:  # noqa: BLE001 - quota service init must not crash startup; degrades to quota service disabled
-            logger.error(f"Failed to initialize Quota Service: {e!s}")
-            app.state.quota_service = None
-            app.state.quota_background_tasks = None
+        except Exception as e:
+            raise RuntimeError(
+                f"Refusing to start: throttling is enabled but its quota service could not be initialized: {e}. "
+                "Fix the error, or set security.throttling.enabled to false to start without it."
+            ) from e
     
     async def _initialize_chat_history_service(self, app: FastAPI) -> None:
         """Initialize Chat History Service."""

@@ -18,12 +18,18 @@ Usage:
     python multi_user_load_test.py --config load_test_config.json --users 20 --duration 120
     python multi_user_load_test.py --config load_test_config.json --stages "10:60,50:120,100:180"
     python multi_user_load_test.py --config load_test_config.json --users 20 --stream
+    python multi_user_load_test.py --config load_test_config.json --users 20 --max-p95 2 --max-error-rate 1
+    python multi_user_load_test.py --config load_test_config.json --users 20 --baseline baseline.json
+
+Exit codes: 0 = passed, 1 = a check failed or no request succeeded,
+2 = bad arguments, 130 = interrupted.
 """
 
 import argparse
 import asyncio
 import json
 import random
+import sys
 import time
 from datetime import datetime, UTC
 from pathlib import Path
@@ -34,6 +40,11 @@ import aiohttp
 from advanced_performance_test import (
     PerformanceMetrics, TestResult, chat_response_error, describe_exception, print_warnings,
 )
+
+
+# Baseline comparison ignores latency changes smaller than this: on fast
+# requests, a few milliseconds of noise can be a large percentage.
+MIN_LATENCY_CHANGE = 0.01
 
 
 def safe_int(value: Optional[str]) -> Optional[int]:
@@ -279,6 +290,96 @@ def per_stage_summaries(metrics: PerformanceMetrics, schedule: list[tuple]) -> l
     return summaries
 
 
+async def warm_up(config: dict[str, Any], args: argparse.Namespace):
+    """Send requests to each adapter, one at a time, and leave them out of the results."""
+    print(f"Warming up: {args.warmup} request(s) per adapter")
+    async with aiohttp.ClientSession() as session:
+        for adapter in config["adapters"]:
+            for i in range(args.warmup):
+                prompt = random.choice(adapter.get("prompts") or config["default_prompts"])
+                result = await send_chat_request(
+                    session, config["host"], config["endpoint"], adapter, prompt, args.stream,
+                    max(args.timeout, 60), f"perf_warmup_{int(time.time())}_{i}"
+                )
+                outcome = "ok" if result.success else f"FAILED: {result.error_message}"
+                print(f"  [{adapter['id']}] {result.response_time:.3f}s {outcome}")
+    print()
+
+
+def load_settings(config: dict[str, Any], args: argparse.Namespace, stages: list[tuple]) -> dict[str, Any]:
+    """The settings that must match for two runs to be comparable."""
+    return {
+        "endpoint": config["endpoint"],
+        "adapters": sorted(a["id"] for a in config["adapters"]),
+        "stages": [list(stage) for stage in stages],
+        "spawn_rate": args.spawn_rate,
+        "stream": args.stream,
+        "timeout": args.timeout,
+        "think_time": [args.think_time_min, args.think_time_max],
+    }
+
+
+def load_baseline(path: Path, settings: dict[str, Any]) -> dict[str, Any]:
+    """Read the summary of an earlier run's JSON results. Raises ValueError if it can't be compared."""
+    try:
+        data = json.loads(path.read_text())
+        summary, baseline_settings = data["summary"], data["settings"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"cannot read baseline {path}: {describe_exception(e)}") from e
+    different = [f"{k} (baseline {baseline_settings.get(k)}, now {v})"
+                 for k, v in settings.items() if baseline_settings.get(k) != v]
+    if different:
+        raise ValueError(f"baseline used different settings: {'; '.join(different)}")
+    if data.get("interrupted") or not summary.get("successful_requests"):
+        raise ValueError(f"baseline {path} was interrupted or had no successful requests")
+    return summary
+
+
+def error_rate(summary: dict[str, Any]) -> float:
+    """Percentage of requests that didn't succeed, 429s included."""
+    return 100 - summary["success_rate"]
+
+
+def evaluate_checks(summary: dict[str, Any], args: argparse.Namespace,
+                    baseline: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compare overall results with the limits and the baseline."""
+    if not summary.get("successful_requests"):
+        return [{"name": "successful requests", "passed": False, "detail": "no request succeeded"}]
+
+    checks = []
+
+    def check(name: str, passed: bool, detail: str):
+        checks.append({"name": name, "passed": passed, "detail": detail})
+
+    p95 = summary["response_time_stats"]["p95"]
+    if args.max_p95 is not None:
+        check("p95 latency", p95 <= args.max_p95, f"{p95:.3f}s, limit {args.max_p95:g}s")
+    if args.max_ttft_p95 is not None:
+        ttft = summary["first_token_stats"]["p95"]
+        check("p95 time to first token", ttft <= args.max_ttft_p95, f"{ttft:.3f}s, limit {args.max_ttft_p95:g}s")
+    if args.max_error_rate is not None:
+        rate = error_rate(summary)
+        check("error rate", rate <= args.max_error_rate, f"{rate:.2f}%, limit {args.max_error_rate:g}%")
+
+    if baseline:
+        allowed = args.max_regression / 100
+        latencies = [("median latency", "response_time_stats", "median"),
+                     ("p95 latency", "response_time_stats", "p95"),
+                     ("p95 time to first token", "first_token_stats", "p95")]
+        for name, group, key in latencies:
+            if not baseline[group]:
+                continue
+            old, new = baseline[group][key], summary[group][key]
+            check(f"{name} vs baseline", new - old <= max(old * allowed, MIN_LATENCY_CHANGE),
+                  f"{old:.3f}s -> {new:.3f}s ({(new - old) / old * 100:+.1f}%)")
+        old, new = baseline["requests_per_second"], summary["requests_per_second"]
+        check("requests/second vs baseline", new >= old * (1 - allowed),
+              f"{old:.2f} -> {new:.2f} ({(new - old) / old * 100:+.1f}%)")
+        old, new = error_rate(baseline), error_rate(summary)
+        check("error rate vs baseline", new - old <= 1, f"{old:.2f}% -> {new:.2f}% (at most +1 point)")
+    return checks
+
+
 async def run_load_test(config: dict[str, Any], args: argparse.Namespace,
                          schedule: list[tuple]) -> PerformanceMetrics:
     max_users = max(target for *_, target in schedule)
@@ -316,6 +417,7 @@ async def run_load_test(config: dict[str, Any], args: argparse.Namespace,
             await asyncio.gather(*workers)
         except asyncio.CancelledError:
             # asyncio.run() turns Ctrl+C into a cancellation of this task.
+            metrics.interrupted = True
             print("\nInterrupted — stopping and generating report from partial results...")
             for worker in workers:
                 worker.cancel()
@@ -375,13 +477,10 @@ def print_report(metrics: PerformanceMetrics, adapter_summaries: dict[str, dict[
                   f"{s['requests_per_second']:>7.2f}")
 
     if stream:
-        ttft_values = [r.first_token_time for r in metrics.results if r.first_token_time is not None and r.success]
-        if ttft_values:
-            ttft_sorted = sorted(ttft_values)
-            mean_ttft = sum(ttft_values) / len(ttft_values)
-            p95_ttft = ttft_sorted[int(0.95 * (len(ttft_sorted) - 1))]
-            print(f"\nTime to First Token: mean={mean_ttft:.3f}s p95={p95_ttft:.3f}s "
-                  f"(n={len(ttft_values)})")
+        ttft = summary.get("first_token_stats")
+        if ttft:
+            print(f"\nTime to First Token: mean={ttft['mean']:.3f}s p95={ttft['p95']:.3f}s "
+                  f"(n={summary['successful_requests']})")
 
     print_warnings(summary, metrics.results)
 
@@ -477,7 +576,7 @@ def generate_html_report(summary: dict[str, Any], adapter_summaries: dict[str, d
 """
 
 
-async def main_async():
+async def main_async() -> int:
     parser = argparse.ArgumentParser(description="Multi-user load test for Orbit Inference Server")
     parser.add_argument("--config", default="load_test_config.json", help="Path to load test config JSON")
     parser.add_argument("--host", help="Override host from config")
@@ -496,11 +595,35 @@ async def main_async():
     parser.add_argument("--think-time-min", type=float, default=0.5, help="Minimum think time between a user's requests")
     parser.add_argument("--think-time-max", type=float, default=3.0, help="Maximum think time between a user's requests")
     parser.add_argument("--status-interval", type=float, default=5.0, help="Console status print interval in seconds")
-    parser.add_argument("--output", default="results", help="Output directory for CSV/HTML reports")
+    parser.add_argument("--output", default="results", help="Output directory for CSV/HTML/JSON reports")
+    parser.add_argument("--warmup", type=int, default=0, metavar="N",
+                        help="Send N requests per adapter before measuring, to leave out cold starts")
+    checks_group = parser.add_argument_group("checks", "Exit with code 1 if the overall results break a limit")
+    checks_group.add_argument("--max-p95", type=float, metavar="SECONDS", help="Highest allowed p95 response time")
+    checks_group.add_argument("--max-ttft-p95", type=float, metavar="SECONDS",
+                              help="Highest allowed p95 time to first token (needs --stream)")
+    checks_group.add_argument("--max-error-rate", type=float, metavar="PERCENT",
+                              help="Highest allowed percentage of unsuccessful requests, 429s included")
+    checks_group.add_argument("--baseline", type=Path, metavar="JSON",
+                              help="JSON results of an earlier run with the same settings, to compare with")
+    checks_group.add_argument("--max-regression", type=float, default=20.0, metavar="PERCENT",
+                              help="How much worse than the baseline latency and requests/second may be (default: 20)")
     args = parser.parse_args()
+    if args.max_ttft_p95 is not None and not args.stream:
+        parser.error("--max-ttft-p95 needs --stream")
 
     adapter_subset = [a.strip() for a in args.adapters.split(",")] if args.adapters else None
     config = load_config(Path(args.config), args.host, args.endpoint, adapter_subset)
+
+    stages = parse_stages(args.stages) if args.stages else [(args.users, args.duration)]
+    schedule = build_stage_schedule(stages, args.spawn_rate)
+    settings = load_settings(config, args, stages)
+    baseline = None
+    if args.baseline:
+        try:
+            baseline = load_baseline(args.baseline, settings)
+        except ValueError as e:
+            parser.error(str(e))
 
     print("Starting multi-user load test")
     print(f"Target: {config['host']}{config['endpoint']}")
@@ -511,12 +634,19 @@ async def main_async():
         print(f"Users: {args.users}  Spawn rate: {args.spawn_rate}/s  Duration: {args.duration}s")
     print(f"Streaming: {args.stream}\n")
 
-    stages = parse_stages(args.stages) if args.stages else [(args.users, args.duration)]
-    schedule = build_stage_schedule(stages, args.spawn_rate)
+    if args.warmup:
+        await warm_up(config, args)
     metrics = await run_load_test(config, args, schedule)
     adapter_summaries = per_adapter_summaries(metrics)
     stage_summaries = per_stage_summaries(metrics, schedule) if args.stages else []
     print_report(metrics, adapter_summaries, stage_summaries, args.stream)
+
+    summary = metrics.get_summary()
+    checks = evaluate_checks(summary, args, baseline)
+    if checks:
+        print("\nChecks:")
+        for c in checks:
+            print(f"  {'PASS' if c['passed'] else 'FAIL'}  {c['name']}: {c['detail']}")
 
     output_dir = Path(args.output)
     output_dir.mkdir(exist_ok=True, parents=True)
@@ -525,15 +655,30 @@ async def main_async():
     csv_file = output_dir / f"multi_user_load_{timestamp}.csv"
     html_file = output_dir / f"multi_user_load_{timestamp}.html"
 
-    metrics.export_csv(str(csv_file))
-    with open(html_file, "w") as f:
-        f.write(generate_html_report(metrics.get_summary(), adapter_summaries, stage_summaries, args, timestamp))
+    json_file = output_dir / f"multi_user_load_{timestamp}.json"
 
-    print(f"\nResults exported to:\n  CSV:  {csv_file}\n  HTML: {html_file}")
+    metrics.export_csv(str(csv_file))
+    json_file.write_text(json.dumps({
+        "timestamp": timestamp,
+        "host": config["host"],
+        "settings": settings,
+        "interrupted": metrics.interrupted,
+        "summary": summary,
+        "adapters": adapter_summaries,
+        "stages": stage_summaries,
+        "checks": checks,
+    }, indent=2))
+    with open(html_file, "w") as f:
+        f.write(generate_html_report(summary, adapter_summaries, stage_summaries, args, timestamp))
+
+    print(f"\nResults exported to:\n  CSV:  {csv_file}\n  HTML: {html_file}\n  JSON: {json_file}")
+    if metrics.interrupted:
+        return 130
+    return 0 if all(c["passed"] for c in checks) else 1
 
 
 def main():
-    asyncio.run(main_async())
+    sys.exit(asyncio.run(main_async()))
 
 
 if __name__ == "__main__":

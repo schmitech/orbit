@@ -11,25 +11,49 @@ This module handles all middleware setup and configuration, including:
 
 import time
 import logging
+from contextlib import contextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from typing import Any
 
+from utils.config_utils import is_true_value
 from utils.ip_utils import extract_ip, parse_trusted_networks
 
 _logger = logging.getLogger(__name__)
 
 
-def _cache_provider_enabled(config: dict[str, Any]) -> bool:
-    """True if the master switch and the configured cache provider's own flag are both on."""
+@contextmanager
+def _required_for_startup(feature: str, setting: str | None = None):
+    """
+    Stop startup if a security middleware can't be loaded.
+
+    Running without a protection the config says is on is worse than not
+    starting: the only sign would be a line in the log.
+    """
+    try:
+        yield
+    except Exception as e:
+        hint = f" Fix the error, or set {setting} to false to start without it." if setting else ""
+        raise RuntimeError(f"Refusing to start: {feature} could not be loaded: {e}.{hint}") from e
+
+
+def _require_cache(config: dict[str, Any], feature: str, setting: str) -> None:
+    """Stop startup if `feature` is enabled but the cache it needs is not."""
     from services.cache_backends import get_provider_config, is_cache_master_enabled, is_provider_enabled
 
-    if not is_cache_master_enabled(config):
-        return False
     provider_name, provider_config = get_provider_config(config)
-    return is_provider_enabled(provider_name, provider_config)
+    if not is_cache_master_enabled(config):
+        cache_setting = "internal_services.cache.enabled"
+    elif not is_provider_enabled(provider_name, provider_config):
+        cache_setting = f"internal_services.{provider_name}.enabled"
+    else:
+        return
+    raise RuntimeError(
+        f"Refusing to start: {feature} is enabled but needs a cache, and {cache_setting} is not true. "
+        f"Enable the cache, or set {setting} to false to start without it."
+    )
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -165,16 +189,13 @@ class MiddlewareConfigurator:
         provider) — enforcement itself stays off unless
         auth.admin_ip_allowlist.enabled is true, checked per-request against
         AuthService.admin_ip_allowlist so a runtime rule change or config
-        reload takes effect without restarting the middleware stack.
+        reload takes effect without restarting the middleware stack. For the
+        same reason, startup fails if it can't be loaded, even when it is off.
         """
-        try:
-            from server.middleware.admin_ip_allowlist_middleware import AdminIpAllowlistMiddleware
+        with _required_for_startup("admin IP allowlist"):
+            from middleware.admin_ip_allowlist_middleware import AdminIpAllowlistMiddleware
             app.add_middleware(AdminIpAllowlistMiddleware, config=config)
-            _logger.debug("Admin IP allowlist middleware configured successfully")
-        except ImportError as e:
-            _logger.warning(f"AdminIpAllowlistMiddleware not available - admin IP allowlisting disabled: {e}")
-        except Exception as e:  # noqa: BLE001 - middleware registration at startup must degrade gracefully, not crash app boot
-            _logger.warning(f"Failed to configure admin IP allowlist middleware: {e}")
+        _logger.debug("Admin IP allowlist middleware configured successfully")
 
     @staticmethod
     def _configure_admin_audit_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -189,18 +210,14 @@ class MiddlewareConfigurator:
         audit_cfg = config.get('internal_services', {}).get('audit', {}) or {}
         admin_cfg = audit_cfg.get('admin_events', {}) or {}
 
-        if not audit_cfg.get('enabled', False) or not admin_cfg.get('enabled', False):
+        if not is_true_value(audit_cfg.get('enabled', False)) or not is_true_value(admin_cfg.get('enabled', False)):
             _logger.debug("Admin audit middleware is disabled in configuration")
             return
 
-        try:
-            from server.middleware.admin_audit_middleware import AdminAuditMiddleware
+        with _required_for_startup("admin audit logging", "internal_services.audit.admin_events.enabled"):
+            from middleware.admin_audit_middleware import AdminAuditMiddleware
             app.add_middleware(AdminAuditMiddleware, config=config)
-            _logger.debug("Admin audit middleware configured successfully")
-        except ImportError as e:
-            _logger.warning(f"AdminAuditMiddleware not available - admin audit disabled: {e}")
-        except Exception as e:  # noqa: BLE001 - middleware registration at startup must degrade gracefully, not crash app boot
-            _logger.warning(f"Failed to configure admin audit middleware: {e}")
+        _logger.debug("Admin audit middleware configured successfully")
 
     @staticmethod
     def _configure_security_headers_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -354,7 +371,7 @@ class MiddlewareConfigurator:
     def _configure_metrics_middleware(app: FastAPI) -> None:
         """Configure metrics middleware for monitoring requests."""
         try:
-            from server.middleware.metrics_middleware import MetricsMiddleware
+            from middleware.metrics_middleware import MetricsMiddleware
             app.add_middleware(MetricsMiddleware)
             _logger.debug("Metrics middleware configured successfully")
         except ImportError:
@@ -367,31 +384,22 @@ class MiddlewareConfigurator:
         """
         Configure rate limiting middleware for abuse prevention.
 
-        Only active when security.rate_limiting.enabled is true and a cache
-        provider is enabled (internal_services.cache).
+        Only active when security.rate_limiting.enabled is true. Startup then
+        fails unless a cache provider is enabled (internal_services.cache).
         """
         security_config = config.get('security', {}) or {}
         rate_limit_config = security_config.get('rate_limiting', {}) or {}
 
-        if not rate_limit_config.get('enabled', False):
+        if not is_true_value(rate_limit_config.get('enabled', False)):
             _logger.debug("Rate limiting middleware is disabled in configuration")
             return
 
-        if not _cache_provider_enabled(config):
-            _logger.warning(
-                "Cache is disabled - please enable caching (internal_services.cache.enabled) to use "
-                "rate limiting. Middleware will not be active."
-            )
-            return
+        _require_cache(config, "rate limiting", "security.rate_limiting.enabled")
 
-        try:
-            from server.middleware.rate_limit_middleware import RateLimitMiddleware
+        with _required_for_startup("rate limiting", "security.rate_limiting.enabled"):
+            from middleware.rate_limit_middleware import RateLimitMiddleware
             app.add_middleware(RateLimitMiddleware, config=config)
-            _logger.debug("Rate limiting middleware configured successfully")
-        except ImportError as e:
-            _logger.warning(f"RateLimitMiddleware not available - rate limiting disabled: {e}")
-        except Exception as e:  # noqa: BLE001 - middleware registration at startup must degrade gracefully, not crash app boot
-            _logger.warning(f"Failed to configure rate limit middleware: {e}")
+        _logger.debug("Rate limiting middleware configured successfully")
 
     @staticmethod
     def _configure_admin_rate_limit_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -409,18 +417,14 @@ class MiddlewareConfigurator:
         security_config = config.get('security', {}) or {}
         admin_config = security_config.get('admin_rate_limiting', {}) or {}
 
-        if not admin_config.get('enabled', True):
+        if not is_true_value(admin_config.get('enabled', True)):
             _logger.debug("Admin rate limiting middleware is disabled in configuration")
             return
 
-        try:
-            from server.middleware.rate_limit_middleware import AdminRateLimitMiddleware
+        with _required_for_startup("admin rate limiting", "security.admin_rate_limiting.enabled"):
+            from middleware.rate_limit_middleware import AdminRateLimitMiddleware
             app.add_middleware(AdminRateLimitMiddleware, config=config)
-            _logger.debug("Admin rate limiting middleware configured successfully")
-        except ImportError as e:
-            _logger.warning(f"AdminRateLimitMiddleware not available - admin rate limiting disabled: {e}")
-        except Exception as e:  # noqa: BLE001 - middleware registration at startup must degrade gracefully, not crash app boot
-            _logger.warning(f"Failed to configure admin rate limit middleware: {e}")
+        _logger.debug("Admin rate limiting middleware configured successfully")
 
     @staticmethod
     def _configure_throttle_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -428,30 +432,22 @@ class MiddlewareConfigurator:
         Configure throttle middleware for quota-based request delays.
 
         Executes before rate limiting. Only active when security.throttling.enabled
-        is true and a cache provider is enabled (internal_services.cache).
+        is true. Startup then fails unless a cache provider is enabled
+        (internal_services.cache).
         """
         security_config = config.get('security', {}) or {}
         throttle_config = security_config.get('throttling', {}) or {}
 
-        if not throttle_config.get('enabled', False):
+        if not is_true_value(throttle_config.get('enabled', False)):
             _logger.debug("Throttle middleware is disabled in configuration")
             return
 
-        if not _cache_provider_enabled(config):
-            _logger.warning(
-                "Cache is disabled - please enable caching (internal_services.cache.enabled) to use "
-                "throttling. Middleware will not be active."
-            )
-            return
+        _require_cache(config, "throttling", "security.throttling.enabled")
 
-        try:
-            from server.middleware.throttle_middleware import ThrottleMiddleware
+        with _required_for_startup("throttling", "security.throttling.enabled"):
+            from middleware.throttle_middleware import ThrottleMiddleware
             app.add_middleware(ThrottleMiddleware, config=config)
-            _logger.debug("Throttle middleware configured successfully")
-        except ImportError as e:
-            _logger.warning(f"ThrottleMiddleware not available - throttling disabled: {e}")
-        except Exception as e:  # noqa: BLE001 - middleware registration at startup must degrade gracefully, not crash app boot
-            _logger.warning(f"Failed to configure throttle middleware: {e}")
+        _logger.debug("Throttle middleware configured successfully")
 
     @staticmethod
     def _configure_compression_middleware(app: FastAPI, config: dict[str, Any]) -> None:
@@ -468,7 +464,7 @@ class MiddlewareConfigurator:
             return
 
         try:
-            from server.middleware.compression_middleware import SelectiveGZipMiddleware
+            from middleware.compression_middleware import SelectiveGZipMiddleware
 
             minimum_size = compression_config.get('minimum_size', 2048)
             excluded_paths = compression_config.get('excluded_paths', [
@@ -503,7 +499,7 @@ class MiddlewareConfigurator:
             return
 
         try:
-            from server.middleware.etag_middleware import ETagMiddleware
+            from middleware.etag_middleware import ETagMiddleware
             excluded_paths = etag_config.get('excluded_paths', ['/v1/chat', '/ws', '/mcp'])
             app.add_middleware(ETagMiddleware, excluded_paths=excluded_paths)
             _logger.debug(f"ETag caching middleware configured (excluded: {excluded_paths})")

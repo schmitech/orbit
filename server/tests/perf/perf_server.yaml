@@ -1,0 +1,125 @@
+# Standalone ORBIT config for load testing with mock_llm.py.
+#
+# Uses its own database, cache and logs under server/tests/perf/results/server/
+# (gitignored), and calls no external services. Start it from the repo root:
+#   python server/tests/perf/mock_llm.py
+#   python server/main.py --config server/tests/perf/perf_server.yaml
+#
+# The performance, fault_tolerance and audit settings match config/config.yaml.
+# Rate limiting, quotas and skill routing are off: they would limit or distort
+# the load.
+
+general:
+  port: 3000
+  session_id:
+    header_name: "X-Session-ID"
+    required: true
+  inference_provider: "lmstudio"
+
+inference:
+  lmstudio:
+    enabled: true
+    api_key: "mock"
+    base_url: "http://127.0.0.1:1234/v1"
+    model: "mock-llm"
+    context_window: 32768
+    temperature: 0.7
+    top_p: 0.9
+    max_tokens: 4096
+    stream: true
+
+adapters:
+  - name: "perf-chat"
+    enabled: true
+    type: "passthrough"
+    datasource: "none"
+    adapter: "conversational"
+    implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+    inference_provider: "lmstudio"
+
+performance:
+  workers: 1
+  keep_alive_timeout: 30
+  thread_pools:
+    io_workers: 50
+    cpu_workers: 30
+    inference_workers: 20
+    embedding_workers: 15
+    db_workers: 25
+
+fault_tolerance:
+  circuit_breaker:
+    failure_threshold: 5
+    recovery_timeout: 30
+    success_threshold: 3
+    max_recovery_timeout: 300.0
+    enable_exponential_backoff: true
+    max_half_open_calls: 1
+  execution:
+    strategy: "all"
+    timeout: 35
+    max_retries: 3
+    retry_delay: 1
+
+auth:
+  default_admin_username: admin
+  default_admin_password: ${ORBIT_DEFAULT_ADMIN_PASSWORD}
+
+api_keys:
+  header_name: "X-API-Key"
+  prefix: "orbit_"
+
+logging:
+  level: "WARNING"
+  handlers:
+    file:
+      enabled: true
+      directory: "server/tests/perf/results/server/logs"
+      filename: "orbit.log"
+      max_size_mb: 10
+      backup_count: 3
+      rotation: "midnight"
+      format: "text"
+    console:
+      enabled: false
+
+internal_services:
+  backend:
+    type: "sqlite"
+    sqlite:
+      database_path: "server/tests/perf/results/server/orbit.db"
+  audit:
+    enabled: true
+    storage_backend: "database"
+    collection_name: "audit_logs"
+    compress_responses: true
+  cache:
+    enabled: true
+    provider: "sqlite"
+    clear_cache_on_startup: true
+  sqlite_cache:
+    database_path: "server/tests/perf/results/server/orbit_cache.db"
+    ttl: 3600
+
+chat_history:
+  enabled: true
+  collection_name: "chat_history"
+  store_metadata: true
+
+embedding:
+  enabled: false
+
+language_detection:
+  enabled: false
+
+skill_routing:
+  auto_detect: false
+
+files:
+  storage_root: "server/tests/perf/results/server/uploads"
+
+security:
+  rate_limiting:
+    enabled: false
+  throttling:
+    enabled: false
