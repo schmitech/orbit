@@ -2,13 +2,15 @@
 Alert Dispatcher
 ================
 
-Sends the stored alerts that are due and records what happened. Nothing runs it
-yet; see docs/roadmap/cost-alerts-and-notifications.md.
+Sends the stored alerts that are due and records what happened.
+CostAlertScheduler calls it regularly.
 """
 
+import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from services.alert_delivery_store import AlertDeliveryStore, Delivery
 from services.notification_transports import SendResult, WebhookTransport
@@ -46,12 +48,35 @@ class AlertDispatcher:
 
         Raises DatabaseOperationError when the store fails. An alert that was sent
         but couldn't be marked is sent again later, with the same Idempotency-Key.
+
+        When cancelled, only a request to a receiver is cut short. Claiming and
+        storing a result are completed first: otherwise the attempt would count
+        without having been made, and the last one would be lost.
         """
         claimed = 0
-        while delivery := await self._store.claim(self._now(), self._lease):
+        while delivery := await self._claim():
             claimed += 1
             await self._send(delivery)
         return claimed
+
+    async def _claim(self) -> Delivery | None:
+        claiming = asyncio.ensure_future(self._store.claim(self._now(), self._lease))
+        try:
+            return await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            if delivery := await self._finish(claiming):
+                await self._finish(self._store.release(delivery, self._now()))
+            raise
+
+    @staticmethod
+    async def _finish(work: Awaitable[Any]) -> Any:
+        """Complete database work while being cancelled. An error is only logged:
+        raised, it would replace the cancellation and the server would not stop."""
+        try:
+            return await work
+        except Exception:
+            logger.exception("Cost alerts: the database failed during shutdown; the alert is sent again later if needed")
+            return None
 
     async def _send(self, delivery: Delivery) -> None:
         transport = self._transports.get(delivery.transport)
@@ -61,8 +86,21 @@ class AlertDispatcher:
             # Only when the worker of the last attempt crashed.
             result = SendResult(error="no attempts left")
         else:
-            result = await transport.send(delivery.id, delivery.payload, self._now())
+            try:
+                result = await transport.send(delivery.id, delivery.payload, self._now())
+            except asyncio.CancelledError:
+                # The server is stopping: release the alert instead of waiting for the lease to end.
+                await self._finish(self._store.release(delivery, self._now()))
+                raise
 
+        recording = asyncio.ensure_future(self._record(delivery, transport, result))
+        try:
+            await asyncio.shield(recording)
+        except asyncio.CancelledError:
+            await self._finish(recording)
+            raise
+
+    async def _record(self, delivery: Delivery, transport: WebhookTransport | None, result: SendResult) -> None:
         now = self._now()
         if result.error is None:
             if not await self._store.mark_delivered(delivery, result.status, now):

@@ -349,9 +349,9 @@ cost_alerts:
   `GET /admin/observability/usage?group_by=api_key`: an id, or the masked value
   if the key has no id yet. Once a key has an id, its masked value may match
   nothing.
-- **Nothing is sent and nothing is blocked.** The spend is calculated when the
-  endpoint is called, with the same query as the Costs tab. Alerts are planned in
-  `docs/roadmap/cost-alerts-and-notifications.md`.
+- **Nothing is blocked.** The spend is calculated when the endpoint is called, with
+  the same query as the Costs tab. To be told about it, see
+  [Cost alerts](#cost-alerts).
 - **An `api_key` budget on Elasticsearch** has `status: "error"` when the index
   holds more than 10,000 different masked keys, because older rows of the key
   could be missed.
@@ -362,6 +362,86 @@ cost_alerts:
   clock changes, the hour that repeats in autumn can't be told apart, which
   matters only for a period that begins or ends in it. A server in UTC has no
   such hour.
+
+## Cost alerts
+
+A budget with `transports` also sends a webhook when its spend passes a
+threshold. Set the two environment variables, name the transport in the rule and
+restart the server:
+
+```yaml
+cost_alerts:
+  enabled: true
+  evaluation_interval_seconds: 60      # 10 to 86400
+  rules:
+    - id: "monthly-total"
+      period: "month"
+      budget_usd: 500
+      thresholds_percent: [80, 100, 120]
+      transports: ["operations"]
+
+notifications:
+  transports:
+    operations:
+      type: "webhook"
+      url: ${ORBIT_COST_ALERT_WEBHOOK_URL:-}
+      signing_secret: ${ORBIT_COST_ALERT_WEBHOOK_SECRET:-}   # at least 16 characters
+      timeout_seconds: 10              # 1 to 60
+      max_attempts: 5                  # 1 to 20
+      allow_insecure_http: false
+      allow_private_network: false
+```
+
+The receiver gets a `POST` with this body:
+
+```json
+{
+  "version": 1, "type": "cost_budget.threshold_passed",
+  "rule_id": "monthly-total", "evaluated_at": "2026-11-20T12:00:00+00:00",
+  "period": "month", "timezone": "UTC",
+  "period_start": "2026-11-01T00:00:00+00:00", "period_end": "2026-12-01T00:00:00+00:00",
+  "filters": {}, "budget_usd": 500.0, "spend_usd": 610.0, "percent_used": 122.0,
+  "thresholds_passed": [80.0, 100.0, 120.0], "threshold_percent": 120.0,
+  "requests": 6, "requests_without_price": 3, "is_lower_bound": true,
+  "delivery_id": "…", "event_id": "…"
+}
+```
+
+The format is ORBIT's own. Slack, Teams and similar services expect another one, so
+they need something in between that translates it.
+
+**Check the signature.** Anyone who knows the URL can send to it. The header
+`X-Orbit-Signature` is an HMAC-SHA256 of the header `X-Orbit-Timestamp`, a dot and
+the exact body:
+
+```python
+expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+valid = hmac.compare_digest(expected, signature) and abs(time.time() - int(timestamp)) < 300
+```
+
+- **Once per threshold and period**, also with several workers and after a restart.
+  If several are passed between two checks, only the highest is sent;
+  `thresholds_passed` lists all of them. Changing `budget_usd` doesn't send a
+  threshold again in the same period; giving the rule a new `id` does.
+- **An alert can arrive twice**, for example when the server stops right after
+  sending it. Ignore an `Idempotency-Key` header that you have already seen.
+- **It isn't a spending limit.** Spend can go past a budget before the alert
+  arrives: it is checked every `evaluation_interval_seconds` and sent within about
+  15 seconds after that. A period that ends while the server is running is
+  checked once more, as soon as its spend can be read; one that ends while the
+  server is stopped is not.
+- **Answer with 2xx.** Network errors, timeouts, 408, 429 and 5xx are tried again
+  after 30 seconds, then after twice as long each time, or after `Retry-After`; at
+  most an hour. Other answers, redirects included, are final. The server log says
+  when an alert is given up.
+- **Addresses.** `https://` and a public address are required unless
+  `allow_insecure_http` or `allow_private_network` is set. Cloud metadata addresses
+  and `security.ssrf_denylist` are always refused. `HTTPS_PROXY` is not used.
+- **Load.** Each worker process reads the spend of every budget that has
+  `transports` at every check. With many budgets or a large audit log, use a longer
+  interval.
+- **Records.** Alerts are kept in the table `cost_alert_deliveries` with their state
+  and last error. Alerts need the audit log and pricing, like budgets.
 
 ## Media services: image/video/audio/vision/OCR
 

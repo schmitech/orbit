@@ -298,13 +298,27 @@ class TestTransports:
 class TestStartup:
 
     @pytest.mark.unit
-    def test_startup_says_that_alerts_are_not_sent_yet(self, caplog):
+    @pytest.mark.asyncio
+    async def test_alerts_start_only_with_transports_audit_and_database(self, caplog):
         factory = ServiceFactory.__new__(ServiceFactory)
-        for config, warns in ((_config(RULE), False), (_with_transport(), True)):
+        for config, audit, database, starts, warning in (
+            (_config(RULE), object(), object(), False, ""),
+            (_with_transport(), None, object(), False, "cannot be evaluated"),
+            (_with_transport(), object(), None, False, "cannot be sent"),
+            (_with_transport(), object(), object(), True, ""),
+        ):
             caplog.clear()
             factory.config = config
-            factory._initialize_cost_alert_service(SimpleNamespace(state=SimpleNamespace(audit_service=object())))
-            assert ("Cost alerts are not sent yet" in caplog.text) is warns
+            state = SimpleNamespace(audit_service=audit, database_service=database)
+            before = asyncio.all_tasks()
+            factory._initialize_cost_alert_service(SimpleNamespace(state=state))
+            assert (state.cost_alert_scheduler is not None) is starts
+            assert len(asyncio.all_tasks() - before) == (2 if starts else 0)
+            assert warning in caplog.text if warning else "cannot be" not in caplog.text
+            assert "t0ken" not in caplog.text and "s3cret" not in caplog.text
+            if starts:
+                await state.cost_alert_scheduler.stop()
+            assert asyncio.all_tasks() == before
 
     @pytest.mark.unit
     @pytest.mark.parametrize("directory", ["config", "install/default-config"])

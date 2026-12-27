@@ -3,11 +3,11 @@
 ## [2.5.0] - Unreleased
 
 ### Core Features
-- **Cost budgets**: set daily, weekly or monthly budgets in `config/notifications.yaml`, for all requests or for one provider, model, adapter, user or API key, and see the spend and the thresholds passed at `GET /admin/observability/budgets`. Off by default; nothing is sent or blocked. [Cost budgets](docs/token-usage-and-cost-tracking.md#cost-budgets) ([#513](https://github.com/schmitech/orbit/pull/513))
+- **Cost budgets**: set daily, weekly or monthly budgets in `config/notifications.yaml`, for all requests or for one provider, model, adapter, user or API key, and see the spend and the thresholds passed at `GET /admin/observability/budgets`. Off by default; no request is blocked. [Cost budgets](docs/token-usage-and-cost-tracking.md#cost-budgets) ([#513](https://github.com/schmitech/orbit/pull/513))
   - If you keep your own `config.yaml`, add `"notifications.yaml"` to its `import:` list.
-- **Webhook alerts for cost budgets (in progress, not sent yet)**: the settings, storage and delivery are in place, but nothing starts them, so a budget with `transports` only logs a warning at startup. [Plan](docs/roadmap/cost-alerts-and-notifications.md)
-  - **Settings**: webhooks go under `notifications.transports` in `config/notifications.yaml`, and a budget names the ones it uses in `transports`. Invalid settings of a webhook in use stop startup, including a malformed `security.ssrf_denylist`.
-  - **Delivery**: alerts are signed with HMAC-SHA256 and retried after temporary failures. Each threshold alerts once per period, also with several workers. They are stored in a new table, `cost_alert_deliveries`, created at startup.
+- **Webhook alerts for cost budgets**: a budget with `transports` sends a webhook when its spend passes a threshold, once per threshold and period, also with several workers. Off by default. [Cost alerts](docs/token-usage-and-cost-tracking.md#cost-alerts)
+  - **Settings**: webhooks go under `notifications.transports` in `config/notifications.yaml`. `cost_alerts.evaluation_interval_seconds` sets how often the spend is checked. Invalid settings of a webhook in use stop startup, including a malformed `security.ssrf_denylist`.
+  - **Delivery**: alerts are signed with HMAC-SHA256 and retried after temporary failures. They are stored in a new table, `cost_alert_deliveries`, created at startup.
   - **Security**: webhooks need HTTPS and a public address unless `allow_insecure_http` or `allow_private_network` is set. Cloud metadata addresses and `security.ssrf_denylist` are always refused, and redirects and proxies are not used.
 
 ### Improvements

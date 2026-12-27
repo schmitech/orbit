@@ -410,6 +410,14 @@ class InferenceServer:
             except Exception as e:  # noqa: BLE001 - shutdown path must not crash on consumer errors
                 logger.error("Error stopping message consumer: %s", e)
 
+        # Stop the cost alerts while the database they write to is still open.
+        cost_alert_scheduler = getattr(app.state, 'cost_alert_scheduler', None)
+        if cost_alert_scheduler is not None:
+            try:
+                await asyncio.wait_for(cost_alert_scheduler.stop(), timeout=10.0)
+            except Exception as e:  # noqa: BLE001 - shutdown path must not crash on alert errors
+                logger.error("Error stopping cost alerts: %s", e)
+
         # Drain any MCP client pools — the startup warm-up (and any chat
         # request that used MCP tools) leaves live stdio subprocesses/HTTP
         # sessions open in the manager's pools. Cancelling the warm-up task

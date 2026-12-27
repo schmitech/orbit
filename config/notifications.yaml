@@ -1,8 +1,9 @@
 # Cost budgets: compares what has been spent this day, week or month with a
 # limit in US dollars. Administrators read the result at
-# GET /admin/observability/budgets.
+# GET /admin/observability/budgets, and a webhook can be told when a budget is
+# passed.
 #
-# - Nothing is sent and no request is blocked when a budget is passed.
+# - No request is ever blocked. An alert can be a minute or more late.
 # - Needs internal_services.audit.enabled: true, because the spend is read from
 #   the audit log. Costs are estimates from pricing.yaml, not provider invoices.
 # - An invalid rule stops the server from starting, with a message naming it.
@@ -13,6 +14,7 @@
 cost_alerts:
   enabled: false
   timezone: "UTC"                     # IANA name; decides when a day, week or month begins
+  evaluation_interval_seconds: 60     # How often budgets with transports are checked (10 to 86400)
   rules:
     - id: "monthly-total"             # Unique name of the budget
       enabled: true
@@ -24,3 +26,19 @@ cost_alerts:
       # AND: provider, model, adapter_name, user_id, api_key (the key's id, or its
       # masked value "...abc123" if the Costs tab shows no id for it).
       filters: {}
+      # Optional: send an alert, once per threshold and period, to these entries of
+      # notifications.transports below. Without it the budget is only reported.
+      # transports: ["operations"]
+
+# Where alerts are sent. An entry is checked, and needs its variables set, only
+# when an active rule uses it.
+notifications:
+  transports:
+    operations:
+      type: "webhook"
+      url: ${ORBIT_COST_ALERT_WEBHOOK_URL:-}
+      signing_secret: ${ORBIT_COST_ALERT_WEBHOOK_SECRET:-}   # At least 16 characters
+      timeout_seconds: 10
+      max_attempts: 5
+      allow_insecure_http: false      # true also allows http://
+      allow_private_network: false    # true also allows private and local addresses

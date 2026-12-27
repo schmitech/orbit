@@ -1,6 +1,6 @@
 # Cost Alerts and Notifications — Implementation Plan
 
-> **Status:** part 1 is done (#513 and its follow-up fixes); part 2 is next.
+> **Status:** alerts are sent. Only the Prometheus counters are still to build.
 > `[x]` is built and tested, `[ ]` is still to build.
 >
 > **Part 1, budgets (done):** rules in `config/notifications.yaml`, validated at
@@ -9,17 +9,14 @@
 > `docs/token-usage-and-cost-tracking.md`. Beyond this plan, it also has weekly
 > budgets and a `timezone` per rule.
 >
-> **Part 2, alerts (in progress):**
+> **Part 2, alerts:**
 > 1. Settings, `server/services/notification_transports.py`: done.
-> 2. Storage, `server/services/alert_delivery_store.py`: done, but nothing
->    calls it yet.
+> 2. Storage, `server/services/alert_delivery_store.py`: done.
 > 3. Webhook, `WebhookTransport` in `notification_transports.py` and
->    `server/services/alert_dispatcher.py`: done, but nothing runs it yet.
-> 4. Background evaluation, one alert per threshold, clean shutdown. Next.
-> 5. Logs, Prometheus counters and user docs.
->
-> Until step 4 no alert is sent. The server logs a warning at startup when a rule
-> has `transports`, and the shipped `notifications.yaml` doesn't mention them.
+>    `server/services/alert_dispatcher.py`: done.
+> 4. Background evaluation, `server/services/cost_alert_scheduler.py`: done, with
+>    logs and user docs ("Cost alerts" in `docs/token-usage-and-cost-tracking.md`).
+> 5. Prometheus counters. Next.
 
 ## Summary
 
@@ -28,14 +25,14 @@ aggregates.
 
 The first release will:
 
-- [ ] Support webhook notifications.
+- [x] Support webhook notifications.
 - [x] Manage rules through YAML.
 - [x] Evaluate global or exact-match filtered budgets by provider, model, adapter,
   user, or API key.
 - [x] Support daily and monthly calendar budgets in a configured timezone.
-- [ ] Notify once per threshold, coalescing multiple newly crossed thresholds into
+- [x] Notify once per threshold, coalescing multiple newly crossed thresholds into
   the highest alert.
-- [ ] Persist delivery state and retry failures safely across restarts and workers.
+- [x] Persist delivery state and retry failures safely across restarts and workers.
 - [x] Treat calculated spend as a lower bound when usage is unpriced or unreported.
 
 ## Configuration and interfaces
@@ -46,8 +43,8 @@ The first release will:
 - [x] The `cost_alerts` section, with `evaluation_interval_seconds` (10 to 86400)
   and a rule's `transports`.
 - [x] The `notifications` section.
-- [ ] Add both to the shipped files, once alerts are sent. Then remove the startup
-  warning.
+- [x] Both are in the shipped files. The rule's `transports` is commented out, so
+  budgets can be enabled without a webhook.
 
 The complete file will be:
 
@@ -121,11 +118,11 @@ timestamps, so that a captured request can't be replayed.
 ### Service lifecycle
 
 - [x] Add a `CostAlertService` (`server/services/cost_alert_service.py`), created
-  after the audit service. It evaluates only when the endpoint is called.
-- [ ] Give it a managed lifecycle, started after database, audit, pricing, and
-  cache initialization.
-- [ ] Run evaluation outside request handling.
-- [ ] Cancel background tasks and release delivery leases during graceful
+  after the audit service.
+- [x] `CostAlertScheduler` starts after database, audit and pricing, and only when a
+  rule has `transports`.
+- [x] Evaluation and sending are two background tasks, so neither delays the other.
+- [x] Cancel background tasks and release delivery leases during graceful
   shutdown.
 - [x] Do not create tasks or make outbound requests when cost alerts are disabled.
 - [x] **Restart required for rule changes in v1.** `cost_alerts`/`notifications`
@@ -158,7 +155,9 @@ timestamps, so that a captured request can't be replayed.
   coalesced/satisfied (`AlertDeliveryStore.enqueue`).
 - [x] Reset threshold state naturally when a new calendar period begins: the
   period is part of the row's ID.
-- [ ] Call it from the background evaluation.
+- [x] Call it from the background evaluation. Every period that ended since
+  the last check is checked once more, until that works, without holding back the
+  current one.
 - [x] Never estimate missing costs. Continue evaluating known spend and label it
   as a lower bound (`is_lower_bound`, `requests_without_price`). Requests with
   `pricing_source: "partial"` count as missing a price; messages blocked by
@@ -205,7 +204,7 @@ to collapse the narrow send-before-ack failure window.
 - [x] Only administrators decide where alerts go: `notifications` in an adapter file,
   which operators can write, is ignored.
 - [x] Log delivery attempts, retries and dead-lettered notifications.
-- [ ] Log evaluations and threshold crossings.
+- [x] Log failed evaluations and threshold crossings.
 - [ ] Add Prometheus counters for evaluations and deliveries, labelled by status
   and transport without exposing rule secrets or recipient URLs.
 

@@ -3,12 +3,8 @@ Cost Alert Service
 ==================
 
 Compares the spend recorded in the audit log with the budgets in
-config/notifications.yaml, for GET /admin/observability/budgets.
-
-Budgets are evaluated only when that endpoint is called: there is no background
-task, nothing is sent and no request is ever blocked. The settings for alerts
-are read and checked here, but not used yet; see
-docs/roadmap/cost-alerts-and-notifications.md for that part.
+config/notifications.yaml, for GET /admin/observability/budgets and for the
+alerts of cost_alert_scheduler.py. No request is ever blocked.
 """
 
 import logging
@@ -202,6 +198,10 @@ def period_bounds(period: str, zone: tzinfo, now: datetime) -> tuple[datetime, d
     return start, end
 
 
+def budget_period(budget: CostBudget, moment: datetime) -> tuple[datetime, datetime]:
+    return period_bounds(budget.period, _zone(budget.timezone), moment)
+
+
 def _to_audit_time(moment: datetime) -> str:
     """`moment` the way audit rows store it: server-local time without a zone.
 
@@ -229,7 +229,7 @@ def alert_payload(budget: dict[str, Any], evaluated_at: str) -> dict[str, Any]:
 
 
 class CostAlertService:
-    """Evaluates the configured budgets against the audit log, on request."""
+    """Evaluates the configured budgets against the audit log."""
 
     def __init__(
         self,
@@ -250,12 +250,13 @@ class CostAlertService:
         now = self._now()
         return {
             "evaluated_at": now.isoformat(),
-            "budgets": [await self._evaluate_budget(budget, now) for budget in self.budgets],
+            "budgets": [await self.evaluate_budget(budget, now) for budget in self.budgets],
         }
 
-    async def _evaluate_budget(self, budget: CostBudget, now: datetime) -> dict[str, Any]:
+    async def evaluate_budget(self, budget: CostBudget, moment: datetime) -> dict[str, Any]:
+        """Return the budget with its spend in the period around `moment`."""
         zone = _zone(budget.timezone)
-        start, end = period_bounds(budget.period, zone, now)
+        start, end = budget_period(budget, moment)
         result: dict[str, Any] = {
             "id": budget.id,
             "period": budget.period,

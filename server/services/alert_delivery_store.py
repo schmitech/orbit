@@ -140,6 +140,13 @@ class AlertDeliveryStore:
             response_status=response_status, error=error[:_ERROR_LENGTH],
         )
 
+    async def release(self, delivery: Delivery, now: datetime) -> bool:
+        """Give back an alert whose attempt was interrupted; the attempt doesn't count."""
+        return await self._finish(
+            delivery, now, state="retry", due_at=now, attempts=delivery.attempt - 1,
+            response_status=None, error="interrupted by shutdown",
+        )
+
     async def _finish(self, delivery: Delivery, now: datetime, due_at: datetime | None = None, **fields: Any) -> bool:
         """Return False, changing nothing, when the lease ended and the alert was claimed again."""
         row = await self._database.find_one_and_update(

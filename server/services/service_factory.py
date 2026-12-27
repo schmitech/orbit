@@ -697,23 +697,39 @@ class ServiceFactory:
             app.state.audit_service = None
 
     def _initialize_cost_alert_service(self, app: FastAPI) -> None:
-        """Set up the cost budgets; None when there are none. Starts no task."""
+        """Set up the cost budgets; None when there are none. Starts tasks only for budgets with transports."""
+        from services.alert_delivery_store import AlertDeliveryStore
+        from services.alert_dispatcher import AlertDispatcher
+        from services.cost_alert_scheduler import CostAlertScheduler
         from services.cost_alert_service import CostAlertService, parse_cost_alerts
+        from services.notification_transports import WebhookTransport
 
         settings = parse_cost_alerts(self.config)
         budgets = settings.budgets
         audit_service = getattr(app.state, 'audit_service', None)
         app.state.cost_alert_service = CostAlertService(budgets, audit_service) if budgets else None
+        app.state.cost_alert_scheduler = None
         if budgets and audit_service is None:
             logger.warning(
                 "Cost budgets are configured but cannot be evaluated: "
                 "they need internal_services.audit.enabled: true."
             )
-        if settings.transports:
-            logger.warning(
-                "Cost alerts are not sent yet: the transports of the cost budgets are checked but not used. "
-                "Read the budgets at GET /admin/observability/budgets."
-            )
+        if not settings.transports or audit_service is None:
+            return
+        database_service = getattr(app.state, 'database_service', None)
+        if database_service is None:
+            logger.warning("Cost alerts are configured but cannot be sent: the database is not available.")
+            return
+        store = AlertDeliveryStore(database_service)
+        transports = {name: WebhookTransport(webhook) for name, webhook in settings.transports.items()}
+        app.state.cost_alert_scheduler = CostAlertScheduler(
+            app.state.cost_alert_service, store, AlertDispatcher(store, transports), settings.evaluation_interval_seconds,
+        )
+        app.state.cost_alert_scheduler.start()
+        logger.info(
+            "Cost alerts started: checking every %d seconds, sending through %s",
+            settings.evaluation_interval_seconds, ", ".join(transports),
+        )
 
     async def _initialize_metrics_service(self, app: FastAPI) -> None:
         """Initialize Metrics Service for monitoring."""
