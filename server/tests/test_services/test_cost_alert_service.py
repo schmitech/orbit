@@ -167,7 +167,7 @@ class TestRules:
         assert budget.filters == {"api_key": key_id}
 
 
-WEBHOOK = {"type": "webhook", "url": "https://hooks.example.com/t0ken", "signing_secret": "s3cret"}
+WEBHOOK = {"type": "webhook", "url": "https://hooks.example.com/t0ken", "signing_secret": "s3cret-s3cret-s3cret"}
 
 
 def _with_transport(**settings):
@@ -190,12 +190,13 @@ class TestTransports:
         assert "t0ken" not in repr(settings) and "s3cret" not in repr(settings)
 
         config = _with_transport(
-            url="http://localhost:9000/x", allow_insecure_http="true", timeout_seconds="2.5", max_attempts="3",
+            url="http://localhost:9000/x", allow_insecure_http="true", allow_private_network="true", timeout_seconds="2.5", max_attempts="3",
         )
         config["cost_alerts"]["evaluation_interval_seconds"] = "300"
         settings = parse_cost_alerts(config)
         webhook = settings.transports["operations"]
         assert (webhook.timeout_seconds, webhook.max_attempts, settings.evaluation_interval_seconds) == (2.5, 3, 300)
+        assert webhook.allow_private_network is True
 
     @pytest.mark.unit
     @pytest.mark.parametrize("change,message", [
@@ -242,7 +243,7 @@ class TestTransports:
     ])
     def test_valid_hosts(self, host):
         for insecure, scheme in ((False, "https"), ("on", "http"), (1, "http")):
-            config = _with_transport(url=f"{scheme}://{host}/x?token=a%20b", allow_insecure_http=insecure)
+            config = _with_transport(url=f"{scheme}://{host}/x?token=a%20b", allow_insecure_http=insecure, allow_private_network=True)
             assert parse_cost_alerts(config).transports["operations"].url == f"{scheme}://{host}/x?token=a%20b"
 
     @pytest.mark.unit
@@ -250,7 +251,7 @@ class TestTransports:
     def test_name_defined_twice_stops_startup_but_not_a_reload(self, tmp_path, imported):
         """YAML keeps only the last one, so the parsed settings look valid."""
         main = "auth: {default_admin_password: secret}\n"
-        webhook = "      type: webhook\n      signing_secret: s3cret\n      url: https://hooks.example.com/"
+        webhook = "      type: webhook\n      signing_secret: s3cret-s3cret-s3cret\n      url: https://hooks.example.com/"
         alerts = yaml.safe_dump(_config({**RULE, "transports": ["operations"]}))
         one = f"    operations:\n{webhook}first\n"
         two = f"    operations:\n{webhook}second\n"

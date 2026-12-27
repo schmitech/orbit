@@ -60,13 +60,14 @@ class AlertDeliveryStore:
         period_start: datetime,
         thresholds_passed: list[Decimal],
         transport: str,
-        payload: str,
+        payload: dict[str, Any],
         now: datetime,
     ) -> bool:
         """Store the thresholds passed so far; return whether an alert was added.
 
-        Only the highest one becomes an alert, and only the first time. Raises
-        DatabaseOperationError when a row can't be stored.
+        Only the highest one becomes an alert, and only the first time. Its
+        threshold and ids are added to the payload; `event_id` is the same for
+        every transport. Raises DatabaseOperationError when a row can't be stored.
         """
         added = False
         highest = max(thresholds_passed, default=None)
@@ -75,6 +76,12 @@ class AlertDeliveryStore:
             if await self._database.find_one_strict(COLLECTION, {"_id": row_id}):
                 continue
             is_alert = threshold == highest
+            message = {
+                **payload,
+                "threshold_percent": float(threshold),
+                "delivery_id": row_id,
+                "event_id": delivery_id(rule_id, period, period_start, threshold, ""),
+            }
             row = {
                 "_id": row_id,
                 "rule_id": rule_id,
@@ -83,7 +90,7 @@ class AlertDeliveryStore:
                 "threshold_percent": float(threshold),
                 "transport": transport,
                 "state": "pending" if is_alert else "coalesced",
-                "payload": payload if is_alert else None,
+                "payload": json.dumps(message, allow_nan=False) if is_alert else None,
                 "attempts": 0,
                 "due_at": _to_text(now) if is_alert else None,
                 "response_status": None,

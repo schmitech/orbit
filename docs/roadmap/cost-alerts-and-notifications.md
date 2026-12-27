@@ -13,8 +13,9 @@
 > 1. Settings, `server/services/notification_transports.py`: done.
 > 2. Storage, `server/services/alert_delivery_store.py`: done, but nothing
 >    calls it yet.
-> 3. Webhook: payload, signature, sending, retries and backoff. Next.
-> 4. Background evaluation, one alert per threshold, clean shutdown.
+> 3. Webhook, `WebhookTransport` in `notification_transports.py` and
+>    `server/services/alert_dispatcher.py`: done, but nothing runs it yet.
+> 4. Background evaluation, one alert per threshold, clean shutdown. Next.
 > 5. Logs, Prometheus counters and user docs.
 >
 > Until step 4 no alert is sent. The server logs a warning at startup when a rule
@@ -60,6 +61,7 @@ notifications:
       timeout_seconds: 10
       max_attempts: 5
       allow_insecure_http: false
+      allow_private_network: false
 
 cost_alerts:
   enabled: false
@@ -90,27 +92,29 @@ same as the Costs tab). Validate:
 - [x] Referenced transports.
 - [x] HTTPS webhook URLs with a valid host, unless `allow_insecure_http` is set,
   which must be a recognized true or false value.
+- [x] A `signing_secret` of at least 16 characters.
 - [x] Required secrets of every transport that an active rule uses. Others are not
   checked, so budgets work without a webhook.
 - [x] An `api_key` filter that is a key's id or masked value, never the key itself.
 
-**To build.** Define a transport contract such as
-`NotificationTransport.send(notification)`, with a registry or factory keyed by
-transport type. Implement only `WebhookTransport` initially, while preserving
-the interface for a later SMTP email transport.
+- [x] Transport contract: `send(delivery_id, payload, now)` returns a `SendResult`.
+  Webhook is the only type, so there is no registry; the dispatcher takes a
+  mapping of transport names to objects with that method.
+- [x] Versioned payload (`alert_payload`, `"version": 1`): event and delivery IDs,
+  rule, period, timezone, filters, budget, spend, percentage, the threshold and
+  all thresholds passed, request count, `requests_without_price` (unpriced and
+  unreported together, as in the endpoint), `is_lower_bound`, and timestamps.
 
-**To build.** Use a versioned webhook payload containing:
+Every request has these headers:
 
-- Stable event and delivery IDs.
-- Rule, budget period, timezone, and filters.
-- Budget, threshold, known spend, and percentage consumed.
-- All thresholds crossed during the evaluation.
-- Request, unpriced-request, and unreported-request counts.
-- A flag indicating that known spend is a lower bound.
-- Evaluation and period timestamps.
+| Header | Value |
+|---|---|
+| `Idempotency-Key` | The delivery ID, the same on every retry |
+| `X-Orbit-Timestamp` | Unix time of this attempt |
+| `X-Orbit-Signature` | `sha256=` + hex HMAC-SHA256, keyed with `signing_secret`, of the timestamp, a `.` and the exact body |
 
-**To build.** Send an idempotency header and an HMAC-SHA256 signature over the exact request
-body.
+Receivers should compare the signature in constant time and refuse old
+timestamps, so that a captured request can't be replayed.
 
 ## Implementation design
 
@@ -159,7 +163,7 @@ body.
   as a lower bound (`is_lower_bound`, `requests_without_price`). Requests with
   `pricing_source: "partial"` count as missing a price; messages blocked by
   moderation before any model call don't.
-- [ ] Include these pricing-coverage gaps in the webhook payload.
+- [x] Include these pricing-coverage gaps in the webhook payload.
 
 ### Durable delivery
 
@@ -176,22 +180,32 @@ body.
 - [x] Atomically claim deliveries so multiple workers cannot send the same event
   concurrently, and reclaim expired leases after worker failure. The attempt
   number guards the result, so a stalled worker can't overwrite another's.
-- [ ] Sanitize error details before they are stored.
+- [x] Store only fixed texts, the HTTP status or the type of a network error, never
+  the URL, the secret or the receiver's answer.
 
 Delivery remains at-least-once; webhook receivers should use the idempotency key
 to collapse the narrow send-before-ack failure window.
 
-**To build.** Treat network errors, timeouts, HTTP 408/429, and HTTP 5xx responses as
-retryable. Respect a bounded `Retry-After` value when provided; otherwise use
-exponential backoff. Mark other HTTP 4xx responses permanently failed.
+- [x] Network errors, timeouts, HTTP 408/429 and 5xx are retried after 30 seconds,
+  doubled each time, or after `Retry-After` if longer; at most an hour. Any other
+  answer outside 2xx, including a redirect, fails permanently.
 
 ### Webhook security and observability
 
-- [ ] Require HTTPS unless `allow_insecure_http` is explicitly enabled.
-- [ ] Sign the exact request body with the configured HMAC-SHA256 secret.
-- [ ] Never log webhook credentials, authorization headers, or signatures.
-- [ ] Add structured logs for evaluations, threshold crossings, delivery
-  attempts, retries, failures, and dead-lettered notifications.
+- [x] Require HTTPS unless `allow_insecure_http` is explicitly enabled. Certificates
+  are always verified.
+- [x] Sign the time and the exact request body with the HMAC-SHA256 secret.
+- [x] Refuse private, loopback and carrier-grade NAT addresses unless
+  `allow_private_network` is set. Cloud metadata addresses and
+  `security.ssrf_denylist` are always refused, also inside an IPv6 address.
+- [x] Check the resolved address that is then connected to, so a DNS answer can't
+  change in between. Follow no redirects and use no proxy.
+- [x] Never log or store webhook credentials, authorization headers, signatures or
+  the receiver's answer.
+- [x] Only administrators decide where alerts go: `notifications` in an adapter file,
+  which operators can write, is ignored.
+- [x] Log delivery attempts, retries and dead-lettered notifications.
+- [ ] Log evaluations and threshold crossings.
 - [ ] Add Prometheus counters for evaluations and deliveries, labelled by status
   and transport without exposing rule secrets or recipient URLs.
 
@@ -216,20 +230,22 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 - [x] One event per threshold and period (in the store).
 - [x] Multi-threshold jump coalescing (in the store).
 - [x] Known spend with unpriced or partly priced requests, reported by the endpoint.
-- [ ] Known-spend alerts containing unpriced or unreported requests.
+- [x] Known-spend alerts containing unpriced or unreported requests.
 - [x] Aggregate-backend failures that must not be interpreted as zero spend.
 
 ### Delivery
 
-- [ ] Versioned payload serialization.
-- [ ] HMAC signatures and idempotency headers.
-- [ ] HTTP 2xx success.
-- [ ] Permanent HTTP 4xx failures.
-- [ ] HTTP 408/429/5xx retries.
-- [ ] `Retry-After`, timeouts, exponential backoff, and maximum attempts.
+- [x] Versioned payload serialization.
+- [x] HMAC signatures and idempotency headers.
+- [x] HTTP 2xx success.
+- [x] Permanent HTTP 4xx failures.
+- [x] HTTP 408/429/5xx retries.
+- [x] `Retry-After`, timeouts, exponential backoff, and maximum attempts.
 - [x] Lease recovery after worker termination.
 - [x] Restart deduplication and concurrent-worker claims.
-- [ ] Secret and header redaction in logs.
+- [x] Secret and header redaction in logs.
+- [x] Refused addresses, changing DNS answers, redirects, proxies and untrusted
+  certificates (`test_webhook_alerts.py`).
 
 ### Storage and compatibility
 

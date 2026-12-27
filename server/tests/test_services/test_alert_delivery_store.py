@@ -5,6 +5,7 @@ server, in a table of their own that is dropped afterwards.
 """
 
 import asyncio
+import json
 import os
 import sys
 import uuid
@@ -81,7 +82,7 @@ async def databases(request, tmp_path, monkeypatch):
 
 async def _pass(store, *thresholds, start=NOVEMBER, transport="operations", rule="total", now=NOW):
     thresholds = [Decimal(threshold) for threshold in thresholds]
-    return await store.enqueue(rule, "month", start, thresholds, transport, f"alert {max(thresholds)}", now)
+    return await store.enqueue(rule, "month", start, thresholds, transport, {"spend_usd": 1.5}, now)
 
 
 async def _rows(database):
@@ -110,7 +111,8 @@ async def test_thresholds_passed_together_send_only_the_highest(databases):
     store = AlertDeliveryStore(databases[0])
     assert await _pass(store, "100", "80", "120") is True
     assert await _rows(databases[0]) == [(80, "coalesced", 0), (100, "coalesced", 0), (120, "pending", 0)]
-    assert (await store.claim(NOW, LEASE)).payload == "alert 120"
+    message = json.loads((await store.claim(NOW, LEASE)).payload)
+    assert (message["threshold_percent"], message["spend_usd"]) == (120, 1.5)
     assert await store.claim(NOW, LEASE) is None
 
     # A lower threshold that is added to the rule later doesn't alert after the higher one.

@@ -210,6 +210,24 @@ def _to_audit_time(moment: datetime) -> str:
     return moment.astimezone().replace(tzinfo=None).isoformat()
 
 
+def alert_payload(budget: dict[str, Any], evaluated_at: str) -> dict[str, Any]:
+    """The message about a budget from CostAlertService.evaluate(), without the ids and
+    threshold that AlertDeliveryStore.enqueue adds. Raise `version` when a field
+    changes its meaning or is removed.
+    """
+    fields = (
+        "period", "timezone", "period_start", "period_end", "filters", "budget_usd", "spend_usd", "percent_used",
+        "thresholds_passed", "requests", "requests_without_price", "is_lower_bound",
+    )
+    return {
+        "version": 1,
+        "type": "cost_budget.threshold_passed",
+        "rule_id": budget["id"],
+        "evaluated_at": evaluated_at,
+        **{name: budget[name] for name in fields},
+    }
+
+
 class CostAlertService:
     """Evaluates the configured budgets against the audit log, on request."""
 
