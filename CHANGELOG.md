@@ -2,6 +2,10 @@
 
 ## [2.5.0] - Unreleased
 
+### Security
+- **Missing audit records on Elasticsearch**: a request with a long question or answer in a non-Latin script, such as 20,000 Chinese characters, was left out of the audit trail. It is now saved. Existing indexes are updated at startup; records already missed can't be recovered. ([GHSA-x2xx-7grm-xppm](https://github.com/schmitech/orbit/security/advisories/GHSA-x2xx-7grm-xppm))
+  - Audit search no longer finds words inside a question or answer longer than 8,191 characters; the limit was 32,766. The record can still be found by its other fields.
+
 ### Core Features
 - **Cost budgets**: set daily, weekly or monthly budgets in `config/notifications.yaml`, for all requests or for one provider, model, adapter, user or API key, and see the spend and the thresholds passed at `GET /admin/observability/budgets`. Off by default; no request is blocked. [Cost budgets](docs/token-usage-and-cost-tracking.md#cost-budgets) ([#513](https://github.com/schmitech/orbit/pull/513))
   - If you keep your own `config.yaml`, add `"notifications.yaml"` to its `import:` list.

@@ -196,11 +196,11 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
     # field value verbatim, so a wildcard against `<field>.raw` matches it as
     # one literal string, including across word boundaries — true substring
     # search, not per-token. `ignore_above` excludes a value longer than that
-    # from `.raw`'s index entirely (not truncates it) — an audit response
-    # longer than this will not have a raw-substring match outside the
-    # ordinary per-token `<field>` search; this is the standard Elasticsearch
-    # keyword length ceiling, not something this change newly introduces.
-    _RAW_SUBFIELD_IGNORE_ABOVE = 32766
+    # from `.raw`'s index entirely (not truncates it), so the record is stored
+    # but its text can't be found by substring search. It counts characters,
+    # while Elasticsearch rejects the whole document when a keyword exceeds
+    # 32766 UTF-8 bytes, so the limit allows for 4 bytes per character.
+    _RAW_SUBFIELD_IGNORE_ABOVE = 32766 // 4
 
     @classmethod
     def _searchable_text_mapping(cls) -> dict[str, Any]:
@@ -211,6 +211,10 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             "analyzer": "standard",
             "fields": {"raw": {"type": "keyword", "ignore_above": cls._RAW_SUBFIELD_IGNORE_ABOVE}},
         }
+
+    @classmethod
+    def _text_mapping_properties(cls) -> dict[str, Any]:
+        return {field: cls._searchable_text_mapping() for field in ("query", "response", "response_plain")}
 
     @classmethod
     def _usage_mapping_properties(cls) -> dict[str, Any]:
@@ -228,9 +232,7 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         index gets them without a reindex.
         """
         return {
-            "query": cls._searchable_text_mapping(),
-            "response": cls._searchable_text_mapping(),
-            "response_plain": cls._searchable_text_mapping(),
+            **cls._text_mapping_properties(),
             "prompt_tokens": {"type": "integer"},
             "completion_tokens": {"type": "integer"},
             "total_tokens": {"type": "integer"},
@@ -258,6 +260,20 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
         an index that already ingested an integer 0 for cost_usd before this
         change needs a reindex to fix the type. Never blocks startup.
         """
+        try:
+            # On its own: Elasticsearch refuses a put_mapping as a whole, so a
+            # mistyped usage field below would also keep the old `ignore_above`,
+            # with which long non-Latin text makes it reject the record.
+            await self._es_client.indices.put_mapping(
+                index=self._index_name,
+                properties=self._text_mapping_properties(),
+            )
+        except Exception as e:  # noqa: BLE001 - best-effort mapping backfill; must not block startup
+            logger.warning(
+                f"Failed to ensure text-field mapping on {self._index_name} "
+                f"(non-fatal, records with long non-Latin text may not be stored): {e}"
+            )
+
         try:
             await self._es_client.indices.put_mapping(
                 index=self._index_name,
@@ -407,8 +423,7 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
     # single indexed token, so a multi-word search term (spanning a token
     # boundary) could never match it; `.raw` holds the whole value verbatim,
     # giving true substring semantics across word boundaries, bounded only by
-    # _RAW_SUBFIELD_IGNORE_ABOVE (an ordinary Elasticsearch keyword-length
-    # ceiling, not unique to this feature).
+    # _RAW_SUBFIELD_IGNORE_ABOVE.
     # ip is mapped as the Elasticsearch "ip" type (no substring queries), so
     # ip_metadata's keyword-typed copy is used for text search instead.
     # response_plain is an always-plaintext copy of a compressed `response`

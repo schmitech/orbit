@@ -2295,6 +2295,30 @@ class TestElasticsearchRawSubfieldSearch:
             raw = props[field]["fields"]["raw"]
             assert raw["type"] == "keyword"
             assert raw["ignore_above"] == ElasticsearchAuditStrategy._RAW_SUBFIELD_IGNORE_ABOVE
+            # ignore_above counts characters; Elasticsearch rejects the record
+            # when a keyword is over 32766 UTF-8 bytes (up to 4 per character).
+            assert raw["ignore_above"] * 4 <= 32766
+
+    async def test_text_mapping_is_updated_even_if_usage_mapping_is_refused(self):
+        """An existing index with a mistyped usage field must still get the
+        lower ignore_above."""
+        from services.audit.elasticsearch_audit_strategy import ElasticsearchAuditStrategy
+
+        applied = {}
+
+        async def put_mapping(index, properties):
+            if "cost_usd" in properties:
+                raise RuntimeError("mapper [cost_usd] cannot be changed from type [long] to [double]")
+            applied.update(properties)
+
+        strategy = ElasticsearchAuditStrategy({'internal_services': {'audit': {}}})
+        strategy._es_client = AsyncMock()
+        strategy._es_client.indices.put_mapping = put_mapping
+
+        await strategy._ensure_usage_mapping()
+
+        for field in ("query", "response", "response_plain"):
+            assert applied[field]["fields"]["raw"]["ignore_above"] == 8191
 
     @pytest.mark.asyncio
     async def test_query_builds_wildcard_clauses_against_raw_fields(self):
