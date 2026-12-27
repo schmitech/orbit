@@ -77,7 +77,7 @@ def _load_config_from_disk(config_path: Optional[str] = None) -> Optional[dict[s
     for path in config_paths:
         try:
             with open(path, 'r', encoding='utf-8') as file:
-                config = yaml.safe_load(file)
+                config = _load_yaml(file.read())
                 logger.info(f"Successfully loaded configuration from {os.path.abspath(path)}")
 
                 # Process imports (like adapters.yaml)
@@ -106,6 +106,36 @@ def _load_config_from_disk(config_path: Optional[str] = None) -> Optional[dict[s
         except Exception as e:
             logger.error(f"Error loading config from {os.path.abspath(path)}: {e!s}")
             raise
+
+
+def _load_yaml(text: str) -> Any:
+    """yaml.safe_load, but remember repeated names under `notifications`.
+
+    YAML silently keeps the last of two equal keys, so alerts could go to another
+    webhook than the one intended. The names are only recorded here: an error would
+    be logged and the whole import skipped, and it would block adapter reloads.
+    """
+    config = yaml.safe_load(text)
+    section = config.get('notifications') if isinstance(config, dict) else None
+    if isinstance(section, dict):
+        from services.notification_transports import DUPLICATE_KEYS
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+        sections = [value for key, value in root.value if key.value == 'notifications']
+        duplicates = [name for node in sections for name in _duplicate_keys(node)]
+        if len(sections) > 1:
+            duplicates.append('notifications')
+        if duplicates:
+            section[DUPLICATE_KEYS] = duplicates
+    return config
+
+
+def _duplicate_keys(node: yaml.Node) -> list[str]:
+    """Names that occur more than once in a mapping, or in a mapping inside it."""
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    names = [str(key.value) for key, _ in node.value]
+    nested = [name for _, value in node.value for name in _duplicate_keys(value)]
+    return sorted({name for name in names if names.count(name) > 1}) + nested
 
 
 def _mask_url(url: str) -> str:
@@ -248,7 +278,7 @@ def _load_imported_config(import_path: str, adapters_dir: str) -> dict[str, Any]
         return copy.deepcopy(cached[1])
 
     with open(import_path, 'r', encoding='utf-8') as file:
-        imported_config = yaml.safe_load(file)
+        imported_config = _load_yaml(file.read())
         logger.debug(f"Successfully imported configuration from {os.path.abspath(import_path)}")
 
     if is_adapter_file:

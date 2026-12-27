@@ -28,6 +28,7 @@ Orbit uses SQLite as an alternative backend to MongoDB for data persistence. The
 - `audit_admin_logs` - Audit trail records for admin/auth mutations (user CRUD, API-key management, config changes, login/logout, etc.)
 - `feedback` - User feedback (thumbs up/down) on chat responses
 - `system_state` - Small durable key/value store for cross-process server coordination state (e.g. the server pause flag, the API-key pepper fingerprint)
+- `cost_alert_deliveries` - Cost budget thresholds passed, and the alerts to send for them
 - `adapter_reload_state` - Durable generation counters propagating adapter/template reloads across `performance.workers` processes
 
 ## Database File Location
@@ -1021,6 +1022,48 @@ CREATE TABLE IF NOT EXISTS system_state (
 
 ---
 
+### cost_alert_deliveries
+
+Cost budget thresholds that were passed, and the alerts to send for them. One
+row per rule, period, threshold and transport, shared by all workers — see
+`server/services/alert_delivery_store.py`. Not written yet: the background
+evaluation that fills it is still to be built
+(`docs/roadmap/cost-alerts-and-notifications.md`).
+
+```sql
+CREATE TABLE IF NOT EXISTS cost_alert_deliveries (
+    id TEXT PRIMARY KEY,
+    rule_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    threshold_percent REAL NOT NULL,
+    transport TEXT NOT NULL,
+    state TEXT NOT NULL,
+    payload TEXT,
+    attempts INTEGER NOT NULL,
+    due_at TEXT,
+    response_status INTEGER,
+    error TEXT,
+    changed_at TEXT NOT NULL
+)
+```
+
+**Fields:**
+- `id` (TEXT, PK): SHA-256 of rule, period, period start, threshold and transport, so the same threshold can be stored only once
+- `rule_id`, `transport` (TEXT): Names from `config/notifications.yaml`
+- `period` (TEXT), `period_start` (TEXT): `day`, `week` or `month`, and when it began, in UTC
+- `threshold_percent` (REAL): The threshold passed
+- `state` (TEXT): `pending`, `delivering`, `retry`, `delivered`, `dead` (given up), or `coalesced` (passed together with a higher threshold, so never sent)
+- `payload` (TEXT): The message to send, the same for every attempt. `NULL` when `coalesced`
+- `attempts` (INTEGER): Attempts started. A result is stored only if this is still the number of its own attempt, so a stalled worker can't overwrite another's
+- `due_at` (TEXT): When a worker may take it: the next attempt, or while `delivering` the end of the current worker's lease. `NULL` when finished
+- `response_status` (INTEGER), `error` (TEXT): Result of the last attempt, without the URL or secret
+- `changed_at` (TEXT): Last change of state, in UTC
+
+**Indexes:** none; the table stays small.
+
+---
+
 ### adapter_reload_state
 
 Durable generation counters for propagating `POST /admin/reload-adapters` / `POST /admin/reload-templates` across all `performance.workers` processes — see `server/services/adapter_reload_state.py`. Under multiple workers, a reload request only updates the one worker that served it; every worker polls this table every 5s and fully reloads locally when it sees a stale generation.
@@ -1216,6 +1259,10 @@ chmod 600 orbit.db  # Owner read/write only
 ---
 
 ## Version History
+
+- **Unreleased**: Stored cost alerts (matches Postgres)
+  - Added the `cost_alert_deliveries` table. It is created at startup, so existing databases need no manual step
+  - `install/orbit.db.default` updated in place to include the table
 
 - **v2.3.7** (2026-12-24): Hashed session tokens (matches Postgres v2.3.7; GHSA-v8m8-2f8v-rcqg)
   - `sessions.token` and `mfa_pending.token` now hold a SHA-256 hash. No schema change; existing sessions stop working and users sign in again

@@ -451,6 +451,23 @@ class SQLiteService(DatabaseService):
                     value_text TEXT
                 )
             ''',
+            'cost_alert_deliveries': '''
+                CREATE TABLE IF NOT EXISTS cost_alert_deliveries (
+                    id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL,
+                    period TEXT NOT NULL,
+                    period_start TEXT NOT NULL,
+                    threshold_percent REAL NOT NULL,
+                    transport TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    payload TEXT,
+                    attempts INTEGER NOT NULL,
+                    due_at TEXT,
+                    response_status INTEGER,
+                    error TEXT,
+                    changed_at TEXT NOT NULL
+                )
+            ''',
             'adapter_reload_state': '''
                 CREATE TABLE IF NOT EXISTS adapter_reload_state (
                     id TEXT PRIMARY KEY,

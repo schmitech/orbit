@@ -6,8 +6,8 @@ Compares the spend recorded in the audit log with the budgets in
 config/notifications.yaml, for GET /admin/observability/budgets.
 
 Budgets are evaluated only when that endpoint is called: there is no background
-task, nothing is sent and no request is ever blocked. Sending an alert once per
-threshold needs stored state shared by all workers; see
+task, nothing is sent and no request is ever blocked. The settings for alerts
+are read and checked here, but not used yet; see
 docs/roadmap/cost-alerts-and-notifications.md for that part.
 """
 
@@ -24,14 +24,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from utils.config_utils import is_true_value
 
+from services.notification_transports import WebhookSettings, bounded_number, parse_transport
+
 logger = logging.getLogger(__name__)
 
 PERIODS = ("day", "week", "month")
 FILTERS = ("provider", "model", "adapter_name", "user_id", "api_key")
-_SECTION_KEYS = {"enabled", "timezone", "rules"}
-_RULE_KEYS = {"id", "enabled", "period", "timezone", "budget_usd", "thresholds_percent", "filters"}
-# Settings from the roadmap that would promise an alert nobody sends yet.
-_DELIVERY_KEYS = {"transports", "evaluation_interval_seconds"}
+_SECTION_KEYS = {"enabled", "timezone", "evaluation_interval_seconds", "rules"}
+_RULE_KEYS = {"id", "enabled", "period", "timezone", "budget_usd", "thresholds_percent", "filters", "transports"}
 # A masked key as audit rows store it, or a key's id: an ObjectId or a UUID.
 _API_KEY_FILTER = re.compile(r"\.{3}.{1,6}|[0-9a-f]{24}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -44,6 +44,15 @@ class CostBudget:
     budget_usd: Decimal
     thresholds_percent: tuple[Decimal, ...]
     filters: dict[str, str]
+    transports: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CostAlertConfig:
+    """The active budgets, and the transports they use by id."""
+    budgets: list[CostBudget]
+    transports: dict[str, WebhookSettings]
+    evaluation_interval_seconds: int
 
 
 def _zone(name: str) -> tzinfo:
@@ -53,8 +62,6 @@ def _zone(name: str) -> tzinfo:
 
 def _check_keys(section: dict[str, Any], allowed: set[str], where: str) -> None:
     for key in section:
-        if key in _DELIVERY_KEYS:
-            raise ValueError(f"{where}: '{key}' is not supported yet. Budgets are reported, but no alerts are sent.")
         if key not in allowed:
             raise ValueError(f"{where}: unknown setting '{key}'. Use: {', '.join(sorted(allowed))}.")
 
@@ -99,21 +106,39 @@ def _parse_filters(value: Any, where: str) -> dict[str, str]:
     return dict(filters)
 
 
-def parse_cost_budgets(config: dict[str, Any]) -> list[CostBudget]:
-    """Return the active budgets: none when cost_alerts is absent or disabled.
+def _parse_transport_ids(value: Any, where: str) -> tuple[str, ...]:
+    ids = [] if value is None else value
+    if not isinstance(ids, list) or not all(isinstance(name, str) for name in ids) or len(set(ids)) != len(ids):
+        raise ValueError(f"{where}: transports must be a list of names, without repeats, e.g. [operations].")
+    return tuple(ids)
 
-    Raises ValueError, naming the rule and the setting, when one is invalid.
+
+def parse_cost_budgets(config: dict[str, Any]) -> list[CostBudget]:
+    """Return only the active budgets of parse_cost_alerts."""
+    return parse_cost_alerts(config).budgets
+
+
+def parse_cost_alerts(config: dict[str, Any]) -> CostAlertConfig:
+    """Return the active budgets and their transports: none when cost_alerts is absent or disabled.
+
+    Raises ValueError, naming the rule or transport and the setting, when one is
+    invalid. A transport that no active rule uses is not checked, so an example
+    whose environment variables are not set does no harm.
     """
+    off = CostAlertConfig([], {}, 60)
     section = config.get("cost_alerts")
     if section is None:
-        return []
+        return off
     if not isinstance(section, dict):
         raise ValueError("cost_alerts must be a mapping.")
     if not is_true_value(section.get("enabled", False)):
-        return []
+        return off
 
     _check_keys(section, _SECTION_KEYS, "cost_alerts")
     default_timezone = _timezone_name(section.get("timezone", "UTC"), "cost_alerts")
+    interval = bounded_number(
+        section.get("evaluation_interval_seconds", 60), "cost_alerts: evaluation_interval_seconds", 10, 86400, whole=True,
+    )
     rules = section.get("rules") or []
     if not isinstance(rules, list):
         raise ValueError("cost_alerts: rules must be a list.")
@@ -149,10 +174,13 @@ def parse_cost_budgets(config: dict[str, Any]) -> list[CostBudget]:
             budget_usd=_positive(rule.get("budget_usd"), f"{where}: budget_usd"),
             thresholds_percent=percents,
             filters=_parse_filters(rule.get("filters"), where),
+            transports=_parse_transport_ids(rule.get("transports"), where),
         )
         if is_true_value(rule.get("enabled", True)):
             budgets.append(budget)
-    return budgets
+
+    used = dict.fromkeys(name for budget in budgets for name in budget.transports)
+    return CostAlertConfig(budgets, {name: parse_transport(config, name) for name in used}, interval)
 
 
 def period_bounds(period: str, zone: tzinfo, now: datetime) -> tuple[datetime, datetime]:

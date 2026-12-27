@@ -17,7 +17,7 @@ SERVER_DIR = Path(__file__).parent.parent.parent.absolute()
 sys.path.insert(0, str(SERVER_DIR))
 
 from config.config_manager import clear_config_cache, load_config, reload_adapters_config
-from services.cost_alert_service import CostAlertService, _zone, parse_cost_budgets, period_bounds
+from services.cost_alert_service import CostAlertService, _zone, parse_cost_alerts, parse_cost_budgets, period_bounds
 from services.service_factory import ServiceFactory
 from utils.id_utils import generate_id
 
@@ -129,7 +129,9 @@ class TestRules:
         ({"filters": {"user_id": ""}}, "filter 'user_id' must be non-empty text"),
         ({"filters": {"user_id": 7}}, "filter 'user_id' must be non-empty text"),
         ({"budget": 5}, "unknown setting 'budget'"),
-        ({"transports": ["operations"]}, "'transports' is not supported yet"),
+        ({"transports": "operations"}, "transports must be a list of names"),
+        ({"transports": ["a", "a"]}, "transports must be a list of names, without repeats"),
+        ({"transports": ["missing"]}, "transport 'missing' is not defined"),
     ])
     def test_invalid_rule_is_refused(self, change, message):
         with pytest.raises(ValueError, match=message):
@@ -142,7 +144,8 @@ class TestRules:
             (_config("monthly-total"), "rule 1 must be a mapping"),
             (_config(rules={"id": "x"}), "rules must be a list"),
             (_config(RULE, timezone="Nowhere"), "cost_alerts: timezone must be"),
-            (_config(RULE, evaluation_interval_seconds=60), "'evaluation_interval_seconds' is not supported yet"),
+            (_config(RULE, evaluation_interval_seconds=9), "evaluation_interval_seconds must be a whole number from 10"),
+            (_config(RULE, evaluation_interval_seconds=60.5), "evaluation_interval_seconds must be a whole number"),
             ({"cost_alerts": ["monthly-total"]}, "cost_alerts must be a mapping"),
         ):
             with pytest.raises(ValueError, match=message):
@@ -164,7 +167,143 @@ class TestRules:
         assert budget.filters == {"api_key": key_id}
 
 
+WEBHOOK = {"type": "webhook", "url": "https://hooks.example.com/t0ken", "signing_secret": "s3cret"}
+
+
+def _with_transport(**settings):
+    return {
+        **_config({**RULE, "transports": ["operations"]}),
+        "notifications": {"transports": {"operations": {**WEBHOOK, **settings}}},
+    }
+
+
+class TestTransports:
+
+    @pytest.mark.unit
+    def test_defaults_and_text_from_environment_variables(self):
+        settings = parse_cost_alerts(_with_transport())
+        webhook = settings.transports["operations"]
+        assert settings.budgets[0].transports == ("operations",)
+        assert settings.evaluation_interval_seconds == 60
+        assert (webhook.url, webhook.signing_secret) == (WEBHOOK["url"], WEBHOOK["signing_secret"])
+        assert (webhook.timeout_seconds, webhook.max_attempts) == (10, 5)
+        assert "t0ken" not in repr(settings) and "s3cret" not in repr(settings)
+
+        config = _with_transport(
+            url="http://localhost:9000/x", allow_insecure_http="true", timeout_seconds="2.5", max_attempts="3",
+        )
+        config["cost_alerts"]["evaluation_interval_seconds"] = "300"
+        settings = parse_cost_alerts(config)
+        webhook = settings.transports["operations"]
+        assert (webhook.timeout_seconds, webhook.max_attempts, settings.evaluation_interval_seconds) == (2.5, 3, 300)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("change,message", [
+        ({"type": "email"}, "type must be webhook"),
+        ({"type": None}, "type must be webhook"),
+        ({"url": ""}, "url must be a complete https:// address"),
+        ({"url": None}, "url must be"),
+        ({"url": "http://hooks.example.com/t0ken"}, "Set allow_insecure_http: true"),
+        ({"url": "http://hooks.example.com/t0ken", "allow_insecure_http": "false"}, "url must be"),
+        ({"url": "ftp://hooks.example.com/t0ken", "allow_insecure_http": True}, "url must be"),
+        ({"url": "https:///t0ken"}, "url must be"),
+        ({"url": "https://hooks.example.com:t0ken/"}, "url must be"),
+        ({"url": "https://[t0ken/"}, "url must be"),
+        ({"url": "https://not a t0ken/hooks"}, "url must be"),
+        ({"url": "https://t0ken..example.com/"}, "url must be"),
+        ({"url": "https://-t0ken.example.com/"}, "url must be"),
+        ({"url": "https://t0ken%20.example.com/"}, "url must be"),
+        ({"url": "https://" + "a" * 64 + ".example.com/t0ken"}, "url must be"),
+        ({"url": "https://999.1.1.1/t0ken"}, "url must be"),
+        ({"url": "https://hooks.example.com:99999/t0ken"}, "url must be"),
+        ({"url": "https://hooks.example.com:0/t0ken"}, "url must be"),
+        ({"allow_insecure_http": -1}, "allow_insecure_http must be true or false"),
+        ({"allow_insecure_http": 2}, "allow_insecure_http must be"),
+        ({"allow_insecure_http": "ture"}, "allow_insecure_http must be"),
+        ({"allow_insecure_http": ""}, "allow_insecure_http must be"),
+        ({"allow_insecure_http": None}, "allow_insecure_http must be"),
+        ({"signing_secret": " "}, "signing_secret must be non-empty text"),
+        ({"signing_secret": None}, "signing_secret must be"),
+        ({"timeout_seconds": 0}, "timeout_seconds must be a number from 1 to 60"),
+        ({"max_attempts": 2.5}, "max_attempts must be a whole number from 1 to 20"),
+        ({"max_attempts": True}, "max_attempts must be"),
+        ({"secret": "s3cret"}, "unknown setting 'secret'"),
+    ])
+    def test_invalid_transport_is_refused_without_repeating_secrets(self, change, message):
+        with pytest.raises(ValueError, match=message) as error:
+            parse_cost_alerts(_with_transport(**change))
+        assert "'operations'" in str(error.value)
+        assert "t0ken" not in str(error.value) and "s3cret" not in str(error.value)
+        assert error.value.__cause__ is None
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("host", [
+        "localhost:9000", "10.0.0.5", "[::1]:9000", "alert_manager", "hooks.example.com.", "münchen.example",
+    ])
+    def test_valid_hosts(self, host):
+        for insecure, scheme in ((False, "https"), ("on", "http"), (1, "http")):
+            config = _with_transport(url=f"{scheme}://{host}/x?token=a%20b", allow_insecure_http=insecure)
+            assert parse_cost_alerts(config).transports["operations"].url == f"{scheme}://{host}/x?token=a%20b"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("imported", [True, False])
+    def test_name_defined_twice_stops_startup_but_not_a_reload(self, tmp_path, imported):
+        """YAML keeps only the last one, so the parsed settings look valid."""
+        main = "auth: {default_admin_password: secret}\n"
+        webhook = "      type: webhook\n      signing_secret: s3cret\n      url: https://hooks.example.com/"
+        alerts = yaml.safe_dump(_config({**RULE, "transports": ["operations"]}))
+        one = f"    operations:\n{webhook}first\n"
+        two = f"    operations:\n{webhook}second\n"
+        other = f"    finance:\n{webhook}third\n"
+        path = tmp_path / "config.yaml"
+        file = tmp_path / "notifications.yaml" if imported else path
+
+        def write(transports):
+            file.write_text(("" if imported else main) + alerts + "notifications:\n  transports:\n" + transports)
+            clear_config_cache()
+
+        if imported:
+            path.write_text('import: ["notifications.yaml"]\n' + main)
+        try:
+            write(one + other)
+            assert "operations" in load_config(str(path))["notifications"]["transports"]
+            for repeated, name in (
+                (one + two, "operations"),
+                (one + "      url: https://hooks.example.com/second\n", "url"),
+                (one + "  transports:\n" + two, "transports"),
+                (one + "notifications:\n  transports:\n" + two, "notifications"),
+            ):
+                write(repeated)
+                with pytest.raises(RuntimeError, match=f"notifications: defined more than once: {name}"):
+                    load_config(str(path))
+                assert reload_adapters_config(str(path))["auth"]
+        finally:
+            clear_config_cache()
+
+    @pytest.mark.unit
+    def test_transport_without_an_active_rule_is_not_checked(self):
+        for change in ({"transports": []}, {"transports": ["operations"], "enabled": False}):
+            config = _with_transport(url="", signing_secret="")
+            config["cost_alerts"]["rules"] = [{**RULE, **change}]
+            assert parse_cost_alerts(config).transports == {}
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("section", [["operations"], {"transports": ["operations"]}, {"transports": {"operations": 1}}])
+    def test_wrong_shape_is_refused(self, section):
+        with pytest.raises(ValueError, match="must be a mapping"):
+            parse_cost_alerts({**_with_transport(), "notifications": section})
+
+
 class TestStartup:
+
+    @pytest.mark.unit
+    def test_startup_says_that_alerts_are_not_sent_yet(self, caplog):
+        factory = ServiceFactory.__new__(ServiceFactory)
+        for config, warns in ((_config(RULE), False), (_with_transport(), True)):
+            caplog.clear()
+            factory.config = config
+            factory._initialize_cost_alert_service(SimpleNamespace(state=SimpleNamespace(audit_service=object())))
+            assert ("Cost alerts are not sent yet" in caplog.text) is warns
 
     @pytest.mark.unit
     @pytest.mark.parametrize("directory", ["config", "install/default-config"])

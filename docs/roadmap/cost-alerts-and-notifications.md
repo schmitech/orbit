@@ -9,10 +9,16 @@
 > `docs/token-usage-and-cost-tracking.md`. Beyond this plan, it also has weekly
 > budgets and a `timezone` per rule.
 >
-> **Part 2, alerts (to build):** the `notifications.transports` section and the
-> `transports` and `evaluation_interval_seconds` settings (refused until then),
-> the background evaluation, stored thresholds and deliveries, retries, the
-> signed webhook, running on several workers, and the Prometheus counters.
+> **Part 2, alerts (in progress):**
+> 1. Settings, `server/services/notification_transports.py`: done.
+> 2. Storage, `server/services/alert_delivery_store.py`: done, but nothing
+>    calls it yet.
+> 3. Webhook: payload, signature, sending, retries and backoff. Next.
+> 4. Background evaluation, one alert per threshold, clean shutdown.
+> 5. Logs, Prometheus counters and user docs.
+>
+> Until step 4 no alert is sent. The server logs a warning at startup when a rule
+> has `transports`, and the shipped `notifications.yaml` doesn't mention them.
 
 ## Summary
 
@@ -36,9 +42,11 @@ The first release will:
 - [x] Add an imported `config/notifications.yaml`, mirrored in
   `install/default-config` and imported by the basic Docker image, disabled by
   default.
-- [x] The `cost_alerts` section, except the two settings below.
-- [ ] The `notifications` section, `evaluation_interval_seconds` and a rule's
-  `transports`.
+- [x] The `cost_alerts` section, with `evaluation_interval_seconds` (10 to 86400)
+  and a rule's `transports`.
+- [x] The `notifications` section.
+- [ ] Add both to the shipped files, once alerts are sent. Then remove the startup
+  warning.
 
 The complete file will be:
 
@@ -74,13 +82,16 @@ the masked value for a key that has never written an id-bearing audit row,
 same as the Costs tab). Validate:
 
 - [x] Unique rule IDs.
-- [ ] Unique transport IDs.
+- [x] Unique transport IDs. YAML keeps only the last of two equal keys, so the config
+  loader records repeated names under `notifications` and startup refuses them.
 - [x] Positive budgets.
 - [x] Unique, ascending, positive thresholds.
 - [x] Supported periods.
-- [ ] Referenced transports.
-- [ ] HTTPS webhook URLs.
-- [ ] Required secrets whenever the feature is enabled.
+- [x] Referenced transports.
+- [x] HTTPS webhook URLs with a valid host, unless `allow_insecure_http` is set,
+  which must be a recognized true or false value.
+- [x] Required secrets of every transport that an active rule uses. Others are not
+  checked, so budgets work without a webhook.
 - [x] An `api_key` filter that is a key's id or masked value, never the key itself.
 
 **To build.** Define a transport contract such as
@@ -138,10 +149,12 @@ body.
   (`AuditService.aggregate_usage_strict`). It also refuses partial
   Elasticsearch answers.
 - [x] Compare known `cost_usd` against each configured percentage of `budget_usd`.
-- [ ] If multiple unseen thresholds are crossed in one evaluation, enqueue only
+- [x] If multiple unseen thresholds are crossed in one evaluation, enqueue only
   the highest notification and persist the lower thresholds as
-  coalesced/satisfied.
-- [ ] Reset threshold state naturally when a new calendar period begins.
+  coalesced/satisfied (`AlertDeliveryStore.enqueue`).
+- [x] Reset threshold state naturally when a new calendar period begins: the
+  period is part of the row's ID.
+- [ ] Call it from the background evaluation.
 - [x] Never estimate missing costs. Continue evaluating known spend and label it
   as a lower bound (`is_lower_bound`, `requests_without_price`). Requests with
   `pricing_source: "partial"` count as missing a price; messages blocked by
@@ -150,30 +163,25 @@ body.
 
 ### Durable delivery
 
-**To build, all of this section.** Persist threshold and delivery records in the shared application database,
-supporting SQLite, PostgreSQL, and MongoDB (the internal-services backends —
-Elasticsearch is an audit-only backend and never stores this outbox state
-regardless of which backend audit events use). Use deterministic IDs derived
-from the rule, period, threshold, and transport.
+- [x] Persist threshold and delivery records in the shared application database,
+  supporting SQLite, PostgreSQL, and MongoDB (the internal-services backends —
+  Elasticsearch is an audit-only backend and never stores this state regardless
+  of which backend audit events use).
+- [x] Use deterministic IDs derived from the rule, period, threshold, and
+  transport. One table, `cost_alert_deliveries`, holds both the thresholds and
+  the deliveries.
+- [x] States: `pending`, `delivering`, `retry`, `delivered`, `dead`, `coalesced`.
+- [x] Store the attempt count, response status, and error. One column, `due_at`,
+  is both the next attempt time and the lease expiry.
+- [x] Atomically claim deliveries so multiple workers cannot send the same event
+  concurrently, and reclaim expired leases after worker failure. The attempt
+  number guards the result, so a stalled worker can't overwrite another's.
+- [ ] Sanitize error details before they are stored.
 
-Implement an outbox with these states:
+Delivery remains at-least-once; webhook receivers should use the idempotency key
+to collapse the narrow send-before-ack failure window.
 
-- `pending`
-- `delivering`
-- `retry`
-- `delivered`
-- `dead`
-- `coalesced`
-
-Store the attempt count, next-attempt time, lease expiry, response status, and
-sanitized error details.
-
-Atomically claim deliveries so multiple workers cannot send the same event
-concurrently. Reclaim expired leases after worker failure. Delivery remains
-at-least-once; webhook receivers should use the idempotency key to collapse the
-narrow send-before-ack failure window.
-
-Treat network errors, timeouts, HTTP 408/429, and HTTP 5xx responses as
+**To build.** Treat network errors, timeouts, HTTP 408/429, and HTTP 5xx responses as
 retryable. Respect a bounded `Retry-After` value when provided; otherwise use
 exponential backoff. Mark other HTTP 4xx responses permanently failed.
 
@@ -192,10 +200,10 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 ### Configuration
 
 - [x] Enabled and disabled configurations.
-- [ ] Environment-resolved URLs and secrets.
+- [x] Environment-resolved URLs and secrets.
 - [x] Duplicate rule IDs, malformed budgets, invalid thresholds, and unsupported
   periods.
-- [ ] Duplicate transport IDs, missing transports, and insecure URLs.
+- [x] Duplicate and missing transports, and insecure or malformed URLs.
 
 ### Evaluation
 
@@ -205,8 +213,8 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 - [x] Global and exact provider, model, adapter, user, and API key filters —
   the last against both a Phase-4 stable id and, for a key that has never
   written an id-bearing row, its masked value.
-- [ ] One event per threshold and period.
-- [ ] Multi-threshold jump coalescing.
+- [x] One event per threshold and period (in the store).
+- [x] Multi-threshold jump coalescing (in the store).
 - [x] Known spend with unpriced or partly priced requests, reported by the endpoint.
 - [ ] Known-spend alerts containing unpriced or unreported requests.
 - [x] Aggregate-backend failures that must not be interpreted as zero spend.
@@ -219,13 +227,14 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
 - [ ] Permanent HTTP 4xx failures.
 - [ ] HTTP 408/429/5xx retries.
 - [ ] `Retry-After`, timeouts, exponential backoff, and maximum attempts.
-- [ ] Lease recovery after worker termination.
-- [ ] Restart deduplication and concurrent-worker claims.
+- [x] Lease recovery after worker termination.
+- [x] Restart deduplication and concurrent-worker claims.
 - [ ] Secret and header redaction in logs.
 
 ### Storage and compatibility
 
-- [ ] Backend contract tests for SQLite, PostgreSQL, and MongoDB outbox state.
+- [x] Backend contract tests for SQLite, PostgreSQL, and MongoDB outbox state
+  (`test_alert_delivery_store.py`). Not yet run on a live PostgreSQL server.
 - [x] Rule-evaluation tests exercising a `user_id`-filtered and an
   `api_key`-filtered rule end to end (`TestCostBudgetContract`). The aggregate filters themselves are
   already covered per backend: `user_id` in
@@ -233,7 +242,8 @@ exponential backoff. Mark other HTTP 4xx responses permanently failed.
   `docs/roadmap/costs-by-api-key.md` Phase 3/4. Elasticsearch has no
   outbox-state tests (it never stores that data — see "Durable delivery"
   above).
-- [ ] Schema creation and additive migrations for existing installations.
+- [x] Schema creation. The table is new and created at startup, so existing
+  installations need no migration.
 - [x] Existing cost tracking and observability behavior remains unchanged when
   alerts are disabled.
 
