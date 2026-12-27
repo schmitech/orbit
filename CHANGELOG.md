@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.5.0] - Unreleased
+## [2.5.0] - 2026-12-27
 
 ### Security
 - **Missing audit records on Elasticsearch**: a request with a long question or answer in a non-Latin script, such as 20,000 Chinese characters, was left out of the audit trail. It is now saved. Existing indexes are updated at startup; records already missed can't be recovered. ([GHSA-x2xx-7grm-xppm](https://github.com/schmitech/orbit/security/advisories/GHSA-x2xx-7grm-xppm))
