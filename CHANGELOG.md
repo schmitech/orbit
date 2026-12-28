@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.1] - Unreleased
+
+### Improvements
+- **Perplexity requests identify ORBIT**: chat and web search requests sent to `api.perplexity.ai` now include the header `X-Pplx-Integration: orbit`, which tells Perplexity they come from ORBIT. It contains no user data, and custom endpoints on other hosts don't get it. ([#516](https://github.com/schmitech/orbit/pull/516))
+
 ## [2.5.0] - 2026-12-27
 
 ### Security
