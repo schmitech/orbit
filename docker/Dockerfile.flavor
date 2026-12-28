@@ -1,16 +1,56 @@
+# llama.cpp runtime to bundle: none, cpu or cuda. Only the selected stage is built.
+ARG LLAMACPP_BACKEND=none
+ARG LLAMACPP_VERSION=v1.2.0
+
+FROM debian:trixie-slim AS llamacpp-none
+RUN mkdir -p /opt/llama.cpp
+
+# Built from source: the official ghcr.io/ggml-org/llama.cpp binaries need a
+# newer glibc than the python:3.12-slim (Debian 13) runtime stage has.
+FROM debian:trixie-slim AS llamacpp-cpu
+ARG LLAMACPP_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake git
+RUN git clone --depth 1 --branch "${LLAMACPP_VERSION}" https://github.com/ggml-org/llama.cpp /src && \
+    cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+        -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF && \
+    cmake --build /build --target llama-server -j "$(nproc)" && \
+    mkdir -p /opt/llama.cpp && \
+    cp /build/bin/llama-server /opt/llama.cpp/ && \
+    find /build -name '*.so*' -exec cp -P {} /opt/llama.cpp/ \;
+
+# Ubuntu 24.04's glibc is older than the runtime stage's, so this build runs there.
+FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS llamacpp-cuda
+ARG LLAMACPP_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake g++-14 gcc-14 git
+ENV CC=gcc-14 CXX=g++-14 CUDAHOSTCXX=g++-14
+RUN git clone --depth 1 --branch "${LLAMACPP_VERSION}" https://github.com/ggml-org/llama.cpp /src && \
+    cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+        -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF \
+        -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined && \
+    cmake --build /build --target llama-server ggml-cuda -j "$(nproc)" && \
+    mkdir -p /opt/llama.cpp && \
+    cp /build/bin/llama-server /opt/llama.cpp/ && \
+    find /build -name '*.so*' -exec cp -P {} /opt/llama.cpp/ \; && \
+    cp -P /usr/local/cuda/lib64/libcudart.so.* /usr/local/cuda/lib64/libcublas.so.* \
+        /usr/local/cuda/lib64/libcublasLt.so.* /opt/llama.cpp/
+
+FROM llamacpp-${LLAMACPP_BACKEND} AS llamacpp
+
 FROM python:3.12-slim
 
 WORKDIR /orbit
 
-ARG CUDA_VER=cu121
+# PyTorch wheel channel. No flavor runs PyTorch on a GPU (the CUDA llama.cpp
+# image does its GPU work in llama-server), so the CPU wheels save several GB.
+ARG CUDA_VER=cpu
 ARG UID=1001
 ARG GID=0
-# Image default profile (a user can still pick a different one at runtime via
-# -e ORBIT_PROFILE=..., as long as INCLUDE_OLLAMA matches what that profile needs).
-ARG ORBIT_FLAVOR=openai
-# Whether to bundle a local Ollama runtime. Required for the ollama flavor
-# (inference + vision + embeddings all run locally); not needed for openai/gemini.
-ARG INCLUDE_OLLAMA=false
 # Node.js version for the bundled orbitchat UI.
 ARG NODE_MAJOR=20
 
@@ -36,11 +76,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Bundled Ollama runtime — only for images that declare INCLUDE_OLLAMA=true.
-RUN if [ "$INCLUDE_OLLAMA" = "true" ]; then \
-        curl -fsSL https://ollama.com/install.sh | sh; \
-    fi
-
 ENV OMP_NUM_THREADS=4 \
     MKL_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4 \
@@ -64,15 +99,17 @@ COPY install/generate_requirements.py /orbit/install/
 COPY install/setup.sh /orbit/install/
 RUN chmod +x /orbit/install/setup.sh
 
+# torch goes first: docling and others depend on it, and would otherwise pull
+# the default PyPI build with its CUDA libraries.
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
     pip install --no-cache-dir uv tomli && \
     cd /orbit/install && \
     python3 generate_requirements.py all --output /tmp/requirements.txt && \
     grep -Ev '^(torch|torchvision)([<=>[:space:]]|$)' /tmp/requirements.txt > /tmp/requirements-no-torch.txt && \
-    uv pip install --system --no-cache-dir -r /tmp/requirements-no-torch.txt && \
     uv pip install --system --no-cache-dir --index-url "https://download.pytorch.org/whl/${CUDA_VER}" \
         "torch>=2.2.2,<3.0.0" \
         "torchvision>=0.17.0,<1" && \
+    uv pip install --system --no-cache-dir -r /tmp/requirements-no-torch.txt && \
     rm /tmp/requirements-no-torch.txt /tmp/requirements.txt
 
 COPY server/ /orbit/server/
@@ -117,10 +154,31 @@ COPY docker/flavors/ /orbit/docker/flavors/
 COPY docker/entrypoint-flavor.sh /orbit/entrypoint-flavor.sh
 RUN chmod +x /orbit/entrypoint-flavor.sh
 
+# ═══════════════════════════════════════════════════════════════════════════
+# Flavor-specific layers. Keep these args below everything the flavors have in
+# common: a build arg changes the cache key of every RUN after it, so declared
+# earlier they would stop the images from sharing the layers above.
+# ═══════════════════════════════════════════════════════════════════════════
+# Image default profile (a user can still pick a different one at runtime via
+# -e ORBIT_PROFILE=..., as long as the image bundles the runtime it needs).
+ARG ORBIT_FLAVOR=openai
+# Whether to bundle a local Ollama runtime. Required for the ollama flavor
+# (inference + vision + embeddings all run locally); not needed for openai/gemini.
+ARG INCLUDE_OLLAMA=false
+ARG LLAMACPP_BACKEND=none
+
+# Bundled Ollama runtime — only for images that declare INCLUDE_OLLAMA=true.
+RUN if [ "$INCLUDE_OLLAMA" = "true" ]; then \
+        curl -fsSL https://ollama.com/install.sh | sh; \
+    fi
+
+COPY --from=llamacpp /opt/llama.cpp /opt/llama.cpp
+
 # Image capability marker consumed by entrypoint-flavor.sh: rejects a runtime
 # ORBIT_PROFILE the image wasn't built to support (e.g. ollama on a
 # no-Ollama image) before anything starts.
-RUN printf 'IMAGE_FLAVOR=%s\nIMAGE_HAS_OLLAMA=%s\n' "$ORBIT_FLAVOR" "$INCLUDE_OLLAMA" > /orbit/.orbit-flavor
+RUN printf 'IMAGE_FLAVOR=%s\nIMAGE_HAS_OLLAMA=%s\nIMAGE_LLAMACPP=%s\n' \
+    "$ORBIT_FLAVOR" "$INCLUDE_OLLAMA" "$LLAMACPP_BACKEND" > /orbit/.orbit-flavor
 
 RUN mkdir -p /orbit/logs /orbit/data /orbit/models /orbit/config-runtime
 

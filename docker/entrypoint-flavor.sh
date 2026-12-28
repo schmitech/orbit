@@ -5,7 +5,7 @@ set -euo pipefail
 # ORBIT Flavor Image Entrypoint
 # ═══════════════════════════════════════════════════════════════════════════
 # Runs as PID 1 under tini (see Dockerfile.flavor ENTRYPOINT). Starts ORBIT,
-# orbitchat, and (ollama flavor only) a local Ollama daemon as supervised
+# orbitchat, and (ollama/llamacpp flavors) the local model servers as supervised
 # children; exits (and lets tini forward the signal to the group) as soon as
 # any required process exits, so `docker stop`/a crash both terminate cleanly.
 #
@@ -20,6 +20,7 @@ echo "════════════════════════�
 
 IMAGE_FLAVOR=""
 IMAGE_HAS_OLLAMA="false"
+IMAGE_LLAMACPP="none"
 if [ -f /orbit/.orbit-flavor ]; then
     # shellcheck source=/dev/null
     source /orbit/.orbit-flavor
@@ -126,13 +127,19 @@ fi
 # a mismatched runtime override on a non-ollama image fails fast and loud.
 case "$ORBIT_PROFILE" in
     ollama) PROFILE_NEEDS_OLLAMA="true" ;;
-    openai|gemini|openrouter|cohere) PROFILE_NEEDS_OLLAMA="false" ;;
+    openai|gemini|openrouter|cohere|llamacpp) PROFILE_NEEDS_OLLAMA="false" ;;
     *) echo "Error: unknown ORBIT_PROFILE '$ORBIT_PROFILE'" >&2; exit 1 ;;
 esac
 
 if [ "$PROFILE_NEEDS_OLLAMA" = "true" ] && [ "$IMAGE_HAS_OLLAMA" != "true" ]; then
     echo "Error: profile '$ORBIT_PROFILE' requires a bundled Ollama runtime, but this image does not include one." >&2
     echo "Pull schmitech/orbit-ollama instead, or select a profile this image supports." >&2
+    exit 1
+fi
+
+if [ "$ORBIT_PROFILE" = "llamacpp" ] && [ "$IMAGE_LLAMACPP" = "none" ]; then
+    echo "Error: profile 'llamacpp' requires a bundled llama.cpp runtime, but this image does not include one." >&2
+    echo "Pull schmitech/orbit-llamacpp instead, or select a profile this image supports." >&2
     exit 1
 fi
 
@@ -188,6 +195,66 @@ if [ "$PROFILE_NEEDS_OLLAMA" = "true" ]; then
             echo "Ollama model already present: $model"
         fi
     done
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════
+# llama.cpp (llamacpp flavor only)
+# ═══════════════════════════════════════════════════════════════════════════
+if [ "$ORBIT_PROFILE" = "llamacpp" ]; then
+    # Override the URLs to run another GGUF model. Pinned to a revision so the
+    # files can't change under a published image.
+    GEMMA_REPO="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2"
+    NOMIC_REPO="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/0188c9bf409793f810680a5a431e7b899c46104c"
+    LLAMACPP_MODEL_URL="${LLAMACPP_MODEL_URL:-$GEMMA_REPO/gemma-4-E2B-it-Q4_K_M.gguf}"
+    LLAMACPP_MMPROJ_URL="${LLAMACPP_MMPROJ_URL-$GEMMA_REPO/mmproj-F16.gguf}"
+    LLAMACPP_EMBEDDING_URL="$NOMIC_REPO/nomic-embed-text-v1.5.Q8_0.gguf"
+    # Must match LLAMACPP_CTX in docker/runtime_profiles.py.
+    LLAMACPP_CTX=16384
+
+    fetch_gguf() {
+        # Keyed by URL, since different repositories reuse names like mmproj-F16.gguf.
+        GGUF_PATH="/orbit/models/$(printf '%s' "$1" | sha256sum | cut -c1-12)-$(basename "$1")"
+        if [ -f "$GGUF_PATH" ]; then
+            echo "Model already present: $(basename "$1")"
+            return
+        fi
+        echo "Downloading model: $(basename "$1")"
+        curl -fsSL --retry 5 -C - -o "$GGUF_PATH.part" "$1"
+        mv "$GGUF_PATH.part" "$GGUF_PATH"
+    }
+
+    start_llama_server() {
+        local name="$1" port="$2"; shift 2
+        # Loopback only: these servers have no authentication.
+        LD_LIBRARY_PATH=/opt/llama.cpp /opt/llama.cpp/llama-server \
+            --host 127.0.0.1 --port "$port" --no-ui "$@" > "/orbit/logs/$name.log" 2>&1 &
+        local pid=$!
+        PIDS+=("$pid"); NAMES+=("$name")
+        # /health answers 503 until the model is loaded.
+        until curl -sf "http://127.0.0.1:$port/health" > /dev/null 2>&1; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Error: $name exited while loading its model" >&2
+                tail -n 50 "/orbit/logs/$name.log" >&2
+                exit 1
+            fi
+            sleep 1
+        done
+        echo "$name is ready"
+    }
+
+    fetch_gguf "$LLAMACPP_MODEL_URL"
+    CHAT_ARGS=(--model "$GGUF_PATH" --ctx-size "$LLAMACPP_CTX" --reasoning off)
+    if [ -n "$LLAMACPP_MMPROJ_URL" ]; then
+        fetch_gguf "$LLAMACPP_MMPROJ_URL"
+        CHAT_ARGS+=(--mmproj "$GGUF_PATH")
+    fi
+    fetch_gguf "$LLAMACPP_EMBEDDING_URL"
+
+    echo "Starting llama.cpp ($IMAGE_LLAMACPP)..."
+    start_llama_server llama-chat 8080 "${CHAT_ARGS[@]}"
+    # An input has to fit in one physical batch, so size it to the model's context.
+    start_llama_server llama-embedding 8081 --model "$GGUF_PATH" --embedding \
+        --parallel 1 --ctx-size 2048 --batch-size 2048 --ubatch-size 2048
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════

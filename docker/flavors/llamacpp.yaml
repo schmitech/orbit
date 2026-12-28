@@ -1,0 +1,22 @@
+# Runtime profile for the schmitech/orbit-llamacpp (CPU) and
+# schmitech/orbit-llamacpp-cuda (NVIDIA) flavor images.
+# Loaded by docker/runtime_profiles.py — see that file's module docstring.
+# The GGUF files and llama-server flags are set in docker/entrypoint-flavor.sh.
+
+required_env_var: null  # no credential required
+needs_ollama: false
+
+inference:
+  provider: llama_cpp
+  model: gemma4-e2b-api  # preset name in install/default-config/llama_cpp.yaml
+
+embedding:
+  provider: llama_cpp
+  model: nomic-embed-text-v1.5
+
+vision:
+  provider: llama_cpp
+  model: "gemma4:e2b"
+
+allowed_models: []
+extra_adapters: []

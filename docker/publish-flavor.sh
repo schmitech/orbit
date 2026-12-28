@@ -14,7 +14,8 @@
 #
 # Each flavor publishes to its own Docker Hub repository:
 #   schmitech/orbit-ollama, schmitech/orbit-openai, schmitech/orbit-gemini,
-#   schmitech/orbit-openrouter, schmitech/orbit-cohere
+#   schmitech/orbit-openrouter, schmitech/orbit-cohere,
+#   schmitech/orbit-llamacpp, schmitech/orbit-llamacpp-cuda
 #
 # USAGE:
 #   ./publish-flavor.sh --build --flavor ollama --tag 1.0.0
@@ -24,8 +25,10 @@
 # OPTIONS:
 #   --build              Build the Docker image(s)
 #   --publish            Build and push to Docker Hub
-#   --flavor NAME        One of: ollama, openai, gemini, openrouter, cohere
-#   --all-flavors        Build/publish every flavor
+#   --flavor NAME        One of: ollama, openai, gemini, openrouter, cohere,
+#                        llamacpp, llamacpp-cuda
+#   --all-flavors        Build/publish every flavor except llamacpp-cuda, which
+#                        needs a test on an NVIDIA machine first
 #   --tag VERSION        Version tag (e.g. 1.0.0); also updates :latest
 #   --no-cache           Build without using Docker layer cache
 #   --help               Show this help message
@@ -48,10 +51,12 @@ VERSION_TAG=""
 FLAVOR=""
 ALL_FLAVORS=false
 
-FLAVORS=(ollama openai gemini openrouter cohere)
+FLAVORS=(ollama openai gemini openrouter cohere llamacpp)
+# Only built when named with --flavor.
+EXTRA_FLAVORS=(llamacpp-cuda)
 
 print_help() {
-    sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
 }
 
@@ -62,8 +67,16 @@ repo_for_flavor() {
 include_ollama_for_flavor() {
     case "$1" in
         ollama) echo "true" ;;
-        openai|gemini|openrouter|cohere) echo "false" ;;
+        openai|gemini|openrouter|cohere|llamacpp|llamacpp-cuda) echo "false" ;;
         *) echo -e "${RED}Unknown flavor: $1${NC}" >&2; exit 1 ;;
+    esac
+}
+
+llamacpp_backend_for_flavor() {
+    case "$1" in
+        llamacpp) echo "cpu" ;;
+        llamacpp-cuda) echo "cuda" ;;
+        *) echo "none" ;;
     esac
 }
 
@@ -77,8 +90,9 @@ build_flavor() {
     echo -e "${BLUE}Building ${repo} (ORBIT_FLAVOR=${flavor}, INCLUDE_OLLAMA=${include_ollama})...${NC}"
 
     local build_args=(
-        --build-arg "ORBIT_FLAVOR=${flavor}"
+        --build-arg "ORBIT_FLAVOR=${flavor%-cuda}"
         --build-arg "INCLUDE_OLLAMA=${include_ollama}"
+        --build-arg "LLAMACPP_BACKEND=$(llamacpp_backend_for_flavor "$flavor")"
     )
     if [ "$NO_CACHE" = true ]; then
         build_args+=(--no-cache)
@@ -128,7 +142,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ "$ALL_FLAVORS" != true ] && [ -z "$FLAVOR" ]; then
-    echo -e "${RED}Specify --flavor <ollama|openai|gemini> or --all-flavors${NC}"
+    echo -e "${RED}Specify --flavor <name> or --all-flavors${NC}"
     exit 1
 fi
 
@@ -139,11 +153,11 @@ fi
 
 if [ -n "$FLAVOR" ]; then
     match=false
-    for f in "${FLAVORS[@]}"; do
+    for f in "${FLAVORS[@]}" "${EXTRA_FLAVORS[@]}"; do
         [ "$f" = "$FLAVOR" ] && match=true
     done
     if [ "$match" != true ]; then
-        echo -e "${RED}Invalid --flavor: ${FLAVOR}. Use one of: ${FLAVORS[*]}${NC}"
+        echo -e "${RED}Invalid --flavor: ${FLAVOR}. Use one of: ${FLAVORS[*]} ${EXTRA_FLAVORS[*]}${NC}"
         exit 1
     fi
 fi

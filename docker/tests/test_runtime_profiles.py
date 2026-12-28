@@ -21,7 +21,7 @@ def runtime_config_dir(tmp_path):
     return dest
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_get_profile_known(profile_id):
     profile = rp.get_profile(profile_id)
     assert profile.profile_id == profile_id
@@ -292,7 +292,7 @@ def test_cohere_profile_enables_stt_only_and_skill_routing(runtime_config_dir):
     assert "adapters/image-generator.yaml" not in registry["import"]
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_enables_selected_inference_and_vision_providers(profile_id, runtime_config_dir):
     profile = rp.get_profile(profile_id)
     rp.resolve_config(profile, runtime_config_dir)
@@ -305,7 +305,7 @@ def test_resolve_config_enables_selected_inference_and_vision_providers(profile_
     assert vision["visions"][profile.vision_provider]["model"] == profile.vision_model
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_enables_global_vision_flag(profile_id, runtime_config_dir):
     # file_processing_service.py reads the global vision.enabled (default
     # false) as self.enable_vision; if false, image uploads are routed
@@ -319,7 +319,7 @@ def test_resolve_config_enables_global_vision_flag(profile_id, runtime_config_di
     assert vision["vision"]["provider"] == profile.vision_provider
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_enables_global_embedding_flag(profile_id, runtime_config_dir):
     # base_retriever.py treats embedding.enabled: false as an explicit
     # disable and skips creating any embedding service at all, independent
@@ -342,7 +342,7 @@ def test_resolve_config_points_sqlite_at_data_volume_and_drops_audio_imports(run
     assert "tts.yaml" not in config["import"]
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_enables_audit_for_cost_tracking(profile_id, runtime_config_dir):
     # /admin/observability/usage (the Costs tab) 503s unless inference
     # auditing is on — usage/cost rows are read straight from audit records.
@@ -354,7 +354,7 @@ def test_resolve_config_enables_audit_for_cost_tracking(profile_id, runtime_conf
     assert config["internal_services"]["audit"]["admin_events"]["enabled"] is True
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_keeps_pricing_import(profile_id, runtime_config_dir):
     # pricing.yaml backs the local rate table the Costs tab estimates from;
     # _resolve_docker_paths prunes the import list, so guard against it
@@ -367,7 +367,7 @@ def test_resolve_config_keeps_pricing_import(profile_id, runtime_config_dir):
     assert (runtime_config_dir / "pricing.yaml").exists()
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_sets_global_default_inference_provider(profile_id, runtime_config_dir):
     profile = rp.get_profile(profile_id)
     rp.resolve_config(profile, runtime_config_dir)
@@ -393,7 +393,7 @@ def test_ollama_profile_keeps_ollama_inference_enabled(runtime_config_dir):
     assert inference["inference"]["ollama"]["enabled"] is True
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_simple_chat_is_loaded_with_flavor_provider(profile_id, runtime_config_dir):
     # The seeded default-key maps to simple-chat, so every flavor must load it
     # and point it at a provider the image actually has.
@@ -419,7 +419,7 @@ def test_resolve_config_limits_adapter_registry_to_chat_adapters(runtime_config_
     assert adapters_registry["import"] == [rp.SIMPLE_CHAT_FILE, rp.ADAPTER_FILE]
 
 
-@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere"])
+@pytest.mark.parametrize("profile_id", ["ollama", "openai", "gemini", "openrouter", "cohere", "llamacpp"])
 def test_resolve_config_uses_writable_absolute_paths_for_uploads_and_chroma(profile_id, runtime_config_dir):
     # WORKDIR /orbit is root-owned; the container runs as a non-root user, so
     # the canonical relative defaults ("./uploads", "./chroma_db") fail with
@@ -455,3 +455,34 @@ def test_generate_orbitchat_config_single_mode(tmp_path):
     assert generated["features"]["enableFeedbackButtons"] is True
     assert generated["features"]["enableConversationThreads"] is True
     assert generated["features"]["enableAutocomplete"] is True
+
+
+def test_llamacpp_profile_uses_bundled_servers(runtime_config_dir):
+    profile = rp.get_profile("llamacpp")
+    rp.check_credential(profile, {})  # does not raise
+    rp.resolve_config(profile, runtime_config_dir)
+
+    def load(name):
+        return yaml.safe_load((runtime_config_dir / name).read_text())
+
+    inference = load("inference.yaml")["inference"]
+    assert inference["llama_cpp"]["enabled"] is True
+    assert inference["ollama"]["enabled"] is False
+    preset = load("llama_cpp.yaml")["llama_cpp_presets"][inference["llama_cpp"]["use_preset"]]
+    assert preset["mode"] == "api"
+    assert preset["base_url"] == rp.LLAMACPP_CHAT_URL
+
+    vision = load("vision.yaml")
+    assert vision["vision"]["provider"] == "llama_cpp"
+    assert vision["visions"]["llama_cpp"]["mode"] == "api"
+    assert vision["visions"]["llama_cpp"]["base_url"] == rp.LLAMACPP_CHAT_URL
+
+    embeddings = load("embeddings.yaml")
+    assert embeddings["embedding"]["provider"] == "llama_cpp"
+    assert embeddings["embeddings"]["llama_cpp"]["mode"] == "api"
+    assert embeddings["embeddings"]["llama_cpp"]["base_url"] == rp.LLAMACPP_EMBEDDING_URL
+
+
+def test_llamacpp_context_matches_entrypoint():
+    entrypoint = (REPO_ROOT / "docker" / "entrypoint-flavor.sh").read_text()
+    assert f"LLAMACPP_CTX={rp.LLAMACPP_CTX}\n" in entrypoint

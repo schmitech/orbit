@@ -6,8 +6,8 @@ working configuration for that flavor: inference/vision/embedding provider
 wiring, the simple-chat and simple-chat-with-files adapters, and the matching orbitchat UI
 config. This is packaging/runtime glue, not server code.
 
-Supported profiles: ollama, openai, gemini. Each requires exactly one
-runtime credential (or none, for ollama) so the whole multimodal stack
+Supported profiles: see docker/flavors/. Each requires exactly one
+runtime credential (or none, for ollama and llamacpp) so the whole multimodal stack
 (chat + vision + embeddings) comes up from a single API key.
 """
 
@@ -35,6 +35,12 @@ SIMPLE_CHAT_FILE = "adapters/passthrough.yaml"
 # docker/flavors/ollama.yaml's inference.model / vision.model.
 OLLAMA_GEMMA4_MODEL = "gemma4-e2b-cpu"  # preset name in install/default-config/ollama.yaml
 OLLAMA_GEMMA4_TAG = "gemma4:e2b"  # resolved Ollama model tag, must match the preset
+
+# llama-server endpoints started by docker/entrypoint-flavor.sh, whose ports and
+# context size must match. ORBIT uses the context size for its history budget.
+LLAMACPP_CHAT_URL = "http://127.0.0.1:8080/v1"
+LLAMACPP_EMBEDDING_URL = "http://127.0.0.1:8081/v1"
+LLAMACPP_CTX = 16384
 
 # Per-flavor profile definitions live in docker/flavors/*.yaml so new flavors,
 # generator adapters (config/adapters/*-generator.yaml), and provider
@@ -144,6 +150,7 @@ def resolve_config(profile: RuntimeProfile, config_dir: Path) -> None:
     _resolve_simple_chat(profile, config_dir / SIMPLE_CHAT_FILE)
     _resolve_inference_preset(profile, config_dir / "inference.yaml")
     _resolve_provider_enablement(profile, config_dir)
+    _resolve_llamacpp(profile, config_dir)
     _resolve_docker_paths(profile, config_dir / "config.yaml")
     _resolve_adapter_registry(config_dir / "adapters.yaml")
     _resolve_stores(config_dir / "stores.yaml")
@@ -446,13 +453,38 @@ def _resolve_skill_routing(profile: RuntimeProfile, config_path: Path) -> None:
 
 
 def _resolve_inference_preset(profile: RuntimeProfile, inference_path: Path) -> None:
-    if profile.inference_provider != "ollama" or not inference_path.exists():
+    if profile.inference_provider not in ("ollama", "llama_cpp") or not inference_path.exists():
         return
     data = _load_yaml(inference_path)
-    ollama_block = data.get("inference", {}).get("ollama")
-    if ollama_block is not None:
-        ollama_block["use_preset"] = profile.inference_model
+    provider_block = data.get("inference", {}).get(profile.inference_provider)
+    if provider_block is not None:
+        provider_block["use_preset"] = profile.inference_model
     _dump_yaml(inference_path, data)
+
+
+def _resolve_llamacpp(profile: RuntimeProfile, config_dir: Path) -> None:
+    """Point chat, vision and embeddings at the bundled llama-server processes.
+    The canonical vision/embedding blocks load GGUF files in-process instead,
+    which needs llama-cpp-python (not in the image)."""
+    if profile.inference_provider != "llama_cpp":
+        return
+
+    presets_path = config_dir / "llama_cpp.yaml"
+    data = _load_yaml(presets_path)
+    preset = data["llama_cpp_presets"][profile.inference_model]
+    preset["base_url"] = LLAMACPP_CHAT_URL
+    preset["n_ctx"] = LLAMACPP_CTX
+    _dump_yaml(presets_path, data)
+
+    vision_path = config_dir / "vision.yaml"
+    data = _load_yaml(vision_path)
+    data["visions"]["llama_cpp"].update(mode="api", base_url=LLAMACPP_CHAT_URL)
+    _dump_yaml(vision_path, data)
+
+    embeddings_path = config_dir / "embeddings.yaml"
+    data = _load_yaml(embeddings_path)
+    data["embeddings"]["llama_cpp"].update(mode="api", base_url=LLAMACPP_EMBEDDING_URL)
+    _dump_yaml(embeddings_path, data)
 
 
 def generate_orbitchat_config(profile: RuntimeProfile, template_path: Path, output_path: Path) -> None:

@@ -1,8 +1,10 @@
 # Flavor Images Update Playbook
 
 Step-by-step checklist for updating `schmitech/orbit-ollama`,
-`schmitech/orbit-openai`, `schmitech/orbit-gemini` after a code or config
-change. See [`docker/README.md`](README.md) for the full flag/option
+`schmitech/orbit-openai`, `schmitech/orbit-gemini`,
+`schmitech/orbit-openrouter`, `schmitech/orbit-cohere`,
+`schmitech/orbit-llamacpp` after a code or config change. Only `:latest` is published: older versions are not kept, because of
+frequent security fixes. See [`docker/README.md`](README.md) for the full flag/option
 reference and [`docs/docker-bundle-plan.md`](../docs/docker-bundle-plan.md)
 for the design. Prerequisite: `docker login` to the `schmitech` Docker Hub
 account (Docker Desktop's stored credentials work).
@@ -20,17 +22,25 @@ You do **not** need a flavor rebuild for changes to `docker/Dockerfile`,
 `docker/docker-entrypoint.sh`, `docker/publish.sh`, or `docker/compose/*` —
 those belong to the separate lean server-only image.
 
-## 2. Rebuild orbitchat if you touched it
+## 2. Export a clean build context and build orbitchat in it
 
-`docker/Dockerfile.flavor` copies the **prebuilt** `clients/orbitchat/dist/`;
-it does not run a build inside the image.
+Build from a clean export of `HEAD`, not from your checkout: Vite bakes
+`clients/orbitchat/.env.local` (and `orbitchat.yaml`) into the UI bundle, which
+would publish your local auth settings. Commit anything you want in the images
+first; uncommitted changes are not exported.
+
+`docker/Dockerfile.flavor` copies the **prebuilt** `clients/orbitchat/dist/`,
+which is not in git, so build it in every new export. (The root `dist/` is the
+ORBIT release tarball, not the UI.)
 
 ```bash
-cd clients/orbitchat && npm ci && npm run build && cd ../..
+# From the repository root
+export CTX="$(mktemp -d)"
+git archive HEAD | tar -x -C "$CTX"
+(cd "$CTX/clients/orbitchat" && npm ci && npm run build)
 ```
 
-Skip this step if `clients/orbitchat/` didn't change — the existing `dist/`
-is still valid.
+Keep using the same shell: the steps below need `$CTX`.
 
 ## 3. Run the resolver unit tests
 
@@ -49,7 +59,7 @@ history in `docs/docker-bundle-plan.md`). `openai` is the cheapest to
 iterate on (no Ollama binary/model pull).
 
 ```bash
-cd docker
+cd "$CTX/docker"
 docker build -f Dockerfile.flavor \
   --build-arg ORBIT_FLAVOR=openai --build-arg INCLUDE_OLLAMA=false \
   -t orbit-flavor-test:openai ..
@@ -64,7 +74,7 @@ until curl -sf http://localhost:13000/health >/dev/null 2>&1 || \
       [ "$(docker inspect -f '{{.State.Status}}' orbit-flavor-test 2>/dev/null)" != "running" ]; do
   sleep 2
 done
-docker logs orbit-flavor-test | grep -A3 "CONFIGURATION WARNING" || echo "no registry warnings — good"
+docker exec orbit-flavor-test grep -A3 "CONFIGURATION WARNING" /orbit/logs/orbit.log || echo "no registry warnings — good"
 ```
 
 **Prove the chat path actually works** (not just that the container started):
@@ -86,7 +96,7 @@ step 1 broke it; do not publish until this is fixed.
 If you changed the ollama flavor specifically (inference.yaml, ollama.yaml
 presets, or the gemma4 model choice), also build and run it at least once —
 the model pull adds several GB/minutes, so it's fine to skip this for
-changes clearly scoped to openai/gemini only.
+changes clearly scoped to the other flavors.
 
 ```bash
 docker build -f Dockerfile.flavor \
@@ -114,37 +124,50 @@ docker rm -f orbit-flavor-test 2>/dev/null
 docker rmi orbit-flavor-test:openai 2>/dev/null
 ```
 
-## 5. Bump the version tag
+## 5. Build and publish all flavors
 
-Pick the next semver tag (check existing tags: `docker manifest inspect
-schmitech/orbit-openai:latest` or the Docker Hub UI). There's no `:basic`
-suffix or `-openai` config-dir tagging scheme here — each flavor is its own
-repository, so the tag is just the version, e.g. `1.1.0`.
-
-## 6. Build and publish all three flavors
+Leave out `--tag`, so that only `:latest` is pushed:
 
 ```bash
-cd docker
-./publish-flavor.sh --publish --all-flavors --tag <NEW_VERSION>
+cd "$CTX/docker"
+./publish-flavor.sh --publish --all-flavors
 ```
 
-This builds all three (`ollama` with `INCLUDE_OLLAMA=true`, `openai`/`gemini`
-without) and pushes `:latest` + `:<NEW_VERSION>` to each repository. To
-update a single flavor only (e.g. a fix that only touches the gemini
-profile):
+This builds every flavor except `llamacpp-cuda` (see below) and replaces
+`:latest` in each repository. The images share most of their layers: about
+4.6 GB in common, plus 2.7 GB for `ollama`'s runtime. To update a single flavor
+only:
 
 ```bash
-./publish-flavor.sh --publish --flavor gemini --tag <NEW_VERSION>
+./publish-flavor.sh --publish --flavor gemini
 ```
 
-## 7. Verify what's actually live
+### The CUDA image
+
+`llamacpp-cuda` is left out of `--all-flavors` because it has to be tested on a
+machine with an NVIDIA GPU, the NVIDIA driver and the NVIDIA Container Toolkit
+(a cloud GPU VM works). There, do step 2, then:
+
+```bash
+cd "$CTX/docker"
+./publish-flavor.sh --build --flavor llamacpp-cuda
+docker run -d --name orbit-flavor-test --gpus all -p 13000:3000 -p 15173:5173 \
+  -v orbit-flavor-test-models:/orbit/models \
+  schmitech/orbit-llamacpp-cuda:latest
+```
+
+Run the health and chat checks from step 4, then confirm the GPU is really used,
+because llama.cpp silently falls back to the CPU: `nvidia-smi` on the host must
+list `llama-server` with a few GB of memory. Publish it with
+`./publish-flavor.sh --publish --flavor llamacpp-cuda`.
+
+## 6. Verify what's actually live
 
 Local build success doesn't confirm the push landed — pull it back down:
 
 ```bash
-for repo in orbit-ollama orbit-openai orbit-gemini; do
+for repo in orbit-ollama orbit-openai orbit-gemini orbit-openrouter orbit-cohere orbit-llamacpp; do
   docker pull "schmitech/${repo}:latest"
-  docker pull "schmitech/${repo}:<NEW_VERSION>"
 done
 ```
 
@@ -157,11 +180,11 @@ done
 > serving a months-old image. Prefer `publish-flavor.sh` (which braces
 > correctly) over hand-rolled `for` loops for exactly this reason.
 
-Confirm the pulled image actually contains the current checkout rather than a
+Confirm the pulled image actually contains the exported commit rather than a
 cached layer or a mis-tagged build — compare a file that changes most releases:
 
 ```bash
-shasum server/admin/admin_panel.js
+shasum "$CTX/server/admin/admin_panel.js"
 docker run --rm --entrypoint sh "schmitech/orbit-gemini:latest" \
   -c 'shasum /orbit/server/admin/admin_panel.js'
 ```
@@ -171,17 +194,16 @@ Then do a clean pull-and-run exactly as documented in the main
 repository checked out, to confirm the published image works the way a new
 user would experience it.
 
-## 8. Record the change
+## 7. Record the change
 
-Note the new version tag in your release notes / changelog if the project
+Note the image refresh in your release notes / changelog if the project
 keeps one. There's no separate "flavor images changelog" — these ride along
 with the main ORBIT version.
 
 ## Known gap
 
-`publish-flavor.sh` only builds from the current checkout — it does not
+`publish-flavor.sh` only builds from the tree it is run in — it does not
 support `--source release`/`local-tarball` like `docker/publish.sh` does,
 because `utils/scripts/build-tarball.sh` doesn't currently package
 `clients/orbitchat/`. If you need to publish a flavor image from a tagged
-release rather than a working checkout, update `build-tarball.sh` first (or
-`git checkout` the release tag locally before running this playbook).
+release, use the tag instead of `HEAD` in step 2's `git archive`.

@@ -1,0 +1,10 @@
+# Local-only files that must not end up in published images.
+.git
+venv
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.env
+**/.env.local
+server/tests/perf/results
