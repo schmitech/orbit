@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlparse
 
 import httpx
 
@@ -50,6 +51,8 @@ async def search_perplexity(
         'Authorization': f'Bearer {api_key}',
         'Content-Type': 'application/json',
     }
+    if (urlparse(url).hostname or '').lower() == 'api.perplexity.ai':
+        headers['X-Pplx-Integration'] = 'orbit'
 
     async with httpx.AsyncClient() as client:
         response = await client.post(

@@ -12,6 +12,7 @@ These providers use the same API structure as OpenAI but with different:
 """
 
 from typing import Any
+from urllib.parse import urlparse
 import asyncio
 from openai import AsyncOpenAI
 import httpx
@@ -179,11 +180,15 @@ class OpenAICompatibleBaseService(ProviderAIService):
             timeout=httpx.Timeout(60.0, connect=5.0)
         )
 
-        self.client = AsyncOpenAI(
-            api_key=self.api_key,
-            base_url=self.base_url,
-            http_client=http_client
-        )
+        client_kwargs: dict[str, Any] = {
+            "api_key": self.api_key,
+            "base_url": self.base_url,
+            "http_client": http_client,
+        }
+        if (urlparse(self.base_url).hostname or "").lower() == "api.perplexity.ai":
+            client_kwargs["default_headers"] = {"X-Pplx-Integration": "orbit"}
+
+        self.client = AsyncOpenAI(**client_kwargs)
 
         self._reset_connection_state()
 
