@@ -265,8 +265,8 @@ Save it: removing the container deletes its log, while the admin account stays i
 **Prerequisites:** Python 3.12+, an internet connection for downloads, and [Ollama](https://ollama.com/) installed and running. If needed, run `ollama serve` in a separate terminal. On Windows, follow the [installation guide](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.1/orbit-2.5.1.tar.gz
-tar -xzf orbit-2.5.1.tar.gz && cd orbit-2.5.1
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.2/orbit-2.5.2.tar.gz
+tar -xzf orbit-2.5.2.tar.gz && cd orbit-2.5.2
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

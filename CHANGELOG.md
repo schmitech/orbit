@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.5.2] - 2026-12-29
+
+### Security
+- **Web pages could place text outside the untrusted part of the prompt**: titles, URLs and snippets from `web-search` adapters reached the model without the untrusted label that page text has, and any of them, page text included, could close the `<context>` block. A page returned by a search could use this to try to change the answer. Each result is now a single labeled block that its text can't close. Reported by Capri ([Capri Security](https://caprisecurity.com)).
+- **MCP tool output could pose as a trusted tool skill**: a tool's result or error could close its `<tool_result>` tag and add a fake `<trusted_skill>` block. These tags are now neutralized in tool output.
+- **Uploaded files and retrieved data could close the `<context>` block**: a file, document or database value containing `</context>` could place text outside the block that holds retrieved data. These tags are now neutralized for all adapters.
+  - These changes lower the risk of prompt injection but can't rule it out: a model may still follow text it was told not to trust.
+
 ## [2.5.1] - 2026-12-29
 
 ### Bug Fixes
@@ -11,12 +19,6 @@
 
 ### Improvements
 - **Audit details in a dialog**: selecting a row in the admin panel's Audit tab now opens its details in a dialog over the page instead of in a narrow column on the right, so you keep your place in the table. Close it with the Close button, Esc or a click outside.
-
-### Security
-- **Web pages could place text outside the untrusted part of the prompt**: titles, URLs and snippets from `web-search` adapters reached the model without the untrusted label that page text has, and any of them, page text included, could close the `<context>` block. A page returned by a search could use this to try to change the answer. Each result is now a single labeled block that its text can't close.
-- **MCP tool output could pose as a trusted tool skill**: a tool's result or error could close its `<tool_result>` tag and add a fake `<trusted_skill>` block. These tags are now neutralized in tool output.
-- **Uploaded files and retrieved data could close the `<context>` block**: a file, document or database value containing `</context>` could place text outside the block that holds retrieved data. These tags are now neutralized for all adapters.
-  - These changes lower the risk of prompt injection but can't rule it out: a model may still follow text it was told not to trust.
 
 ## [2.5.0] - 2026-12-27
 
