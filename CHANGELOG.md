@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.5.1] - Unreleased
+
+### Bug Fixes
+- **OpenAI realtime voice costs too high**: input that OpenAI serves from its prompt cache is now priced at the cached rate instead of the full one, so voice sessions no longer show higher costs, or use up budgets faster, than they should. Costs already recorded don't change. ([#517](https://github.com/schmitech/orbit/pull/517))
+  - If you keep your own `pricing.yaml`, add `cached_input_per_1m: 0.40` and `cached_audio_input_per_1m: 0.40` to `gpt-realtime*`; without them the full rate is still used.
+
 ## [2.5.0] - 2026-12-27
 
 ### Security
