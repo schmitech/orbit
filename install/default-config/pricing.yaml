@@ -30,8 +30,11 @@ pricing:
       "gpt-4o-mini*":  { input_per_1m: 0.15,  output_per_1m: 0.60 }
       "gpt-4o*":       { input_per_1m: 2.50,  output_per_1m: 10.00 }
       # Realtime voice models bill audio tokens at a separate, much higher
-      # tier than text — see PricingService.estimate()'s audio_* args.
-      "gpt-realtime*": { input_per_1m: 4.00, output_per_1m: 16.00, audio_input_per_1m: 32.00, audio_output_per_1m: 64.00 }
+      # tier than text — see PricingService.estimate()'s audio_* args. The
+      # conversation is resent each turn and cached automatically, so the
+      # repeated text and audio tokens bill at the cached rate ($0.40 vs full
+      # $4.00 text / $32.00 audio) — see cached_(audio_)input_per_1m.
+      "gpt-realtime*": { input_per_1m: 4.00, output_per_1m: 16.00, audio_input_per_1m: 32.00, audio_output_per_1m: 64.00, cached_input_per_1m: 0.40, cached_audio_input_per_1m: 0.40 }
 
     # Azure AI Foundry — pricing is looked up by deployment name (self.model
     # mirrors self.deployment in azure_base.py), which is caller-chosen and

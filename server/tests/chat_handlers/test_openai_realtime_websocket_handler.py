@@ -347,3 +347,59 @@ def test_discard_pending_turn_clears_interrupted_turn_state():
     assert handler._pending_user_message == ""
     assert handler._pending_assistant_text == ""
     assert handler._assistant_transcript_prefixes == {}
+
+
+def _pricing_service_from_shipped_config():
+    """Build a PricingService from the repo's own config/pricing.yaml (sync;
+    kept out of the async test so it doesn't open files on the event loop)."""
+    import yaml
+    from services.pricing_service import PricingService
+    cfg_path = os.path.join(_server_dir, '..', 'config', 'pricing.yaml')
+    with open(cfg_path) as f:
+        return PricingService(yaml.safe_load(f))
+
+
+@pytest.mark.asyncio
+async def test_realtime_cached_tokens_priced_at_cached_rate_end_to_end():
+    """End-to-end on the shipped config/pricing.yaml: a documented
+    response.done usage block with cached text and audio must bill at the
+    cached rate ($0.005044), not the full-rate figure the path produced
+    before ($0.0181). Guards both the handler wiring and the YAML."""
+    pricing_service = _pricing_service_from_shipped_config()
+
+    audit_service = AsyncMock()
+    audit_service.chat_events_enabled = True
+
+    handler = OpenAIRealtimeWebSocketHandler(
+        websocket=MagicMock(),
+        adapter_name="open-ai-real-time-voice-chat",
+        adapter_config={"config": {"realtime_model": "gpt-realtime"}},
+        config={},
+        audit_service=audit_service,
+        pricing_service=pricing_service,
+    )
+    handler._send_client = AsyncMock()
+
+    # Documented OpenAI realtime usage block (community forum, 2024-12-18).
+    await handler._map_openai_event({
+        "type": "response.done",
+        "response": {
+            "output": [{"type": "message"}],
+            "usage": {
+                "total_tokens": 821, "input_tokens": 789, "output_tokens": 32,
+                "input_token_details": {
+                    "text_tokens": 313, "audio_tokens": 476,
+                    "cached_tokens": 640,
+                    "cached_tokens_details": {"text_tokens": 256, "audio_tokens": 384},
+                },
+                "output_token_details": {"text_tokens": 9, "audio_tokens": 23},
+            },
+        },
+    })
+    await handler._flush_realtime_usage()
+
+    usage = audit_service.log_conversation.call_args.kwargs["usage"]
+    assert usage["cost_usd"] == pytest.approx(0.005044)
+    # The repeated text tokens are recorded as a subset of prompt_tokens, as text chats are.
+    assert usage["cached_prompt_tokens"] == 256
+    assert usage["prompt_tokens"] == 313

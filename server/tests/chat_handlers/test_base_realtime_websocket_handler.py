@@ -195,6 +195,7 @@ async def test_flush_realtime_usage_writes_one_audit_record_with_audio_tier():
     assert kwargs["usage"]["cost_usd"] == 1.23
     pricing_service.estimate.assert_called_once_with(
         "openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
+        cached_prompt_tokens=None, cached_audio_prompt_tokens=None,
     )
 
 
@@ -276,3 +277,54 @@ async def test_flush_realtime_usage_noop_without_audit_service():
 
     # Must not raise even with no audit_service configured.
     await handler._flush_realtime_usage()
+
+
+def test_accumulate_realtime_usage_sums_cached_text_and_audio_across_turns():
+    """Cached (repeated) input tokens — reported as a subset of the text and
+    audio counts — are summed per session like every other count, so the
+    session audit row can price them at the cached rate."""
+    handler = _make_handler()
+    handler._accumulate_realtime_usage(
+        "openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
+        cached_prompt_tokens=40, cached_audio_prompt_tokens=30,
+    )
+    handler._accumulate_realtime_usage(
+        "openai", "gpt-realtime", 200, 40, audio_prompt_tokens=80, audio_completion_tokens=15,
+        cached_prompt_tokens=60, cached_audio_prompt_tokens=50,
+    )
+    acc = handler._usage_accumulator
+    assert acc["cached_prompt_tokens"] == 100
+    assert acc["cached_audio_prompt_tokens"] == 80
+    # Cached counts are a subset, never added on top of the totals.
+    assert acc["prompt_tokens"] == 300
+    assert acc["audio_prompt_tokens"] == 130
+
+
+@pytest.mark.asyncio
+async def test_flush_passes_cached_tokens_to_pricing_and_stores_text_subset():
+    """cached text goes through as cached_prompt_tokens (subset of the
+    text-only prompt_tokens) and is persisted on the row; cached audio goes
+    through its own kwarg. usage_quantity/prompt_tokens are unchanged."""
+    audit_service = AsyncMock()
+    audit_service.chat_events_enabled = True
+    pricing_service = MagicMock()
+    pricing_service.estimate.return_value = MagicMock(
+        input_rate_per_1m=4.0, output_rate_per_1m=16.0, pricing_source="pattern", cost_usd=0.5,
+    )
+    handler = _make_handler(audit_service=audit_service, pricing_service=pricing_service)
+    handler._accumulate_realtime_usage(
+        "openai", "gpt-realtime", 313, 9, audio_prompt_tokens=476, audio_completion_tokens=23,
+        cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
+    )
+
+    await handler._flush_realtime_usage()
+
+    pricing_service.estimate.assert_called_once_with(
+        "openai", "gpt-realtime", 313, 9,
+        audio_prompt_tokens=476, audio_completion_tokens=23,
+        cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
+    )
+    usage = audit_service.log_conversation.call_args.kwargs["usage"]
+    assert usage["cached_prompt_tokens"] == 256
+    assert usage["prompt_tokens"] == 313
+    assert usage["usage_quantity"] == 476 + 23

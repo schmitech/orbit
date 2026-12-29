@@ -30,6 +30,12 @@ class ModelRate:
     # configured" — cached tokens are then priced at the full input_per_1m
     # rate rather than assuming a made-up discount.
     cached_input_per_1m: Optional[float] = None
+    # Discounted rate for the audio subset of a cache read (OpenAI Realtime
+    # resends and automatically caches the whole conversation each turn,
+    # reporting cached audio separately from cached text). None means "no
+    # cached-audio discount configured" — cached audio tokens are then priced
+    # at the full audio_input_per_1m rate, same as the cached_input_per_1m rule.
+    cached_audio_input_per_1m: Optional[float] = None
 
 
 @dataclass
@@ -78,6 +84,7 @@ class PricingService:
                     audio_input_per_1m=rate.get('audio_input_per_1m'),
                     audio_output_per_1m=rate.get('audio_output_per_1m'),
                     cached_input_per_1m=rate.get('cached_input_per_1m'),
+                    cached_audio_input_per_1m=rate.get('cached_audio_input_per_1m'),
                 )
             self._providers[provider] = rates
 
@@ -160,6 +167,7 @@ class PricingService:
         audio_prompt_tokens: Optional[int] = None,
         audio_completion_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
+        cached_audio_prompt_tokens: Optional[int] = None,
     ) -> CostEstimate:
         """
         Estimate cost for text tokens, plus an optional audio-token portion
@@ -175,6 +183,13 @@ class PricingService:
         as the rest of prompt_tokens — unlike audio, an unconfigured cache
         discount just means "no discount available yet," not "unknown cost,"
         since the tokens are still real input tokens either way.
+
+        cached_audio_prompt_tokens is the same idea for the audio tier: the
+        subset of audio_prompt_tokens served from the cache (OpenAI Realtime
+        resends and automatically caches the whole conversation each turn).
+        It's priced at rate.cached_audio_input_per_1m when configured, else at
+        the full audio_input_per_1m rate. Both cached counts are subsets of
+        their tier's total and are subtracted from it, never added on top.
         """
         rate, matched_source = self._resolve_with_source(provider, model)
         if rate is None:
@@ -216,7 +231,14 @@ class PricingService:
         cost += (completion_tokens / 1_000_000.0) * rate.output_per_1m
 
         if has_audio_tokens:
-            cost += (audio_prompt_tokens or 0) / 1_000_000.0 * rate.audio_input_per_1m
+            audio_prompt_tokens = audio_prompt_tokens or 0
+            cached_audio_prompt_tokens = cached_audio_prompt_tokens or 0
+            if cached_audio_prompt_tokens and rate.cached_audio_input_per_1m is not None:
+                uncached_audio_prompt_tokens = max(audio_prompt_tokens - cached_audio_prompt_tokens, 0)
+                cost += (uncached_audio_prompt_tokens / 1_000_000.0) * rate.audio_input_per_1m
+                cost += (cached_audio_prompt_tokens / 1_000_000.0) * rate.cached_audio_input_per_1m
+            else:
+                cost += (audio_prompt_tokens / 1_000_000.0) * rate.audio_input_per_1m
             cost += (audio_completion_tokens or 0) / 1_000_000.0 * rate.audio_output_per_1m
 
         # local_zero is a priced-zero (a real "$0" rate) — takes precedence over
