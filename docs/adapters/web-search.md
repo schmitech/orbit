@@ -95,7 +95,7 @@ User request
     ↓
 WebSearchStep: calls external search API (DuckDuckGo, Brave, Serper, …)
     ↓
-context.formatted_context = numbered list of [title, URL, snippet]
+context.formatted_context = numbered list of [title, URL, snippet], each in a <web_result> block labeled as untrusted
 context.sources = [{title, url, snippet}, …]
     ↓
 LLMInferenceStep: synthesizes answer using context (any LLM provider)
@@ -164,7 +164,7 @@ adapters:
 | `api_url` | Perplexity only | **Deprecated alias for `endpoint_url`.** Override for custom deployments. |
 | `backend` | DuckDuckGo, WebRouter | DuckDuckGo: `auto`, `google`, `brave`, etc. WebRouter: `auto` (default) or one WebRouter backend name; a backend that needs a key also needs `api_key` |
 | `timeout` | WebRouter only | Seconds for the whole search (default: `30`). Must be positive. With `fetch_pages`, the search and the page reading share this limit: pages get only the time left after the search, pages still being read when it runs out keep their snippet, and if no time is left the snippets are used |
-| `fetch_pages` | WebRouter only | Read the full text of the top N results and add it to the LLM context below each snippet (default: `0`, off). Pages are read by WebRouter's keyless extract backends, in this order until one answers: Nimble (keyless), Tavily (keyless), Jina Reader, Firecrawl (keyless) and Keenable; each receives the page URLs under its own data policy. It never uses `api_key`. Each unique URL is read once, in its own call (at most 8 at a time), so its text stays with its result even if the backend reports a redirected URL. A page that can't be read keeps its snippet. Page text goes into the context inside `<page_content>` markers, labeled as untrusted. The response's `sources` are unchanged |
+| `fetch_pages` | WebRouter only | Read the full text of the top N results and add it to the LLM context below each snippet (default: `0`, off). Pages are read by WebRouter's keyless extract backends, in this order until one answers: Nimble (keyless), Tavily (keyless), Jina Reader, Firecrawl (keyless) and Keenable; each receives the page URLs under its own data policy. It never uses `api_key`. Each unique URL is read once, in its own call (at most 8 at a time), so its text stays with its result even if the backend reports a redirected URL. A page that can't be read keeps its snippet. Page text goes into the context inside the result's `<web_result>` block, labeled as untrusted. The response's `sources` are unchanged |
 | `max_page_chars` | WebRouter only | Characters kept from each page read with `fetch_pages` (default: `4000`). Must be positive. All pages together are capped at 40,000 characters; pages past the cap keep only their snippet |
 
 `endpoint_url` takes precedence whenever it's set alongside a provider's legacy alias (`api_url`/`query_url`), including when it's explicitly blank — an explicitly-set-but-empty `endpoint_url` is a configuration error, not a reason to fall back to a working legacy value. An omitted `endpoint_url` key falls through to the legacy alias (if set) or the provider's default.

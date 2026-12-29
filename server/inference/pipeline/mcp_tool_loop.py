@@ -17,6 +17,8 @@ from typing import Any, Optional
 
 from ai_services.providers.usage_reporting import accumulate_usage_sink
 
+from .untrusted_text import neutralize_prompt_tags
+
 logger = logging.getLogger(__name__)
 
 _RESULT_TRUNCATION_CHARS = 2000
@@ -298,8 +300,9 @@ async def run_tool_calling_loop(
             # system instructions), then append each trusted segment (e.g. a
             # tool skill body) in its own, separately-delimited tag — never
             # inside <tool_result>, and never as a new message/role (see
-            # docs/roadmap/mcp-tool-skills.md §2.2/§2.8).
-            wrapped = f"<tool_result>\n{dispatch_result.content}\n</tool_result>"
+            # docs/roadmap/mcp-tool-skills.md §2.2/§2.8). The tool output can't
+            # close its own tag or forge a <trusted_skill> one.
+            wrapped = f"<tool_result>\n{neutralize_prompt_tags(dispatch_result.content)}\n</tool_result>"
             for trusted in dispatch_result.trusted_context:
                 wrapped += f'\n<trusted_skill name="{trusted.name}">\n{trusted.body}\n</trusted_skill>'
 

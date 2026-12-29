@@ -14,6 +14,7 @@ from collections import OrderedDict
 from typing import Optional
 
 from .base import ProcessingContext
+from .untrusted_text import neutralize_context_tags
 from adapters.capabilities import get_capability_registry
 
 logger = logging.getLogger(__name__)
@@ -112,15 +113,17 @@ class PromptInstructionBuilder:
             tail_parts.append(time_instruction)
 
         if context.formatted_context:
+            # Retrieved text must not be able to close the <context> block.
+            context_text = neutralize_context_tags(context.formatted_context)
             is_file_or_multimodal = context.adapter_name and (
                 "file" in context.adapter_name.lower() or "multimodal" in context.adapter_name.lower()
             )
             if is_file_or_multimodal:
                 tail_parts.append(
-                    f"\n<context>\n## UPLOADED FILE CONTENT\n\n{context.formatted_context}\n</context>"
+                    f"\n<context>\n## UPLOADED FILE CONTENT\n\n{context_text}\n</context>"
                 )
             else:
-                tail_parts.append(f"\n<context>\n{context.formatted_context}\n</context>")
+                tail_parts.append(f"\n<context>\n{context_text}\n</context>")
 
         if not tail_parts:
             return prefix, len(prefix)
