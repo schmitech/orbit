@@ -360,7 +360,12 @@ def _pricing_service_from_shipped_config():
 
 
 @pytest.mark.asyncio
-async def test_realtime_cached_tokens_priced_at_cached_rate_end_to_end():
+@pytest.mark.parametrize("model,cost", [
+    ("gpt-realtime", 0.005044),
+    # Text 57*0.60 + 256*0.06 + 9*2.40, audio 92*10 + 384*0.30 + 23*20 = 1566.36 per 1M.
+    ("gpt-realtime-2.1-mini", 0.001566),
+])
+async def test_realtime_cached_tokens_priced_at_cached_rate_end_to_end(model, cost):
     """End-to-end on the shipped config/pricing.yaml: a documented
     response.done usage block with cached text and audio must bill at the
     cached rate ($0.005044), not the full-rate figure the path produced
@@ -373,7 +378,7 @@ async def test_realtime_cached_tokens_priced_at_cached_rate_end_to_end():
     handler = OpenAIRealtimeWebSocketHandler(
         websocket=MagicMock(),
         adapter_name="open-ai-real-time-voice-chat",
-        adapter_config={"config": {"realtime_model": "gpt-realtime"}},
+        adapter_config={"config": {"realtime_model": model}},
         config={},
         audit_service=audit_service,
         pricing_service=pricing_service,
@@ -399,7 +404,7 @@ async def test_realtime_cached_tokens_priced_at_cached_rate_end_to_end():
     await handler._flush_realtime_usage()
 
     usage = audit_service.log_conversation.call_args.kwargs["usage"]
-    assert usage["cost_usd"] == pytest.approx(0.005044)
+    assert usage["cost_usd"] == pytest.approx(cost)
     # The repeated text tokens are recorded as a subset of prompt_tokens, as text chats are.
     assert usage["cached_prompt_tokens"] == 256
     assert usage["prompt_tokens"] == 313

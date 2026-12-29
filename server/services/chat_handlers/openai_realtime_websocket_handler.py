@@ -298,29 +298,12 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
             # cancel and tool-call-only branches below — a cancelled or
             # tool-call-only turn still bills tokens on OpenAI's side.
             usage = response_obj.get("usage") or {}
-            input_details = usage.get("input_token_details") or {}
-            total_input = usage.get("input_tokens")
-            total_output = usage.get("output_tokens")
-            audio_input = input_details.get("audio_tokens")
-            audio_output = (usage.get("output_token_details") or {}).get("audio_tokens")
-            text_input = total_input - audio_input if (total_input is not None and audio_input is not None) else total_input
-            text_output = total_output - audio_output if (total_output is not None and audio_output is not None) else total_output
-            # The whole conversation is resent each turn and OpenAI serves the
-            # repeated prefix from an automatic (best-effort) prompt cache at a
-            # steep discount. These cached counts are reported as a *subset* of
-            # text_tokens/audio_tokens under cached_tokens_details, so they're
-            # subtracted from — never added to — the counts above. When the
-            # split is absent (older turns, cache miss) nothing is passed and
-            # the full rate stands.
-            cached_details = input_details.get("cached_tokens_details") or {}
-            cached_text_input = cached_details.get("text_tokens")
-            cached_audio_input = cached_details.get("audio_tokens")
             if usage:
-                self._accumulate_realtime_usage(
-                    "openai", self._realtime_model, text_input, text_output, audio_input, audio_output,
-                    cached_prompt_tokens=cached_text_input,
-                    cached_audio_prompt_tokens=cached_audio_input,
-                )
+                # The whole conversation is resent each turn and OpenAI serves the
+                # repeated prefix from an automatic (best-effort) prompt cache at a
+                # steep discount, so the cached counts are kept apart.
+                from ai_services.providers.usage_reporting import split_realtime_usage
+                self._accumulate_realtime_usage("openai", self._realtime_model, **split_realtime_usage(usage))
 
             if self._discarding_response:
                 self._discarding_response = False

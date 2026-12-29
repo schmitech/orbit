@@ -355,12 +355,12 @@ class TestShippedRealtimePricingConfig:
     )
 
     @staticmethod
-    def _realtime_rate(path):
+    def _realtime_rate(path, model="gpt-realtime"):
         import yaml
         with open(path) as f:
             cfg = yaml.safe_load(f)
         svc = PricingService(cfg)
-        return svc.resolve("openai", "gpt-realtime")
+        return svc.resolve("openai", model)
 
     def test_shipped_config_has_cached_realtime_rates(self):
         rate = self._realtime_rate(self._CONFIG)
@@ -374,3 +374,19 @@ class TestShippedRealtimePricingConfig:
                 a.audio_output_per_1m, a.cached_input_per_1m, a.cached_audio_input_per_1m) == \
                (b.input_per_1m, b.output_per_1m, b.audio_input_per_1m,
                 b.audio_output_per_1m, b.cached_input_per_1m, b.cached_audio_input_per_1m)
+
+    @pytest.mark.parametrize("model,mini", [
+        ("gpt-realtime", False),
+        ("gpt-realtime-2.1", False),
+        ("gpt-realtime-2.1-2026-01-01", False),
+        ("gpt-realtime-translate", False),
+        ("gpt-realtime-mini", True),
+        ("gpt-realtime-2.1-mini", True),
+        ("gpt-realtime-2.1-mini-2026-01-01", True),
+    ])
+    def test_only_mini_models_get_the_mini_rates(self, model, mini):
+        from dataclasses import astuple
+        # Input, output, audio input, audio output, cached input, cached audio input.
+        expected = (0.60, 2.40, 10.00, 20.00, 0.06, 0.30) if mini else (4.00, 16.00, 32.00, 64.00, 0.40, 0.40)
+        assert astuple(self._realtime_rate(self._CONFIG, model)) == expected
+        assert astuple(self._realtime_rate(self._INSTALL, model)) == expected

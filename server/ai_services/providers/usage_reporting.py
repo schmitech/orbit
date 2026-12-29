@@ -126,6 +126,38 @@ class UsageReportingMixin:
         })
 
 
+def split_realtime_usage(usage: Any) -> dict[str, int | None]:
+    """
+    Split the usage of an OpenAI Realtime ``response.done`` event (JSON dict or
+    SDK object) into the text, audio and cached counts that
+    PricingService.estimate() takes.
+
+    OpenAI reports input_tokens/output_tokens for text and audio together, so
+    the audio part is taken out of each. The cached counts are a *subset* of the
+    text and audio input, so they're subtracted from — never added to — those
+    when priced. A count that isn't reported stays None and the full rate stands.
+    """
+    value = UsageReportingMixin._usage_value
+    input_details = value(usage, "input_token_details")
+    cached_details = value(input_details, "cached_tokens_details")
+    total_input = value(usage, "input_tokens")
+    total_output = value(usage, "output_tokens")
+    audio_input = value(input_details, "audio_tokens")
+    audio_output = value(value(usage, "output_token_details"), "audio_tokens")
+    return {
+        "prompt_tokens": (
+            total_input - audio_input if total_input is not None and audio_input is not None else total_input
+        ),
+        "completion_tokens": (
+            total_output - audio_output if total_output is not None and audio_output is not None else total_output
+        ),
+        "audio_prompt_tokens": audio_input,
+        "audio_completion_tokens": audio_output,
+        "cached_prompt_tokens": value(cached_details, "text_tokens"),
+        "cached_audio_prompt_tokens": value(cached_details, "audio_tokens"),
+    }
+
+
 def accumulate_usage_sink(
     target: Optional[dict[str, Any]],
     source: Optional[dict[str, Any]],

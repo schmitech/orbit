@@ -703,15 +703,28 @@ def record_media_generation_usage(
     if token_usage and token_usage.get("reported"):
         prompt_tokens = token_usage.get("prompt_tokens") or 0
         completion_tokens = token_usage.get("completion_tokens") or 0
+        audio_prompt_tokens = token_usage.get("audio_prompt_tokens")
+        audio_completion_tokens = token_usage.get("audio_completion_tokens")
+        cached_prompt_tokens = token_usage.get("cached_prompt_tokens")
         usage.update({
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
+            "cached_prompt_tokens": cached_prompt_tokens,
             "reported": True,
         })
+        if audio_prompt_tokens or audio_completion_tokens:
+            # Same row shape as a realtime voice session: text in the token columns, audio here.
+            usage["usage_unit"] = "audio_tokens"
+            usage["usage_quantity"] = (audio_prompt_tokens or 0) + (audio_completion_tokens or 0)
         if pricing_service:
             try:
-                estimate = pricing_service.estimate(provider, model, prompt_tokens, completion_tokens)
+                estimate = pricing_service.estimate(
+                    provider, model, prompt_tokens, completion_tokens,
+                    audio_prompt_tokens=audio_prompt_tokens, audio_completion_tokens=audio_completion_tokens,
+                    cached_prompt_tokens=cached_prompt_tokens,
+                    cached_audio_prompt_tokens=token_usage.get("cached_audio_prompt_tokens"),
+                )
                 usage["input_rate_per_1m"] = estimate.input_rate_per_1m
                 usage["output_rate_per_1m"] = estimate.output_rate_per_1m
                 usage["pricing_source"] = estimate.pricing_source

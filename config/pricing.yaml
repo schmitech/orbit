@@ -43,6 +43,8 @@ pricing:
       # repeated text and audio tokens bill at the cached rate ($0.40 vs full
       # $4.00 text / $32.00 audio) — see cached_(audio_)input_per_1m.
       "gpt-realtime*": { input_per_1m: 4.00, output_per_1m: 16.00, audio_input_per_1m: 32.00, audio_output_per_1m: 64.00, cached_input_per_1m: 0.40, cached_audio_input_per_1m: 0.40 }
+      # Mini realtime models, also the default text-to-speech model (config/tts.yaml).
+      "gpt-realtime*mini*": { input_per_1m: 0.60, output_per_1m: 2.40, audio_input_per_1m: 10.00, audio_output_per_1m: 20.00, cached_input_per_1m: 0.06, cached_audio_input_per_1m: 0.30 }
       # Decisions API model (server/ai_services/implementations/decision/
       # openai_decision_service.py). No output-token or cache charges published.
       "gpt-6-luna*": { input_per_1m: 0.10, output_per_1m: 0.0 }

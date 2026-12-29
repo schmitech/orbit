@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from ...base import ServiceType
 from ...providers import OpenAIBaseService
-from ...providers.usage_reporting import UsageReportingMixin
+from ...providers.usage_reporting import UsageReportingMixin, split_realtime_usage
 from ...services import AudioService
 
 DEFAULT_TTS_MODEL = "gpt-realtime-2.1-mini"
@@ -76,6 +76,7 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
         extra_headers: dict[str, str] | None = None,
         extra_query: dict[str, Any] | None = None,
         timeout: float | None = None,
+        usage_sink: dict[str, Any] | None = None,
     ) -> AsyncIterator[bytes]:
         if isinstance(voice, str):
             voice = REALTIME_VOICE_REPLACEMENTS.get(voice, voice)
@@ -135,6 +136,10 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
                         raise RuntimeError(f"OpenAI Realtime response ended with status {event.response.status}")
                     if not has_audio:
                         raise RuntimeError("OpenAI Realtime returned no speech audio")
+                    usage = split_realtime_usage(getattr(event.response, "usage", None))
+                    # Without the audio count, speech would be priced at the much lower text rate.
+                    if usage_sink is not None and usage["audio_completion_tokens"]:
+                        usage_sink.update(usage, model=model, provider=self.provider_name, reported=True)
                     return
 
     async def _encode_realtime_audio(
@@ -197,6 +202,7 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
         model: str,
         instructions: str | None,
         options: dict[str, Any],
+        usage_sink: dict[str, Any] | None = None,
     ) -> AsyncIterator[bytes]:
         async with aclosing(self._realtime_pcm(
             text, voice, model, instructions,
@@ -204,6 +210,7 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
             extra_headers=options.get("extra_headers"),
             extra_query=options.get("extra_query"),
             timeout=options.get("timeout"),
+            usage_sink=usage_sink,
         )) as pcm:
             if audio_format == "pcm":
                 async for chunk in pcm:
@@ -221,6 +228,7 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
         text: str,
         voice: str | dict[str, str] | None = None,
         format: str | None = None,
+        usage_sink: dict[str, Any] | None = None,
         **kwargs
     ) -> bytes:
         """Convert text to speech audio."""
@@ -245,7 +253,7 @@ class OpenAIAudioService(UsageReportingMixin, AudioService, OpenAIBaseService):
             if model.startswith("gpt-realtime"):
                 return b"".join([
                     chunk async for chunk in self._realtime_speech(
-                        text, tts_voice, tts_format, model, instructions, kwargs
+                        text, tts_voice, tts_format, model, instructions, kwargs, usage_sink
                     )
                 ])
 
