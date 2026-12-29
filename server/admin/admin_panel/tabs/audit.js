@@ -1,4 +1,4 @@
-import { wrapTable, revealDetails } from "../core/dom.js";
+import { wrapTable } from "../core/dom.js";
 
 const AUDIT_PAGE_SIZE = 25;
 const AUDIT_STREAMS = [
@@ -127,16 +127,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
     );
   }
 
-  function renderAuditDossier(panel, ev, onClose) {
-    clear(panel);
-
-    const closeBtn = el("button", { type: "button", className: "secondary audit-dossier__close" }, "Close");
-    closeBtn.addEventListener("click", onClose);
-    panel.appendChild(el("div", { className: "panel-header-row" },
-      el("h2", null, "Details"),
-      closeBtn
-    ));
-
+  function renderAuditDossier(panel, ev) {
     panel.appendChild(el("div", { className: "audit-dossier__headline" },
       el("div", { className: "audit-dossier__meta" },
         el("span", { className: auditSourceBadgeClass(ev) }, auditSourceLabel(ev))
@@ -434,12 +425,12 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
   }
 
   async function render(container) {
-    // ----- Layout: the dossier is added only after a row is selected -----
+    // ----- Layout: selecting a row opens its dossier in a modal dialog -----
     const layout = el("div", { className: "tab-stacked-layout" });
     const listPanel = el("div", { className: "panel audit-view__list" });
     layout.appendChild(listPanel);
     container.appendChild(layout);
-    let detailPanel = null;
+    let dossierDialog = null;
 
     // Refresh sits beside the ledger title, not in the filter strip: it acts on
     // the whole register, while every control in the strip narrows it.
@@ -565,20 +556,37 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
     listPanel.appendChild(pagerBar);
 
     function hideDossier() {
-      if (!detailPanel) return;
-      detailPanel.remove();
-      detailPanel = null;
+      if (dossierDialog) dossierDialog.close();
     }
 
     function showDossier(ev) {
-      if (!detailPanel) {
-        detailPanel = el("div", { className: "panel audit-view__detail" });
-        layout.appendChild(detailPanel);
-      }
-      renderAuditDossier(detailPanel, ev, () => {
+      const closeBtn = el("button", { type: "button", className: "secondary audit-dossier__close" }, "Close");
+      const body = el("div", {
+        className: "audit-dialog__body", tabindex: "0", role: "region", "aria-label": "Event details",
+      });
+      const dialog = el("dialog", { className: "audit-dialog", "aria-labelledby": "audit-dialog-title" },
+        el("div", { className: "panel-header-row" },
+          el("h2", { id: "audit-dialog-title" }, "Details"),
+          closeBtn
+        ),
+        body
+      );
+      renderAuditDossier(body, ev);
+
+      closeBtn.addEventListener("click", () => dialog.close());
+      // Close on a backdrop click, but not when a text selection that started
+      // inside the dialog happens to end on the backdrop.
+      let pressedBackdrop = false;
+      dialog.addEventListener("pointerdown", (e) => { pressedBackdrop = e.target === dialog; });
+      dialog.addEventListener("click", (e) => {
+        if (pressedBackdrop && e.target === dialog) dialog.close();
+      });
+      // Fires for every way out: Close, Esc, backdrop, or a ledger reload.
+      dialog.addEventListener("close", () => {
         const activeRow = tableWrap.querySelector("tr.audit-row--active");
+        dialog.remove();
+        dossierDialog = null;
         state.selectedIndex = null;
-        hideDossier();
         Array.prototype.forEach.call(
           tableWrap.querySelectorAll("tr.audit-row"),
           (tr) => {
@@ -586,9 +594,14 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
             tr.setAttribute("aria-selected", "false");
           }
         );
-        // The panel holding focus is gone; put the reader back on their row.
-        if (activeRow) activeRow.focus();
+        // Native restoration returns to whatever had focus before, which isn't
+        // the row when assistive tech clicks it without focusing it first.
+        if (activeRow) activeRow.focus({ preventScroll: true });
       });
+
+      dossierDialog = dialog;
+      layout.appendChild(dialog);
+      dialog.showModal();
     }
 
     // ----- Data loading -----
@@ -620,7 +633,6 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
             tableWrap.querySelectorAll("tr.audit-row"),
             (tr, i) => { tr.classList.toggle("audit-row--active", i === idx); }
           );
-          revealDetails(detailPanel);
         });
         renderAuditPager(pagerBar, state, resp, load);
       } catch (err) {

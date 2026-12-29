@@ -10,7 +10,7 @@
   - If you keep your own `pricing.yaml`, copy the `gpt-realtime*mini*` entry from `config/pricing.yaml`; without it, mini models are priced at the `gpt-realtime*` rates.
 
 ### Improvements
-- **Audit details below the table**: selecting a row in the admin panel's Audit tab now opens its details in a full-width panel under the table, like the other tabs, instead of in a narrow column on the right. Closing the details returns you to the selected row.
+- **Audit details in a dialog**: selecting a row in the admin panel's Audit tab now opens its details in a dialog over the page instead of in a narrow column on the right, so you keep your place in the table. Close it with the Close button, Esc or a click outside.
 
 ## [2.5.0] - 2026-12-27
 

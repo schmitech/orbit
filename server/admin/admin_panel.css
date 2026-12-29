@@ -6071,17 +6071,71 @@ button.mcp-kv-btn:active:not(:disabled) {
 }
 
 /* Dossier */
-.audit-view__detail h2 {
-  margin-top: 0;
+.audit-dialog {
+  width: min(1000px, calc(100vw - 2 * var(--sp-4)));
+  max-width: none;
+  max-height: calc(100dvh - 2 * var(--sp-6));
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
 }
 
-/* The dossier's waiting state is prose to be read, not a centred notice in the
-   middle of a table, so it sets flush with the headings above and below it. */
-.audit-view__detail .empty-state {
-  display: grid;
-  gap: var(--sp-2);
-  padding: var(--sp-4) 0;
-  text-align: left;
+/* Scoped to [open] so the browser's own hiding of a closed dialog holds. */
+.audit-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: dialog-in 200ms ease-out;
+}
+
+.audit-dialog::backdrop {
+  background: rgba(9, 20, 37, 0.5);
+  backdrop-filter: blur(4px);
+  animation: fade-in 150ms ease-out;
+}
+
+/* The page behind must not scroll while the dossier is open. */
+body:has(.audit-dialog[open]) {
+  overflow: hidden;
+}
+
+/* The header stays put; only the body scrolls. */
+.audit-dialog > .panel-header-row {
+  flex: none;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-6);
+}
+
+.audit-dialog > .panel-header-row h2 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.audit-dialog__body {
+  min-height: 0;
+  padding: var(--sp-3) var(--sp-6) var(--sp-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.audit-dialog__body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+@media (max-width: 640px) {
+  .audit-dialog {
+    width: calc(100vw - 2 * var(--sp-2));
+    max-height: calc(100dvh - 2 * var(--sp-2));
+  }
+
+  .audit-dialog > .panel-header-row,
+  .audit-dialog__body {
+    padding-inline: var(--sp-4);
+  }
 }
 
 .audit-dossier__close {
@@ -6161,8 +6215,7 @@ button.mcp-kv-btn:active:not(:disabled) {
   background: var(--border-light);
 }
 
-/* The dossier spans the full panel width below the ledger, so its field
-   groups sit side by side and wrap to one column when space runs out. */
+/* Field groups sit side by side and wrap to one column when space runs out. */
 .audit-dossier__sections {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
