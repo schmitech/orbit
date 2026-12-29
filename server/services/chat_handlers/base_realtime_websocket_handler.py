@@ -196,6 +196,8 @@ class BaseRealtimeWebSocketHandler:
         completion_tokens: Optional[int] = None,
         audio_prompt_tokens: Optional[int] = None,
         audio_completion_tokens: Optional[int] = None,
+        cached_prompt_tokens: Optional[int] = None,
+        cached_audio_prompt_tokens: Optional[int] = None,
     ) -> None:
         """
         Sum usage from one turn's response.done/usageMetadata event into the
@@ -203,6 +205,13 @@ class BaseRealtimeWebSocketHandler:
         as soon as a turn's usage event arrives — before any discard/cancel
         early-return, since a cancelled or tool-call-only turn still bills
         tokens on the provider side.
+
+        cached_prompt_tokens / cached_audio_prompt_tokens are the subsets of
+        prompt_tokens / audio_prompt_tokens served from the provider's prompt
+        cache (OpenAI Realtime caches the resent conversation automatically).
+        They are summed like every other count — never added on top of the
+        totals they are a subset of — so the session row can price them at the
+        cached rate instead of the full input rate.
         """
         acc = self._usage_accumulator
         acc["reported"] = True
@@ -213,6 +222,8 @@ class BaseRealtimeWebSocketHandler:
             ("completion_tokens", completion_tokens),
             ("audio_prompt_tokens", audio_prompt_tokens),
             ("audio_completion_tokens", audio_completion_tokens),
+            ("cached_prompt_tokens", cached_prompt_tokens),
+            ("cached_audio_prompt_tokens", cached_audio_prompt_tokens),
         ):
             if value is not None:
                 acc[key] = (acc.get(key) or 0) + value
@@ -251,10 +262,17 @@ class BaseRealtimeWebSocketHandler:
         model = acc.get("model") or (embedding_usage or {}).get("model")
         prompt_tokens = acc.get("prompt_tokens")
         completion_tokens = acc.get("completion_tokens")
+        # cached_prompt_tokens on the row is the *text* cache subset only:
+        # prompt_tokens here is text-only (audio is tracked separately), so
+        # recording the audio cache here too would break the "subset of
+        # prompt_tokens" meaning the column carries for ordinary chats.
+        cached_prompt_tokens = acc.get("cached_prompt_tokens")
+        cached_audio_prompt_tokens = acc.get("cached_audio_prompt_tokens")
         usage: dict[str, Any] = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": acc.get("total_tokens"),
+            "cached_prompt_tokens": cached_prompt_tokens,
             "cost_usd": None,
             "input_rate_per_1m": None,
             "output_rate_per_1m": None,
@@ -272,6 +290,8 @@ class BaseRealtimeWebSocketHandler:
                 estimate = self.pricing_service.estimate(
                     provider, model, prompt_tokens, completion_tokens,
                     audio_prompt_tokens=audio_prompt_tokens, audio_completion_tokens=audio_completion_tokens,
+                    cached_prompt_tokens=cached_prompt_tokens,
+                    cached_audio_prompt_tokens=cached_audio_prompt_tokens,
                 )
                 usage["input_rate_per_1m"] = estimate.input_rate_per_1m
                 usage["output_rate_per_1m"] = estimate.output_rate_per_1m

@@ -475,7 +475,7 @@ resolved through `PricingService` and landing on the same `AuditRecord`:
 | Shape | Unit | Where | Pricing |
 |---|---|---|---|
 | Text tokens | tokens | `inference/`, all of `vision/`, gemini OCR, gemini/openai (gpt-image-1) image | `pricing.providers.<provider>.<model>.{input_per_1m,output_per_1m}` — same table/matching as text |
-| Tiered tokens | text + audio tokens | realtime voice sessions (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
+| Tiered tokens | text + audio tokens | realtime voice sessions (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m` and optional cached discounts `cached_input_per_1m`/`cached_audio_input_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` plus `cached_prompt_tokens`/`cached_audio_prompt_tokens` (the cached subsets, subtracted from each tier), and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
 | Discrete units | images, video seconds, TTS characters, STT seconds, OCR pages | image/video/audio(TTS+STT)/mistral-OCR | new `pricing.media` section (same provider/model matching), `PricingService.estimate_media(provider, model, unit, quantity)` |
 
 Two new `AuditRecord`/audit_logs columns carry the discrete-unit case:
@@ -522,6 +522,14 @@ Costs tab's totals need no changes to include media spend.
   `BaseRealtimeWebSocketHandler._usage_accumulator`, flushed as **one** audit
   record in `cleanup()` (not per-turn; a session can produce hundreds of
   turns, which would flood the Costs tab).
+- OpenAI Realtime resends the whole conversation each turn and serves the
+  repeated prefix from an automatic (best-effort) prompt cache. The handler
+  reads `input_token_details.cached_tokens_details.{text_tokens,audio_tokens}`
+  (each a subset of its tier's count) and prices them at the cached rate; with
+  no cache split reported, or no cached rate configured, the full rate stands.
+  How much this lowers a session's cost depends on the audio cache-hit rate —
+  cached audio bills at `$0.40` vs `$32.00` per 1M for `gpt-realtime`, so it
+  can be large, but OpenAI describes the cache as best-effort, not guaranteed.
 
 **Not yet covered** (explicit scope reduction, not silently dropped):
 - Cohere and the local vision providers (ollama, ollama_cloud, vllm,

@@ -18,6 +18,9 @@
 # prompt tokens a provider serves from its own cache (Anthropic cache_control
 # breakpoints, DeepSeek/xAI automatic caching). Omit it and cached tokens are
 # simply priced at the full input_per_1m rate — accurate but not discounted.
+# cached_audio_input_per_1m is the same idea for the audio tier (OpenAI
+# Realtime caches the resent conversation automatically). Omit it and cached
+# audio tokens are priced at the full audio_input_per_1m rate.
 
 pricing:
   currency: "USD"
@@ -35,8 +38,11 @@ pricing:
       "gpt-4o-mini*":  { input_per_1m: 0.15,  output_per_1m: 0.60 }
       "gpt-4o*":       { input_per_1m: 2.50,  output_per_1m: 10.00 }
       # Realtime voice models bill audio tokens at a separate, much higher
-      # tier than text — see PricingService.estimate()'s audio_* args.
-      "gpt-realtime*": { input_per_1m: 4.00, output_per_1m: 16.00, audio_input_per_1m: 32.00, audio_output_per_1m: 64.00 }
+      # tier than text — see PricingService.estimate()'s audio_* args. The
+      # conversation is resent each turn and cached automatically, so the
+      # repeated text and audio tokens bill at the cached rate ($0.40 vs full
+      # $4.00 text / $32.00 audio) — see cached_(audio_)input_per_1m.
+      "gpt-realtime*": { input_per_1m: 4.00, output_per_1m: 16.00, audio_input_per_1m: 32.00, audio_output_per_1m: 64.00, cached_input_per_1m: 0.40, cached_audio_input_per_1m: 0.40 }
       # Decisions API model (server/ai_services/implementations/decision/
       # openai_decision_service.py). No output-token or cache charges published.
       "gpt-6-luna*": { input_per_1m: 0.10, output_per_1m: 0.0 }
