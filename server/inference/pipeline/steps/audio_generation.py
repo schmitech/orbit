@@ -58,6 +58,9 @@ class AudioGenerationStep(PipelineStep):
             # The client's tts_voice request field applies unless the matched
             # allowed_audio_models entry carries its own voice override.
             generate_kwargs.setdefault("voice", context.tts_voice)
+            speech_usage: dict[str, Any] = {}
+            if getattr(audio_service, "SUPPORTS_USAGE_REPORTING", False):
+                generate_kwargs["usage_sink"] = speech_usage
             audio_bytes = await audio_service.text_to_speech(text, **generate_kwargs)
             context.generated_audio = base64.b64encode(audio_bytes).decode("utf-8")
             context.generated_audio_format = self._resolve_format(context)
@@ -70,17 +73,23 @@ class AudioGenerationStep(PipelineStep):
                 context.runtime_provider
                 or self._resolve_provider(context, self.container.get_or_none('config') or {})
             )
+            # The model in the usage report is the one that was called: the service
+            # may have replaced a retired model ID.
             context.runtime_model_name = (
-                context.runtime_model_name
+                speech_usage.get("model")
+                or context.runtime_model_name
                 or getattr(audio_service, "tts_model", None)
                 or getattr(audio_service, "model", None)
             )
-            # TTS is billed per character — an exact, locally-known quantity,
-            # not something to read back from the (bare-bytes) response.
+            # A model billed per token (OpenAI Realtime) reports its tokens. All other
+            # TTS is billed per character — an exact, locally-known quantity, not
+            # something to read back from the (bare-bytes) response.
+            tokens_reported = bool(speech_usage.get("reported"))
             record_media_generation_usage(
                 self.container, context, context.runtime_provider, context.runtime_model_name,
                 call_type="audio",
-                media_usage={"unit": "characters", "quantity": len(text)},
+                token_usage=speech_usage if tokens_reported else None,
+                media_usage=None if tokens_reported else {"unit": "characters", "quantity": len(text)},
                 rewrite_sink=rewrite_sink,
             )
         except Exception as e:

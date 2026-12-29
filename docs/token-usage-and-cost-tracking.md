@@ -475,7 +475,7 @@ resolved through `PricingService` and landing on the same `AuditRecord`:
 | Shape | Unit | Where | Pricing |
 |---|---|---|---|
 | Text tokens | tokens | `inference/`, all of `vision/`, gemini OCR, gemini/openai (gpt-image-1) image | `pricing.providers.<provider>.<model>.{input_per_1m,output_per_1m}` — same table/matching as text |
-| Tiered tokens | text + audio tokens | realtime voice sessions (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m` and optional cached discounts `cached_input_per_1m`/`cached_audio_input_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` plus `cached_prompt_tokens`/`cached_audio_prompt_tokens` (the cached subsets, subtracted from each tier), and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
+| Tiered tokens | text + audio tokens | realtime voice sessions and OpenAI text-to-speech (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m` and optional cached discounts `cached_input_per_1m`/`cached_audio_input_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` plus `cached_prompt_tokens`/`cached_audio_prompt_tokens` (the cached subsets, subtracted from each tier), and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
 | Discrete units | images, video seconds, TTS characters, STT seconds, OCR pages | image/video/audio(TTS+STT)/mistral-OCR | new `pricing.media` section (same provider/model matching), `PricingService.estimate_media(provider, model, unit, quantity)` |
 
 Two new `AuditRecord`/audit_logs columns carry the discrete-unit case:
@@ -496,8 +496,11 @@ Costs tab's totals need no changes to include media spend.
   on those SDK calls) — only the unit.
 - Services that return a bare `str`/`bytes` (vision's `analyze_image` etc.,
   audio's `speech_to_text`) accept an explicit `usage_sink` kwarg and mix in
-  `UsageReportingMixin`, exactly like text `generate()`. TTS characters are
-  the one exception needing no service change at all — the caller already
+  `UsageReportingMixin`, exactly like text `generate()`. OpenAI's
+  `text_to_speech` does the same for `gpt-realtime*` models, which are billed
+  per token: the text, audio and cached counts come from `response.done`.
+  TTS characters, used for every other speech model, are the one exception
+  needing no service change at all — the caller already
   has the exact text being spoken (`len(text)`), so the pipeline step
   computes it directly rather than reading it back from the service.
 - `server/inference/pipeline/steps/_utils.py`'s `record_media_generation_usage()`
