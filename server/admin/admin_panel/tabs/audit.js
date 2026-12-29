@@ -1,4 +1,4 @@
-import { wrapTable } from "../core/dom.js";
+import { wrapTable, revealDetails } from "../core/dom.js";
 
 const AUDIT_PAGE_SIZE = 25;
 const AUDIT_STREAMS = [
@@ -120,6 +120,13 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
     return dl;
   }
 
+  function renderAuditSection(title, rows) {
+    return el("section", null,
+      el("h3", { className: "audit-section-heading" }, title),
+      renderAuditFieldGrid(rows)
+    );
+  }
+
   function renderAuditDossier(panel, ev, onClose) {
     clear(panel);
 
@@ -148,9 +155,11 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
       )
     ));
 
-    panel.appendChild(el("h3", { className: "audit-section-heading" }, "Principals"));
+    const sections = el("div", { className: "audit-dossier__sections" });
+    panel.appendChild(sections);
+
     if (isChatAudit(ev)) {
-      panel.appendChild(renderAuditFieldGrid([
+      sections.appendChild(renderAuditSection("Principals", [
         ["Actor type", ev.actor_type || ""],
         ["Actor ID", ev.actor_id || "—"],
         ["User ID", ev.user_id || "—"],
@@ -158,7 +167,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
         ["Session", ev.session_id || "—"],
       ]));
     } else {
-      panel.appendChild(renderAuditFieldGrid([
+      sections.appendChild(renderAuditSection("Principals", [
         ["Actor type", ev.actor_type || ""],
         ["Actor ID", ev.actor_id || "—"],
         ["Resource", ev.resource_id || "—"],
@@ -166,9 +175,8 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
       ]));
     }
 
-    panel.appendChild(el("h3", { className: "audit-section-heading" }, isChatAudit(ev) ? "Chat" : "Request"));
     if (isChatAudit(ev)) {
-      panel.appendChild(renderAuditFieldGrid([
+      sections.appendChild(renderAuditSection("Chat", [
         ["Provider", ev.provider || "—"],
         ["Model", ev.model || "—"],
         ["Adapter", ev.adapter_name || "—"],
@@ -178,7 +186,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
         ["Action", ev.action || ""],
       ]));
     } else {
-      panel.appendChild(renderAuditFieldGrid([
+      sections.appendChild(renderAuditSection("Request", [
         ["Method", ev.method || ""],
         ["Path", ev.path || ""],
         ["Status", String(ev.status_code != null ? ev.status_code : "") + (ev.error_message ? " · " + ev.error_message : "")],
@@ -189,7 +197,6 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
     }
 
     if (isChatAudit(ev)) {
-      panel.appendChild(el("h3", { className: "audit-section-heading" }, "Usage & cost"));
       const usageRows = [
         ["Prompt tokens", ev.prompt_tokens != null ? formatNum(ev.prompt_tokens) : "—"],
         ["Completion tokens", ev.completion_tokens != null ? formatNum(ev.completion_tokens) : "—"],
@@ -219,10 +226,9 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
       if (ev.usage_unit != null && ev.usage_quantity != null) {
         usageRows.push(["Usage", formatNum(ev.usage_quantity) + " " + ev.usage_unit]);
       }
-      panel.appendChild(renderAuditFieldGrid(usageRows));
+      sections.appendChild(renderAuditSection("Usage & cost", usageRows));
     }
 
-    panel.appendChild(el("h3", { className: "audit-section-heading" }, "Origin"));
     const originRows = [
       ["IP", ev.ip || "—"],
     ];
@@ -231,7 +237,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
       if (ev.ip_metadata.type) originRows.push(["Type", ev.ip_metadata.type]);
     }
     if (ev.user_agent) originRows.push(["User-Agent", ev.user_agent]);
-    panel.appendChild(renderAuditFieldGrid(originRows));
+    sections.appendChild(renderAuditSection("Origin", originRows));
 
     if (isChatAudit(ev)) {
       panel.appendChild(el("h3", { className: "audit-section-heading" }, "Payload"));
@@ -429,7 +435,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
 
   async function render(container) {
     // ----- Layout: the dossier is added only after a row is selected -----
-    const layout = el("div", { className: "tab-stacked-layout audit-view" });
+    const layout = el("div", { className: "tab-stacked-layout" });
     const listPanel = el("div", { className: "panel audit-view__list" });
     layout.appendChild(listPanel);
     container.appendChild(layout);
@@ -562,16 +568,15 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
       if (!detailPanel) return;
       detailPanel.remove();
       detailPanel = null;
-      layout.classList.remove("audit-view--detail-open");
     }
 
     function showDossier(ev) {
       if (!detailPanel) {
         detailPanel = el("div", { className: "panel audit-view__detail" });
         layout.appendChild(detailPanel);
-        layout.classList.add("audit-view--detail-open");
       }
       renderAuditDossier(detailPanel, ev, () => {
+        const activeRow = tableWrap.querySelector("tr.audit-row--active");
         state.selectedIndex = null;
         hideDossier();
         Array.prototype.forEach.call(
@@ -581,17 +586,9 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
             tr.setAttribute("aria-selected", "false");
           }
         );
+        // The panel holding focus is gone; put the reader back on their row.
+        if (activeRow) activeRow.focus();
       });
-    }
-
-    // At narrow widths the dossier stacks under the ledger, so bring it into
-    // view on selection instead of leaving the reader to hunt for it. Above the
-    // split breakpoint it is already beside the table and must not move.
-    function revealDossier() {
-      if (!detailPanel) return;
-      if (window.matchMedia("(min-width: 1280px)").matches) return;
-      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      detailPanel.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
     }
 
     // ----- Data loading -----
@@ -623,7 +620,7 @@ export function createAuditTab({ api, endpoints, el, clear, skeleton, refreshBut
             tableWrap.querySelectorAll("tr.audit-row"),
             (tr, i) => { tr.classList.toggle("audit-row--active", i === idx); }
           );
-          revealDossier();
+          revealDetails(detailPanel);
         });
         renderAuditPager(pagerBar, state, resp, load);
       } catch (err) {

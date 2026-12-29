@@ -9,6 +9,9 @@
   - **Voice sessions on a mini realtime model** are now priced at the mini rates instead of the full model's, which were several times too high.
   - If you keep your own `pricing.yaml`, copy the `gpt-realtime*mini*` entry from `config/pricing.yaml`; without it, mini models are priced at the `gpt-realtime*` rates.
 
+### Improvements
+- **Audit details below the table**: selecting a row in the admin panel's Audit tab now opens its details in a full-width panel under the table, like the other tabs, instead of in a narrow column on the right. Closing the details returns you to the selected row.
+
 ## [2.5.0] - 2026-12-27
 
 ### Security

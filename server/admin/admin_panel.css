@@ -5619,34 +5619,6 @@ button.mcp-kv-btn:active:not(:disabled) {
    Audit Ledger (Audit tab)
    ============================================================ */
 
-/* The dossier only joins the layout after a row is selected. Until then the
-   ledger has the full panel width available for readable table columns. */
-.audit-view {
-  align-items: start;
-}
-
-/* Below the breakpoint the dossier stacks under the table and is scrolled to
-   on selection; this keeps it clear of the sticky workbar when it lands. */
-.audit-view__detail {
-  scroll-margin-top: calc(var(--workbar-h) + var(--sp-4));
-}
-
-@media (min-width: 1280px) {
-  /* The dossier is a fixed-width field list, so it takes a fixed column and
-     every remaining pixel goes to the ledger — the table is what needs room. */
-  .audit-view.audit-view--detail-open {
-    grid-template-columns: minmax(0, 1fr) 360px;
-  }
-
-  .audit-view__detail {
-    position: sticky;
-    top: calc(var(--workbar-h) + var(--sp-5));
-    max-height: calc(100vh - var(--workbar-h) - var(--sp-10));
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-}
-
 .audit-view__filters {
   display: grid;
   grid-template-columns: repeat(3, minmax(160px, 220px)) minmax(260px, 1fr);
@@ -5838,9 +5810,8 @@ button.mcp-kv-btn:active:not(:disabled) {
 }
 
 /* The 3-fixed-column-plus-search strip only fits a full page-width layout.
-   Once the ledger sits in its own panel — whether stacked full-width on a
-   narrower screen or split beside the dossier at 1280px+ — wrap to 2
-   columns rather than letting the filter strip overflow its panel. */
+   Once the ledger sits in its own panel, wrap to 2 columns rather than
+   letting the filter strip overflow it. */
 @media (min-width: 640px) {
   .audit-view__filters {
     grid-template-columns: repeat(2, minmax(150px, 1fr));
@@ -6188,6 +6159,14 @@ button.mcp-kv-btn:active:not(:disabled) {
   flex: 1;
   height: 1px;
   background: var(--border-light);
+}
+
+/* The dossier spans the full panel width below the ledger, so its field
+   groups sit side by side and wrap to one column when space runs out. */
+.audit-dossier__sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 0 var(--sp-8);
 }
 
 .audit-dossier__payload {
