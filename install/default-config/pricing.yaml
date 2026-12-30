@@ -63,11 +63,11 @@ pricing:
       "claude-haiku*":   { input_per_1m: 0.80,  output_per_1m: 4.00,  cached_input_per_1m: 0.08 }
 
     gemini:
-      # Live/realtime voice variant — was previously falling through to the
-      # generic "gemini*flash*" TEXT glob below, which is the wrong rate for
-      # an audio-capable live session. Verify against the current Gemini
-      # Live API pricing page before relying on this for cost-sensitive use.
-      "gemini-3.1-flash-live-preview*": { input_per_1m: 0.50, output_per_1m: 3.00 }
+      # Live API voice models bill audio tokens at a higher tier than text (see
+      # audio_input_per_1m above). Rates from ai.google.dev/gemini-api/docs/pricing.
+      "gemini-3.8-live*":       { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
+      "gemini-3.1-flash-live-preview*": { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
+      "gemini-2.5-flash-native-audio*": { input_per_1m: 0.50, output_per_1m: 2.00, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
       "gemini-3.6-flash*":      { input_per_1m: 1.50, output_per_1m: 7.50 }
       "gemini-3.5-flash-lite*": { input_per_1m: 0.30, output_per_1m: 2.50 }
       "gemini-3.5-flash*":      { input_per_1m: 1.50, output_per_1m: 9.00 }

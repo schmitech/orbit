@@ -475,7 +475,7 @@ resolved through `PricingService` and landing on the same `AuditRecord`:
 | Shape | Unit | Where | Pricing |
 |---|---|---|---|
 | Text tokens | tokens | `inference/`, all of `vision/`, gemini OCR, gemini/openai (gpt-image-1) image | `pricing.providers.<provider>.<model>.{input_per_1m,output_per_1m}` — same table/matching as text |
-| Tiered tokens | text + audio tokens | realtime voice sessions and OpenAI text-to-speech (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m` and optional cached discounts `cached_input_per_1m`/`cached_audio_input_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` plus `cached_prompt_tokens`/`cached_audio_prompt_tokens` (the cached subsets, subtracted from each tier), and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
+| Tiered tokens | text + audio tokens | realtime voice sessions (OpenAI Realtime, Gemini Live) and OpenAI text-to-speech (`gpt-realtime*`) | `pricing.providers` gains optional `audio_input_per_1m`/`audio_output_per_1m` and optional cached discounts `cached_input_per_1m`/`cached_audio_input_per_1m`; `PricingService.estimate()` takes optional `audio_prompt_tokens`/`audio_completion_tokens` plus `cached_prompt_tokens`/`cached_audio_prompt_tokens` (the cached subsets, subtracted from each tier), and reports `unpriced` (never silently text-priced) if audio tokens are present without a configured audio tier |
 | Discrete units | images, video seconds, TTS characters, STT seconds, OCR pages | image/video/audio(TTS+STT)/mistral-OCR | new `pricing.media` section (same provider/model matching), `PricingService.estimate_media(provider, model, unit, quantity)` |
 
 Two new `AuditRecord`/audit_logs columns carry the discrete-unit case:
@@ -533,6 +533,10 @@ Costs tab's totals need no changes to include media spend.
   How much this lowers a session's cost depends on the audio cache-hit rate —
   cached audio bills at `$0.40` vs `$32.00` per 1M for `gpt-realtime`, so it
   can be large, but OpenAI describes the cache as best-effort, not guaranteed.
+- Gemini Live reports text and audio together and the audio part in
+  `prompt_tokens_details`/`response_tokens_details`. The handler splits them, so
+  audio is priced at `audio_input_per_1m`/`audio_output_per_1m`. Thinking tokens
+  count as text output.
 
 **Not yet covered** (explicit scope reduction, not silently dropped):
 - Cohere and the local vision providers (ollama, ollama_cloud, vllm,

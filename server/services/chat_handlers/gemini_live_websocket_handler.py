@@ -245,6 +245,16 @@ class GeminiLiveWebSocketHandler(BaseRealtimeWebSocketHandler):
         if function_responses:
             await self._session.send_tool_response(function_responses=function_responses)
 
+    def _record_turn_usage(self) -> None:
+        """Add the turn's latest usage to the session total, once."""
+        if self._last_usage_metadata is None:
+            return
+        from ai_services.providers.usage_reporting import split_gemini_live_usage
+
+        usage = split_gemini_live_usage(self._last_usage_metadata)
+        self._last_usage_metadata = None
+        self._accumulate_realtime_usage("gemini", self._realtime_model, **usage)
+
     async def _gemini_loop(self) -> None:
         assert self._session is not None
         try:
@@ -276,13 +286,7 @@ class GeminiLiveWebSocketHandler(BaseRealtimeWebSocketHandler):
                         # it, but whatever tokens were already generated are
                         # still billed, so flush them here instead of losing
                         # them silently.
-                        if self._last_usage_metadata is not None:
-                            self._accumulate_realtime_usage(
-                                "gemini", self._realtime_model,
-                                getattr(self._last_usage_metadata, "prompt_token_count", None),
-                                getattr(self._last_usage_metadata, "response_token_count", None),
-                            )
-                            self._last_usage_metadata = None
+                        self._record_turn_usage()
                         self._discard_pending_turn()
                         await self._send_client({"type": "interrupted", "reason": "model_interrupted"})
 
@@ -317,13 +321,7 @@ class GeminiLiveWebSocketHandler(BaseRealtimeWebSocketHandler):
 
                     if server_content.turn_complete:
                         logger.debug("Gemini Live: turn_complete")
-                        if self._last_usage_metadata is not None:
-                            self._accumulate_realtime_usage(
-                                "gemini", self._realtime_model,
-                                getattr(self._last_usage_metadata, "prompt_token_count", None),
-                                getattr(self._last_usage_metadata, "response_token_count", None),
-                            )
-                            self._last_usage_metadata = None
+                        self._record_turn_usage()
                         user_message_id, assistant_message_id = await self._persist_turn()
                         await self._send_client({
                             "type": "done",
@@ -396,6 +394,8 @@ class GeminiLiveWebSocketHandler(BaseRealtimeWebSocketHandler):
     async def cleanup(self) -> None:
         self.is_connected = False
 
+        # A caller who hangs up mid-answer still pays for the tokens so far.
+        self._record_turn_usage()
         await self._flush_realtime_usage()
 
         self._session = None
