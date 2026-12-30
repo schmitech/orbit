@@ -320,12 +320,22 @@ async def _session_usage(messages, model="gemini-3.1-flash-live-preview"):
     ("gemini-3.8-live", 0.13515),
     ("gemini-3.8-live-extended-thinking", 0.13515),
     ("gemini-2.5-flash-native-audio-preview-12-2025", 0.1351),
+    ("gemini-live-1", 0.13515),
+    ("gemini-4-live", 0.13515),
 ])
 async def test_voice_session_prices_audio_at_the_audio_rate(model, cost):
     usage = await _session_usage([_message(_usage(), turn_complete=True)], model)
     assert usage["cost_usd"] == pytest.approx(cost)
     assert (usage["prompt_tokens"], usage["completion_tokens"]) == (200, 0)
     assert (usage["usage_unit"], usage["usage_quantity"], usage["call_type"]) == ("audio_tokens", 22_500, "audio")
+
+
+@pytest.mark.parametrize("model", ["gemini-live-duplex-1", "gemini-4-live-translate"])
+def test_live_models_with_other_prices_do_not_get_the_voice_rates(model):
+    """Duplex is billed by the minute and translation has higher audio rates."""
+    from services.pricing_service import PricingService
+
+    assert PricingService(_shipped_pricing()).resolve("gemini", model) is None
 
 
 @pytest.mark.asyncio
@@ -358,4 +368,4 @@ def test_both_pricing_files_have_the_same_live_rates():
     for folder in ("config", os.path.join("install", "default-config")):
         gemini = _shipped_pricing(folder)["pricing"]["providers"]["gemini"]
         rates.append({k: v for k, v in gemini.items() if "live" in k or "native-audio" in k})
-    assert rates[0] == rates[1] and len(rates[0]) == 3
+    assert rates[0] == rates[1] and len(rates[0]) == 5

@@ -76,6 +76,10 @@ pricing:
     gemini:
       # Live API voice models bill audio tokens at a higher tier than text (see
       # audio_input_per_1m above). Rates from ai.google.dev/gemini-api/docs/pricing.
+      # No wider "live" patterns: gemini-live-duplex-1 is billed by the minute and
+      # gemini-4-live-translate has higher audio rates.
+      "gemini-live-1*":         { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
+      "gemini-4-live":          { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
       "gemini-3.8-live*":       { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
       "gemini-3.1-flash-live-preview*": { input_per_1m: 0.75, output_per_1m: 4.50, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
       "gemini-2.5-flash-native-audio*": { input_per_1m: 0.50, output_per_1m: 2.00, audio_input_per_1m: 3.00, audio_output_per_1m: 12.00 }
