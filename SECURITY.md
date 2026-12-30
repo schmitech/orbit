@@ -6,8 +6,8 @@ Only the versions on the [Releases page](https://github.com/schmitech/orbit/rele
 
 | Version         | Supported          | Notes                                             |
 | --------------- | ------------------ | ------------------------------------------------- |
-| 2.5.2           | :white_check_mark: | Latest, recommended                               |
-| 2.4.0 – 2.5.2   | :white_check_mark: | Upgrade to 2.5.2 to get all current security fixes |
+| 2.5.3           | :white_check_mark: | Latest, recommended                               |
+| 2.5.0 – 2.532   | :white_check_mark: | Upgrade to 2.5.3 to get all current security fixes |
 
 - **Security fixes ship in a new release.** They are not backported, so the fix for a supported version is to upgrade to the latest one.
 - **Before upgrading**, check the [changelog](CHANGELOG.md) for breaking changes and database upgrade steps.
