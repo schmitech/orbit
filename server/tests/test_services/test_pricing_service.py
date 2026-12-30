@@ -390,3 +390,36 @@ class TestShippedRealtimePricingConfig:
         expected = (0.60, 2.40, 10.00, 20.00, 0.06, 0.30) if mini else (4.00, 16.00, 32.00, 64.00, 0.40, 0.40)
         assert astuple(self._realtime_rate(self._CONFIG, model)) == expected
         assert astuple(self._realtime_rate(self._INSTALL, model)) == expected
+
+
+@pytest.mark.unit
+class TestShippedClaudePricing:
+    """Guards the shipped Claude rates, which differ between versions of a family.
+    Expected values are from platform.claude.com/docs/en/about-claude/pricing."""
+
+    @pytest.mark.parametrize("path", [
+        TestShippedRealtimePricingConfig._CONFIG,
+        TestShippedRealtimePricingConfig._INSTALL,
+    ], ids=["config", "install"])
+    @pytest.mark.parametrize("model,expected", [
+        # Input, output, cached input.
+        ("claude-fable-5", (10.00, 50.00, 1.00)),
+        ("claude-fable-5-1", (10.00, 50.00, 0.25)),
+        ("claude-fable-5-2", (8.00, 40.00, 0.20)),
+        ("claude-opus-4-5-20251101", (5.00, 25.00, 0.50)),
+        ("claude-opus-4-8", (5.00, 25.00, 0.50)),
+        ("claude-opus-5", (5.00, 25.00, 0.50)),
+        ("claude-opus-5-5", (4.00, 20.00, 0.20)),
+        ("claude-opus-5-6", (4.00, 20.00, 0.20)),
+        ("claude-sonnet-4-6", (3.00, 15.00, 0.30)),
+        ("claude-sonnet-5", (2.00, 10.00, 0.20)),
+        ("claude-sonnet-5-5", (2.00, 10.00, 0.10)),
+        ("claude-sonnet-5-6", (2.00, 10.00, 0.10)),
+        ("claude-haiku-4-5-20251001", (1.00, 5.00, 0.10)),
+        ("claude-haiku-5-5", (0.10, 0.50, 0.01)),
+    ])
+    def test_each_model_gets_its_published_rate(self, path, model, expected):
+        import yaml
+        with open(path) as f:
+            rate = PricingService(yaml.safe_load(f)).resolve("anthropic", model)
+        assert (rate.input_per_1m, rate.output_per_1m, rate.cached_input_per_1m) == expected

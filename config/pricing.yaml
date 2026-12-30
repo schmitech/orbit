@@ -69,9 +69,22 @@ pricing:
       "text-embedding-3-large*": { input_per_1m: 0.13, output_per_1m: 0.0 }
 
     anthropic:
-      "claude-opus*":    { input_per_1m: 15.00, output_per_1m: 75.00, cached_input_per_1m: 1.50 }
-      "claude-sonnet*":  { input_per_1m: 3.00,  output_per_1m: 15.00, cached_input_per_1m: 0.30 }
-      "claude-haiku*":   { input_per_1m: 0.80,  output_per_1m: 4.00,  cached_input_per_1m: 0.08 }
+      # Rates from platform.claude.com/docs/en/about-claude/pricing. The rows with a
+      # version differ from the wider row of their family, often only in the cached rate.
+      "claude-fable-5*":     { input_per_1m: 10.00, output_per_1m: 50.00, cached_input_per_1m: 1.00 }
+      "claude-fable-5-1*":   { input_per_1m: 10.00, output_per_1m: 50.00, cached_input_per_1m: 0.25 }
+      "claude-fable-5-2*":   { input_per_1m: 8.00, output_per_1m: 40.00, cached_input_per_1m: 0.20 }
+      "claude-opus*":        { input_per_1m: 5.00, output_per_1m: 25.00, cached_input_per_1m: 0.50 }
+      "claude-opus-5-5*":    { input_per_1m: 4.00, output_per_1m: 20.00, cached_input_per_1m: 0.20 }
+      "claude-opus-5-6*":    { input_per_1m: 4.00, output_per_1m: 20.00, cached_input_per_1m: 0.20 }
+      "claude-sonnet*":      { input_per_1m: 3.00, output_per_1m: 15.00, cached_input_per_1m: 0.30 }
+      "claude-sonnet-5*":    { input_per_1m: 2.00, output_per_1m: 10.00, cached_input_per_1m: 0.20 }
+      "claude-sonnet-5-5*":  { input_per_1m: 2.00, output_per_1m: 10.00, cached_input_per_1m: 0.10 }
+      "claude-sonnet-5-6*":  { input_per_1m: 2.00, output_per_1m: 10.00, cached_input_per_1m: 0.10 }
+      "claude-haiku*":       { input_per_1m: 1.00, output_per_1m: 5.00, cached_input_per_1m: 0.10 }
+      # Prompts of up to 100,000 tokens. Longer ones cost 5 times as much, which this
+      # table can't express.
+      "claude-haiku-5-5*":   { input_per_1m: 0.10, output_per_1m: 0.50, cached_input_per_1m: 0.01 }
 
     gemini:
       # Live API voice models bill audio tokens at a higher tier than text (see
