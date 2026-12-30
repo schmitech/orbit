@@ -223,6 +223,23 @@ mcp_clients:
       tool_timeout: 30
       max_tool_iterations: 6
 
+    # ── SocialScrape (hosted Streamable HTTP) ─────────────────────────────
+    # Profiles, posts, comments, search, ad libraries and transcripts from
+    # social platforms. Set SOCIALSCRAPE_API_KEY in .env or your shell to a
+    # key from https://socialscrape.dev. Successful calls spend the account's
+    # credits, so this entry stays disabled and out of opportunistic mode
+    # until an admin enables it deliberately.
+    # Docs: https://socialscrape.dev/docs/mcp
+    - name: "socialscrape"
+      transport: "http"
+      url: "https://api.socialscrape.dev/mcp"
+      headers:
+        x-api-key: "${SOCIALSCRAPE_API_KEY}"
+      enabled: false
+      allow_opportunistic: false
+      tool_timeout: 60
+      max_tool_iterations: 8
+
     # ── Azure DevOps (local stdio) ─────────────────────────────────────────
     # Work items, repositories, pull requests, pipelines, test plans, and
     # wikis. Use the official local server until ORBIT supports the hosted
