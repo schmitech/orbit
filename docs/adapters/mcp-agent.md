@@ -396,6 +396,10 @@ loosening the budget for a fast local filesystem server:
 | `pool_idle_timeout` | `300` | Seconds a pooled connection may sit idle before it is discarded and rebuilt on next use. `0` disables idle eviction |
 | `protocol` | `auto` | How ORBIT negotiates the MCP protocol version with that server. See [Protocol versions](#protocol-versions) |
 
+A tool result reaches the model as text. Text and embedded text files are passed
+on, and a resource link is given by name and URI. Images, audio and binary files
+are only named, with their type and size.
+
 `enabled` is **not** overridable in this sense: the top-level `mcp_clients.enabled`
 gates MCP entirely, while each server's own `enabled` toggles that one server.
 

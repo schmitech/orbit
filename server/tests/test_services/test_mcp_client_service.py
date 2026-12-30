@@ -8,6 +8,7 @@ Covers the logic that does not require a live MCP server:
   - pre-call argument validation against the cached schema
   - the namespaced-name split and unknown-server handling in call_tool
   - the tool-result size cap
+  - the text the model gets for each kind of MCP content
   - _expand_headers (explicit headers and env-var expansion)
   - transport selection: http uses streamable_http_client
 
@@ -16,6 +17,7 @@ so no subprocess is spawned.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -25,6 +27,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import mcp.types as mcp_types
 import pytest
 
 server_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -387,6 +390,95 @@ class TestCallTool:
         response = await mgr._call_tool_on_server({"name": "srv"}, "tool", {})
 
         assert response == "Tool error: MCP 2 tool failure"
+
+
+
+class TestToolResultContent:
+    """What the model gets for each kind of MCP content, using the SDK's own models."""
+
+    async def _call(self, content, max_chars=8000, **fields):
+        mgr = MCPClientManager({
+            "servers": [{
+                "name": "srv", "command": "noop", "pool_size": 0, "tool_result_max_chars": max_chars,
+            }],
+        })
+        mgr._cache_populated = True
+        result = mcp_types.CallToolResult.model_validate({"content": content, **fields})
+        session = MagicMock()
+        session.call_tool = AsyncMock(return_value=result)
+        stack = MagicMock()
+        stack.aclose = AsyncMock()
+        mgr._create_connection = AsyncMock(
+            return_value=pool_mod.MCPConnection(session=session, stack=stack)
+        )
+        return await mgr.call_tool("srv__tool", {})
+
+    async def test_embedded_text_file_reaches_the_model(self):
+        # The shape github-mcp-server returns from get_file_contents.
+        response = await self._call([
+            {"type": "text", "text": "successfully downloaded text file (SHA: abc)"},
+            {"type": "resource", "resource": {
+                "uri": "repo://acme/demo/contents/README.md", "mimeType": "text/plain", "text": "# Demo\nملف تجريبي",
+            }},
+        ])
+        assert response == (
+            "successfully downloaded text file (SHA: abc)\n"
+            "[resource: repo://acme/demo/contents/README.md]\n"
+            "# Demo\nملف تجريبي"
+        )
+
+    async def test_embedded_text_file_keeps_the_result_cap(self):
+        response = await self._call(
+            [{"type": "resource", "resource": {"uri": "file:///big.txt", "text": "x" * 500}}], max_chars=100
+        )
+        assert response.startswith("[resource: file:///big.txt]\nxxx")
+        assert response.endswith("x\n[...result truncated]")
+        assert len(response) == 100 + len("\n[...result truncated]")
+
+    @pytest.mark.parametrize("size", [1, 2, 3, 3000])
+    async def test_binary_content_is_named_by_type_and_size(self, size):
+        data = base64.b64encode(b"\x89" * size).decode()
+        response = await self._call([
+            {"type": "image", "data": data, "mimeType": "image/png"},
+            {"type": "audio", "data": data, "mimeType": "audio/wav"},
+            {"type": "resource", "resource": {"uri": "file:///a.pdf", "mimeType": "application/pdf", "blob": data}},
+            {"type": "resource", "resource": {"uri": "file:///b", "blob": data}},
+        ])
+        assert response.splitlines() == [
+            f"[image: image/png, {size} bytes, content not shown]",
+            f"[audio: audio/wav, {size} bytes, content not shown]",
+            f"[resource: file:///a.pdf: application/pdf, {size} bytes, content not shown]",
+            f"[resource: file:///b: unknown type, {size} bytes, content not shown]",
+        ]
+
+    async def test_resource_link_gives_name_and_uri(self):
+        response = await self._call([{"type": "resource_link", "name": "Report", "uri": "https://example.com/r.csv"}])
+        assert response == "[resource link: Report, https://example.com/r.csv]"
+
+    async def test_structured_content_used_when_content_is_empty(self):
+        response = await self._call([], structuredContent={"city": "النجف", "temp": 31})
+        assert response == '{"city": "النجف", "temp": 31}'
+
+    async def test_structured_content_not_added_to_other_content(self):
+        # server-filesystem repeats a picture's base64 in structuredContent.
+        image = {"type": "image", "data": "iVBORw0K", "mimeType": "image/png"}
+        assert await self._call(
+            [{"type": "text", "text": "31 degrees"}], structuredContent={"temp": 31}
+        ) == "31 degrees"
+        assert await self._call(
+            [image], structuredContent={"content": [image]}
+        ) == "[image: image/png, 6 bytes, content not shown]"
+
+    async def test_error_details_in_a_resource_are_still_an_error(self):
+        response = await self._call(
+            [{"type": "resource", "resource": {"uri": "log://build", "text": "line 3: syntax error"}}], isError=True
+        )
+        assert response == "Tool error: [resource: log://build]\nline 3: syntax error"
+
+    async def test_plain_text_and_empty_results_are_unchanged(self):
+        assert await self._call([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "a\nb"
+        assert await self._call([{"type": "text", "text": ""}]) == ""
+        assert await self._call([]) == ""
 
 
 class TestPerServerSettings:

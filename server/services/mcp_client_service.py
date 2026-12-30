@@ -925,11 +925,11 @@ class MCPClientManager:
             # Return the server's own error message (safe — it came from the MCP
             # server itself, not from an internal exception). The model receives
             # this and can reason about it (e.g. retry with corrected arguments).
-            content_text = self._extract_text_content(result.content)
+            content_text = self._extract_text_content(result)
             logger.warning("MCP tool '%s' returned isError=True: %s", tool_name, content_text[:200])
             return f"Tool error: {content_text}"
 
-        return self._extract_text_content(result.content)
+        return self._extract_text_content(result)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1201,19 +1201,39 @@ class MCPClientManager:
         return provider, storage, had_valid_token
 
     @staticmethod
-    def _extract_text_content(content_list) -> str:
-        """Extract plain text from a list of MCP content items."""
+    def _binary_note(label: str, item, data: str) -> str:
+        """Name base64 content by type and size. The base64 itself means
+        nothing to the model and would use up tool_result_max_chars."""
+        mime_type = _compat_attr(item, "mime_type", "mimeType") or "unknown type"
+        size = len(data) * 3 // 4 - data[-2:].count("=")
+        return f"[{label}: {mime_type}, {size} bytes, content not shown]"
+
+    @classmethod
+    def _extract_text_content(cls, result) -> str:
+        """Turn an MCP tool result into the text the model reads."""
         parts = []
-        for item in content_list:
-            if hasattr(item, "text") and item.text:
+        for item in result.content:
+            item_type = getattr(item, "type", "text")
+            if item_type == "resource":
+                resource = item.resource
+                text = getattr(resource, "text", None)
+                if text is not None:
+                    parts.append(f"[resource: {resource.uri}]\n{text}")
+                else:
+                    parts.append(cls._binary_note(f"resource: {resource.uri}", resource, resource.blob))
+            elif item_type == "resource_link":
+                parts.append(f"[resource link: {item.name}, {item.uri}]")
+            elif item_type in ("image", "audio"):
+                parts.append(cls._binary_note(item_type, item, item.data))
+            elif getattr(item, "text", None):
                 parts.append(item.text)
-            elif hasattr(item, "data") and item.data:
-                # EmbeddedResource or BlobResource — try JSON
-                try:
-                    parts.append(json.dumps(item.data))
-                except TypeError:
-                    parts.append(str(item.data))
-        return "\n".join(parts) if parts else ""
+
+        # Only for an empty content list: servers normally repeat structured
+        # content there, images included.
+        structured = _compat_attr(result, "structured_content", "structuredContent")
+        if not parts and isinstance(structured, (dict, list)):
+            parts.append(json.dumps(structured, ensure_ascii=False))
+        return "\n".join(parts)
 
     @staticmethod
     def _to_openai_tool(server_name: str, mcp_tool) -> dict[str, Any]:
