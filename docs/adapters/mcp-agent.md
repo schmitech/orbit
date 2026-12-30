@@ -1085,6 +1085,24 @@ A picture is one call: `martllm__generate_image` answers with the links and what
 
 ---
 
+### SocialScrape — social media data (requires `SOCIALSCRAPE_API_KEY`)
+
+[SocialScrape](https://socialscrape.dev/docs/mcp) returns profiles, posts, comments, search results, ad libraries and transcripts from social platforms in one JSON format. Enable the shipped `socialscrape` entry in `config/mcp_clients.yaml` (it is disabled by default) and set `SOCIALSCRAPE_API_KEY` to a key from your SocialScrape account:
+
+```yaml
+- name: "socialscrape"
+  transport: "http"
+  url: "https://api.socialscrape.dev/mcp"
+  headers:
+    x-api-key: "${SOCIALSCRAPE_API_KEY}"
+  enabled: true
+  tool_timeout: 60
+```
+
+Successful calls spend the account's credits (100 are free at sign-up, then it is paid), so the shipped entry keeps `allow_opportunistic: false`: reach it through the explicit `mcp-agent` skill rather than on ordinary conversational turns.
+
+---
+
 ### Health Vietnam — multilingual clinical & WHO Asia-Pacific tools (no API key required)
 
 [Health Vietnam](https://healthvietnam.com/ai-agent) ([repo](https://github.com/healthvietnam/healthvietnam.com)) exposes a keyless read-only Streamable HTTP MCP endpoint (`https://healthvietnam.com/mcp`) exposing 12 read-only tools across 60 clinical calculators & screeners (WHO Asia-Pacific BMI/waist, CKD-EPI 2021 eGFR, AHA PREVENT 2024, FIB-4, Sampson-NIH 2020 lipids, and more), 52 interactive health quiz methodologies, medical knowledge graphs, and Vietnam medical facility directory lookup across 8 live languages. Tools are educational/non-diagnostic reference only; never transmit patient-identifiable data (PHI) because tool arguments are sent to the remote server. Enable the shipped `healthvietnam` entry in `config/mcp_clients.yaml` (disabled by default):
