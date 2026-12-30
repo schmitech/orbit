@@ -158,6 +158,38 @@ def split_realtime_usage(usage: Any) -> dict[str, int | None]:
     }
 
 
+def split_gemini_live_usage(usage: Any) -> dict[str, int | None]:
+    """
+    Split a Gemini Live ``usage_metadata`` message into the text and audio
+    counts that PricingService.estimate() takes.
+
+    Gemini reports the totals for text and audio together, and the audio part in
+    prompt_tokens_details/response_tokens_details. Thinking tokens are reported
+    apart from the response and are billed as text output. Without the details
+    the counts stay text.
+    """
+    value = UsageReportingMixin._usage_value
+
+    def audio(details: Any) -> int | None:
+        if not details:
+            return None
+        modality = lambda item: getattr(value(item, "modality"), "value", value(item, "modality"))
+        return sum(value(item, "token_count") or 0 for item in details if str(modality(item)).upper() == "AUDIO")
+
+    prompt = value(usage, "prompt_token_count")
+    response = value(usage, "response_token_count")
+    thoughts = value(usage, "thoughts_token_count")
+    audio_prompt = audio(value(usage, "prompt_tokens_details"))
+    audio_response = audio(value(usage, "response_tokens_details"))
+    completion = None if response is None and thoughts is None else (response or 0) + (thoughts or 0)
+    return {
+        "prompt_tokens": prompt if prompt is None else prompt - (audio_prompt or 0),
+        "completion_tokens": completion if completion is None else completion - (audio_response or 0),
+        "audio_prompt_tokens": audio_prompt,
+        "audio_completion_tokens": audio_response,
+    }
+
+
 def accumulate_usage_sink(
     target: Optional[dict[str, Any]],
     source: Optional[dict[str, Any]],
