@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.5.4] - Unreleased
+
+### Bug Fixes
+- **Adapter chunking settings were ignored**: every uploaded file was chunked with the `files.default_*` settings from `config.yaml`, whatever its adapter set. `chunking_strategy`, `chunk_size`, `chunk_overlap`, `tokenizer`, `use_tokens` and `chunking_options` in an adapter's `config` block now apply to files uploaded through it, and settings it leaves out, including single `chunking_options` entries, still come from `config.yaml`. Files already uploaded keep their chunks until they are reprocessed.
+  - **May need action:** check these settings in your own adapters, since they now take effect. With the `semantic` strategy, `chunk_size` and `chunk_overlap` count sentences, not characters, so `1000` makes very large chunks. `file-document-qa` in `config/adapters/file.yaml` had this mistake and now uses `10` and `2`. With `fixed`, `semantic` or `token`, an overlap that isn't smaller than the chunk size makes uploads fail with an error that says so.
+
 ## [2.5.3] - 2026-12-30
 
 ### Bug Fixes

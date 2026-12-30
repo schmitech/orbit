@@ -44,8 +44,8 @@ adapters:
       # Chunking strategy options: "fixed", "semantic", "token", "recursive"
       # These settings override global defaults in config.yaml
       chunking_strategy: "semantic"  # Options: "fixed", "semantic", "token", "recursive"
-      chunk_size: 1000  # Characters for fixed/semantic, tokens for token/recursive
-      chunk_overlap: 200  # Characters for fixed/semantic, tokens for token/recursive
+      chunk_size: 10  # Sentences for semantic, characters for fixed, tokens for token/recursive
+      chunk_overlap: 2  # Sentences for semantic, characters for fixed, tokens for token/recursive
       
       # Optional: Tokenizer configuration (inherits from global config if not specified)
       # tokenizer: "gpt2"  # Options: "character" (default), "gpt2", "tiktoken", etc.

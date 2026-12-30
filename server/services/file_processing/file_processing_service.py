@@ -111,7 +111,10 @@ class FileProcessingService:
         )
         self.metadata_store = FileMetadataStore(config=config)
         self.processor_registry = FileProcessorRegistry(config=config)
+        # Global default chunker; adapters with their own chunking settings get
+        # one from _get_chunker_for_api_key(), cached here by those settings.
         self.chunker = self._init_chunker()
+        self._adapter_chunkers: dict[str, asyncio.Task] = {}
         self.magika_config = processing_config.get('magika', {})
         self.magika_detector = self._init_magika_detector()
         # Serializes final persistence and deletion for each file. Weak references
@@ -279,23 +282,35 @@ class FileProcessingService:
         'fixed': FixedSizeChunker,
     }
 
-    def _init_chunker(self):
-        """Initialize chunking strategy."""
-        # Get from adapter config first, then global files config, then defaults
+    # Chunking settings an adapter can override in its `config:` block
+    _CHUNKING_KEYS = ('chunking_strategy', 'chunk_size', 'chunk_overlap', 'tokenizer', 'use_tokens', 'chunking_options')
+
+    def _init_chunker(self, overrides: dict[str, Any] | None = None):
+        """
+        Initialize chunking strategy.
+
+        Args:
+            overrides: Adapter chunking settings (see _CHUNKING_KEYS). Anything
+                not set here falls back to the global `files` config.
+        """
         files_config = self.config.get('files', {})
-        strategy = self.config.get('chunking_strategy') or \
-                  files_config.get('default_chunking_strategy', 'fixed')
-        chunk_size = self.config.get('chunk_size') or \
-                    files_config.get('default_chunk_size', 1000)
-        overlap = self.config.get('chunk_overlap') or \
-                 files_config.get('default_chunk_overlap', 200)
+        config = {**self.config, **(overrides or {})}
+
+        def setting(key: str, global_key: str, default: Any = None) -> Any:
+            # Only None means "not set": 0 and False are valid overrides
+            value = config.get(key)
+            return files_config.get(global_key, default) if value is None else value
+
+        strategy = setting('chunking_strategy', 'default_chunking_strategy', 'fixed')
+        chunk_size = setting('chunk_size', 'default_chunk_size', 1000)
+        overlap = setting('chunk_overlap', 'default_chunk_overlap', 200)
 
         # Get optional tokenizer configuration
-        tokenizer = self.config.get('tokenizer') or files_config.get('tokenizer')
-        use_tokens = self.config.get('use_tokens', False) or files_config.get('use_tokens', False)
+        tokenizer = setting('tokenizer', 'tokenizer')
+        use_tokens = setting('use_tokens', 'use_tokens', False)
 
-        # Get strategy-specific options
-        chunking_options = self.config.get('chunking_options') or files_config.get('chunking_options') or {}
+        # Get strategy-specific options, merged per key over the global ones
+        chunking_options = {**(files_config.get('chunking_options') or {}), **(config.get('chunking_options') or {})}
         # FixedSizeChunker.from_config reads use_tokens from options - not part
         # of chunking_options itself, so fold it in here for that one lookup.
         options = {**chunking_options, 'use_tokens': use_tokens}
@@ -311,6 +326,29 @@ class FileProcessingService:
         chunker = chunker_cls.from_config(chunk_size, overlap, tokenizer, options)
         logger.debug(f"  {chunker_cls.__name__} configured from strategy '{strategy}'")
         return chunker
+
+    async def _get_chunker_for_api_key(self, api_key: str, current_user_id: str | None = None, current_user_email: str | None = None):
+        """
+        Get the chunker for a given API key: built from its adapter's chunking
+        settings, or the global default when the adapter sets none.
+        """
+        config = await self._get_adapter_config_for_api_key(
+            api_key, current_user_id=current_user_id, current_user_email=current_user_email
+        )
+        adapter_config = config.get('adapter_config') or {}
+        overrides = {key: adapter_config[key] for key in self._CHUNKING_KEYS if adapter_config.get(key) is not None}
+        if not overrides:
+            return self.chunker
+
+        cache_key = json.dumps(overrides, sort_keys=True, default=str)
+        task = self._adapter_chunkers.get(cache_key)
+        if task is None or (task.done() and (task.cancelled() or task.exception())):
+            # Off the event loop: semantic chunking may load a model here. The
+            # task is cached, not its result, so concurrent uploads share one load.
+            task = asyncio.create_task(asyncio.to_thread(self._init_chunker, overrides))
+            self._adapter_chunkers[cache_key] = task
+        # Shielded so one upload timing out doesn't cancel the load for the others
+        return await asyncio.shield(task)
 
     def _resolve_supported_type(self, mime_type: str | None, label: str | None = None) -> str | None:
         """Resolve a MIME type or Magika label to one of the configured supported types."""
@@ -950,13 +988,16 @@ class FileProcessingService:
                     text_for_pages = self._mask_markdown_tables_for_page_matching(text_for_pages, tables)
 
                 # Chunk content
-                chunks = await self._chunk_content(extracted_text, file_id, file_metadata)
+                chunker = await self._get_chunker_for_api_key(
+                    api_key, current_user_id=current_user_id, current_user_email=current_user_email
+                )
+                chunks = await self._chunk_content(extracted_text, file_id, file_metadata, chunker)
 
                 if page_segments:
                     self._assign_page_attribution(chunks, text_for_pages, page_segments)
 
                 if tables:
-                    chunks.extend(self._extract_tables_as_chunks(tables, file_id, len(chunks)))
+                    chunks.extend(self._extract_tables_as_chunks(tables, file_id, len(chunks), chunker))
 
                 # A user can cancel while an async processor is extracting content.
                 # Serialize persistence with deletion so we either observe the missing
@@ -1172,13 +1213,16 @@ class FileProcessingService:
                 text_for_pages = self._mask_markdown_tables_for_page_matching(text_for_pages, tables)
 
             # 6. Chunk content
-            chunks = await self._chunk_content(extracted_text, file_id, file_metadata)
+            chunker = await self._get_chunker_for_api_key(
+                api_key, current_user_id=current_user_id
+            )
+            chunks = await self._chunk_content(extracted_text, file_id, file_metadata, chunker)
 
             if page_segments:
                 self._assign_page_attribution(chunks, text_for_pages, page_segments)
 
             if tables:
-                chunks.extend(self._extract_tables_as_chunks(tables, file_id, len(chunks)))
+                chunks.extend(self._extract_tables_as_chunks(tables, file_id, len(chunks), chunker))
 
             # 7-9. Encrypt (if required), index, record chunks, and mark completed
             # (shared with process_file_content)
@@ -1417,24 +1461,25 @@ class FileProcessingService:
             logger.error(f"Failed to process image {filename}: {e}")
             raise
     
-    async def _chunk_content(self, text: str, file_id: str, metadata: dict[str, Any]) -> list[Chunk]:
+    async def _chunk_content(self, text: str, file_id: str, metadata: dict[str, Any], chunker) -> list[Chunk]:
         """
-        Chunk text content using the configured chunking strategy.
+        Chunk text content using the given chunker.
         
         Args:
             text: Text to chunk
             file_id: File identifier
             metadata: File metadata
+            chunker: Chunker from _get_chunker_for_api_key()
             
         Returns:
             List of Chunk objects
         """
         if logger.isEnabledFor(logging.DEBUG):
-            strategy_name = self.chunker.__class__.__name__
+            strategy_name = chunker.__class__.__name__
             logger.debug(f"Chunking content for file {file_id} using strategy: {strategy_name}")
             logger.debug(f"  Text length: {len(text)} characters")
 
-        chunks = self.chunker.chunk_text(text, file_id, metadata)
+        chunks = chunker.chunk_text(text, file_id, metadata)
         add_context_metadata(chunks)
 
         if logger.isEnabledFor(logging.DEBUG):
@@ -1672,7 +1717,7 @@ class FileProcessingService:
         lines.extend('| ' + ' | '.join(row) + ' |' for row in grid[1:])
         return '\n'.join(lines)
 
-    def _extract_tables_as_chunks(self, tables: list[dict[str, Any]], file_id: str, start_index: int) -> list[Chunk]:
+    def _extract_tables_as_chunks(self, tables: list[dict[str, Any]], file_id: str, start_index: int, chunker=None) -> list[Chunk]:
         """
         Build one Chunk per Docling-extracted table (Phase 1.2 of
         docs/roadmap/document-understanding-enhancements.md).
@@ -1694,7 +1739,10 @@ class FileProcessingService:
         than split by row - true per-piece cell subsets are out of scope for
         now, matching the same tradeoff `index_file_chunks()` already makes
         for a chunk split at indexing time.
+
+        `chunker` defaults to the global chunker.
         """
+        chunker = chunker or self.chunker
         chunks = []
         chunk_index = start_index
         for table in tables:
@@ -1725,8 +1773,8 @@ class FileProcessingService:
             }
 
             pieces = (
-                self.chunker.split_table_text(text)
-                if isinstance(self.chunker, TableAwareChunker) and text
+                chunker.split_table_text(text)
+                if isinstance(chunker, TableAwareChunker) and text
                 else [(text, {})]
             )
             for piece_text, extra_metadata in pieces:

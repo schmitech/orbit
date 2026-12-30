@@ -219,8 +219,8 @@ Configure the file adapter in `config/adapters.yaml`:
     
     # Chunking
     chunking_strategy: "semantic"  # or "fixed"
-    chunk_size: 1000
-    chunk_overlap: 200
+    chunk_size: 10  # sentences for semantic, characters for fixed
+    chunk_overlap: 2
     
     # Vector store
     vector_store: "chroma"

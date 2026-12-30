@@ -380,8 +380,8 @@ await chat_history_service.add_conversation_turn(
     max_file_size: 52428800  # 50MB
     
     chunking_strategy: "semantic"
-    chunk_size: 1000
-    chunk_overlap: 200
+    chunk_size: 10  # sentences
+    chunk_overlap: 2
     
     vector_store: "chroma"
     collection_prefix: "files_"
