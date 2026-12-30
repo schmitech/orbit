@@ -6,6 +6,9 @@
 - **Gemini Live voice costs too low**: audio in Gemini Live sessions is now priced at Google's audio rates instead of the text rates, so voice sessions show higher costs, and use up budgets faster, than before. Thinking tokens and answers cut off by a hang-up are now counted too. Costs already recorded don't change. ([#519](https://github.com/schmitech/orbit/pull/519))
   - **More models priced**: `gemini-live-1` and `gemini-4-live` had no price and now show a cost.
   - **May need action:** if you keep your own `pricing.yaml`, copy the Gemini Live entries (`gemini-live-1*`, `gemini-4-live`, `gemini-3.8-live*`, `gemini-3.1-flash-live-preview*` and `gemini-2.5-flash-native-audio*`) from `config/pricing.yaml`. Without `audio_input_per_1m` and `audio_output_per_1m`, Gemini Live sessions are recorded with no cost and don't count toward budgets.
+- **Files returned by MCP tools never reached the model**: text files that a tool returns as embedded resources, such as those from GitHub's `get_file_contents`, were dropped without a warning. The model now gets their text, up to `tool_result_max_chars`, and the name and URI of resource links. ([#520](https://github.com/schmitech/orbit/pull/520))
+  - **Images, audio and binary files** are now described by type and size. Before, the base64 of images and audio was passed on as text and used up the result limit, and binary files were dropped. The model still can't see their content.
+  - **Structured results**: a tool's `structuredContent` is now used when its `content` is empty.
 
 ## [2.5.2] - 2026-12-29
 
