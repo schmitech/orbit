@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.5.3] - Unreleased
+## [2.5.3] - 2026-12-30
 
 ### Bug Fixes
 - **Gemini Live voice costs too low**: audio in Gemini Live sessions is now priced at Google's audio rates instead of the text rates, so voice sessions show higher costs, and use up budgets faster, than before. Thinking tokens and answers cut off by a hang-up are now counted too. Costs already recorded don't change. ([#519](https://github.com/schmitech/orbit/pull/519))
