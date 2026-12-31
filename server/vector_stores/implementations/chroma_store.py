@@ -140,7 +140,7 @@ class ChromaStore(BaseVectorStore):
                 return False
 
             # Try to list collections as a health check
-            self._client.list_collections()
+            await asyncio.to_thread(self._client.list_collections)
             return True
 
         except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
@@ -192,7 +192,8 @@ class ChromaStore(BaseVectorStore):
             # ChunkManager retry re-storing a piece with a deterministic id)
             # must be recognized as already stored, not rejected as a
             # duplicate -- collection.add() raises on an existing id.
-            collection.upsert(
+            await asyncio.to_thread(
+                collection.upsert,
                 embeddings=vectors,
                 documents=doc_texts,
                 metadatas=[_sanitize_chroma_metadata(meta) for meta in metadata] if metadata else [{}] * len(vectors),
@@ -242,7 +243,8 @@ class ChromaStore(BaseVectorStore):
                 where = {"$and": [{k: v} for k, v in filter_metadata.items()]}
 
             # Perform search (include documents for ChromaDB)
-            results = collection.query(
+            results = await asyncio.to_thread(
+                collection.query,
                 query_embeddings=[query_vector],
                 n_results=limit,
                 where=where,
@@ -336,7 +338,8 @@ class ChromaStore(BaseVectorStore):
                 return None
 
             # Get vector by ID
-            results = collection.get(
+            results = await asyncio.to_thread(
+                collection.get,
                 ids=[vector_id],
                 include=['embeddings', 'metadatas']
             )
@@ -391,7 +394,7 @@ class ChromaStore(BaseVectorStore):
                 update_params['metadatas'] = [metadata]
 
             # ChromaDB uses upsert for updates
-            collection.upsert(**update_params)
+            await asyncio.to_thread(collection.upsert, **update_params)
 
             logger.debug(f"Updated vector {vector_id} in collection {collection_name}")
             return True
@@ -423,7 +426,7 @@ class ChromaStore(BaseVectorStore):
             if not collection:
                 return False
 
-            collection.delete(ids=[vector_id])
+            await asyncio.to_thread(collection.delete, ids=[vector_id])
 
             logger.debug(f"Deleted vector {vector_id} from collection {collection_name}")
             return True
@@ -455,7 +458,8 @@ class ChromaStore(BaseVectorStore):
 
             # Use get_or_create_collection to avoid race conditions
             # This is atomic and handles concurrent requests safely
-            collection = self._client.get_or_create_collection(
+            collection = await asyncio.to_thread(
+                self._client.get_or_create_collection,
                 name=collection_name,
                 metadata={"dimension": dimension, "hnsw:space": distance_function, **kwargs}
             )
@@ -483,11 +487,10 @@ class ChromaStore(BaseVectorStore):
         await self.ensure_connected()
 
         try:
-            self._client.delete_collection(name=collection_name)
+            await asyncio.to_thread(self._client.delete_collection, name=collection_name)
 
             # Remove from cache
-            if collection_name in self._collections:
-                del self._collections[collection_name]
+            self._collections.pop(collection_name, None)
 
             logger.debug(f"Deleted ChromaDB collection: {collection_name}")
             return True
@@ -506,7 +509,7 @@ class ChromaStore(BaseVectorStore):
         await self.ensure_connected()
 
         try:
-            collections = self._client.list_collections()
+            collections = await asyncio.to_thread(self._client.list_collections)
             return [col.name for col in collections]
         except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
             logger.error(f"Error listing ChromaDB collections: {e}")
@@ -543,7 +546,7 @@ class ChromaStore(BaseVectorStore):
                 return {'error': 'Collection not found'}
 
             # Get collection coun
-            count = collection.count()
+            count = await asyncio.to_thread(collection.count)
 
             return {
                 'name': collection_name,
@@ -564,15 +567,15 @@ class ChromaStore(BaseVectorStore):
             cached_collection = self._collections[collection_name]
             # Validate the cached collection still exists
             try:
-                cached_collection.count()  # This will fail if collection no longer exists
+                await asyncio.to_thread(cached_collection.count)  # This will fail if collection no longer exists
                 return cached_collection
             except Exception:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
                 # Collection no longer exists, remove stale entry from cache
-                del self._collections[collection_name]
+                self._collections.pop(collection_name, None)
                 logger.debug(f"Removed stale collection {collection_name} from cache")
 
         try:
-            collection = self._client.get_collection(name=collection_name)
+            collection = await asyncio.to_thread(self._client.get_collection, name=collection_name)
             self._collections[collection_name] = collection
             logger.debug(f"Retrieved existing ChromaDB collection: {collection_name}")
             return collection
@@ -601,7 +604,8 @@ class ChromaStore(BaseVectorStore):
                 # Use ChromaDB's atomic get_or_create_collection
                 # This is thread-safe and handles concurrent requests properly
                 distance_function = self.config.connection_params.get('distance_function', 'cosine')
-                collection = self._client.get_or_create_collection(
+                collection = await asyncio.to_thread(
+                    self._client.get_or_create_collection,
                     name=collection_name,
                     metadata={"dimension": dimension, "hnsw:space": distance_function}
                 )
