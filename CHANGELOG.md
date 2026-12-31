@@ -3,12 +3,13 @@
 ## [2.5.4] - Unreleased
 
 ### Bug Fixes
-- **ChromaDB reads and writes froze the whole server**: `ChromaStore` called the Chroma client directly from async code, so every search, upsert, update and delete held up every other request on the server until it finished, and a slow disk or a large batch made all chats wait. These calls now run in a worker thread. Results are unchanged.
-- **Adapter chunking settings were ignored**: every uploaded file was chunked with the `files.default_*` settings from `config.yaml`, whatever its adapter set. `chunking_strategy`, `chunk_size`, `chunk_overlap`, `tokenizer`, `use_tokens` and `chunking_options` in an adapter's `config` block now apply to files uploaded through it, and settings it leaves out, including single `chunking_options` entries, still come from `config.yaml`. Files already uploaded keep their chunks until they are reprocessed.
-  - **May need action:** check these settings in your own adapters, since they now take effect. With the `semantic` strategy, `chunk_size` and `chunk_overlap` count sentences, not characters, so `1000` makes very large chunks. `file-document-qa` in `config/adapters/file.yaml` had this mistake and now uses `10` and `2`. With `fixed`, `semantic` or `token`, an overlap that isn't smaller than the chunk size makes uploads fail with an error that says so.
-- **Claude costs wrong for current models**: Opus was priced at Opus 4.1 rates and Haiku at Haiku 3.5 rates, so Opus 5.5 showed 3.75 times its real cost. Sonnet 5 and later showed 1.5 times theirs, and Fable had no price. Each now uses the rate Anthropic publishes. Costs already recorded don't change.
-  - **May need action:** if you keep your own `pricing.yaml`, copy the `claude-*` entries from `config/pricing.yaml`. Opus and Sonnet sessions then use up budgets more slowly than before. Fable sessions start to count toward them.
-  - Claude Haiku 5.5 is priced for prompts of up to 100,000 tokens. Longer ones cost more than shown.
+- **ChromaDB calls froze the whole server**: searches and uploads no longer make other requests wait, apart from short pauses during large uploads. ([#523](https://github.com/schmitech/orbit/pull/523))
+  - Uploading a file while another is being deleted no longer loses its vectors or makes later uploads fail. This doesn't cover a separate worker process sharing the same ChromaDB directory.
+  - Files with more than about 5,400 chunks are now indexed.
+- **Adapter chunking settings were ignored**: chunking settings in an adapter's `config` block now override the `files.default_*` settings in `config.yaml`. Files already uploaded keep their chunks until they are reprocessed.
+  - **May need action:** check these settings in your own adapters. With `semantic`, `chunk_size` and `chunk_overlap` count sentences, not characters. With `fixed`, `semantic` or `token`, uploads fail if the overlap isn't smaller than the chunk size.
+- **Claude costs wrong for current models**: Opus, Sonnet, Haiku and Fable now use Anthropic's published rates. Costs already recorded don't change. Haiku 5.5 prompts over 100,000 tokens cost more than shown.
+  - **May need action:** if you keep your own `pricing.yaml`, copy the `claude-*` entries from `config/pricing.yaml`. Budgets then follow the new rates, and Fable sessions start to count toward them.
 
 ## [2.5.3] - 2026-12-30
 

@@ -943,22 +943,12 @@ class FileVectorRetriever(AbstractVectorRetriever):
                     logger.warning(f"Failed to delete {len(deletion_errors)} chunks from vector store for file {file_id}")
                 logger.debug(f"✓ Successfully deleted all {len(chunk_ids)} chunks from vector store for file {file_id}")
 
-                # Check if collection is now empty and delete it if so
+                # Delete the collection if it is now empty
                 try:
-                    collection_info = await self._default_store.get_collection_info(collection_name)
-                    points_count = collection_info.get('count', -1)
-
-                    if points_count == 0:
-                        logger.debug(f"Collection {collection_name} is now empty, deleting collection...")
-                        delete_success = await self._default_store.delete_collection(collection_name)
-                        if delete_success:
-                            logger.debug(f"✓ Deleted empty collection {collection_name}")
-                        else:
-                            logger.warning(f"✗ Failed to delete empty collection {collection_name}")
-                    elif points_count > 0:
-                        logger.debug(f"Collection {collection_name} still has {points_count} points, keeping collection")
+                    if await self._default_store.delete_collection_if_empty(collection_name):
+                        logger.debug(f"✓ Deleted empty collection {collection_name}")
                     else:
-                        logger.debug(f"Could not determine point count for collection {collection_name}, skipping collection deletion")
+                        logger.debug(f"Kept collection {collection_name}")
                 except Exception as e:  # noqa: BLE001 - best-effort collection cleanup must not abort the deletion flow
                     logger.warning(f"Error checking/deleting empty collection {collection_name}: {e}")
             else:

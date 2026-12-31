@@ -5,13 +5,54 @@ ChromaDB store implementation for vector operations.
 import asyncio
 import json
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from ..base.base_vector_store import BaseVectorStore
 from ..base.base_store import StoreConfig, StoreStatus
 
 logger = logging.getLogger(__name__)
+
+# Chroma's native upsert holds the GIL until it returns, so a worker thread alone
+# doesn't keep the event loop free. Small batches bound each stall.
+_UPSERT_BATCH_SIZE = 100
+
+# Chroma gets its own threads: asyncio's default pool is shared with LLM calls
+# that can hold every thread for a whole generation.
+_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="orbit-chroma")
+
+# Write locks by (persist directory, collection). Shared across stores because
+# each file retriever builds its own ChromaStore on the same directory. An entry
+# goes away once no write is using it.
+_write_locks: WeakValueDictionary[tuple[str | None, str], asyncio.Lock] = WeakValueDictionary()
+
+
+async def _run_blocking(func: Callable, *args, **kwargs) -> Any:
+    """Run a blocking Chroma call on the Chroma thread pool."""
+    return await asyncio.get_running_loop().run_in_executor(_executor, partial(func, *args, **kwargs))
+
+
+async def _run_to_completion(func: Callable, *args, **kwargs) -> Any:
+    """Like _run_blocking, but if cancelled, wait for the call to finish before raising.
+
+    A thread can't be interrupted, so a cancelled write would otherwise carry on
+    after its caller has released the write lock.
+    """
+    future = asyncio.ensure_future(_run_blocking(func, *args, **kwargs))
+    cancelled = None
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled:
+        future.exception()  # mark as retrieved; the cancellation takes precedence
+        raise cancelled
+    return future.result()
 
 
 def _sanitize_chroma_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -58,11 +99,15 @@ class ChromaStore(BaseVectorStore):
         # Connection and state
         self._client = None
         self._collections = {}  # Cache for collection objects
-        self._collection_lock = asyncio.Lock()  # Lock for thread-safe collection operations
 
         # Create persist directory if specified
         if self.persist_directory:
             Path(self.persist_directory).mkdir(parents=True, exist_ok=True)
+
+    def _write_lock(self, collection_name: str) -> asyncio.Lock:
+        """Lock that keeps a collection from being deleted while it is written to."""
+        directory = str(Path(self.persist_directory).resolve()) if self.persist_directory else None
+        return _write_locks.setdefault((directory, collection_name), asyncio.Lock())
 
     async def connect(self) -> bool:
         """
@@ -140,7 +185,7 @@ class ChromaStore(BaseVectorStore):
                 return False
 
             # Try to list collections as a health check
-            await asyncio.to_thread(self._client.list_collections)
+            await _run_blocking(self._client.list_collections)
             return True
 
         except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
@@ -172,7 +217,12 @@ class ChromaStore(BaseVectorStore):
         collection_name = collection_name or self._default_collection
 
         try:
-            collection = await self._get_or_create_collection(collection_name, len(vectors[0]) if vectors else 768)
+            # Batches are slices, which would hide a length mismatch from Chroma
+            if not vectors or len(ids) != len(vectors) or (metadata and len(metadata) != len(vectors)):
+                raise ValueError("vectors, ids and metadata must be non-empty and the same length")
+            # Chroma only checks for duplicates within a batch
+            if len(set(ids)) != len(ids):
+                raise ValueError("ids must be unique")
 
             # Prepare documents (ChromaDB expects string documents)
             # If documents provided, use them; otherwise try to extract from metadata, or use placeholder
@@ -188,17 +238,19 @@ class ChromaStore(BaseVectorStore):
             else:
                 doc_texts = [f"vector_{i}" for i in range(len(vectors))]
 
-            # Upsert rather than add: an id that already exists (e.g. a
-            # ChunkManager retry re-storing a piece with a deterministic id)
-            # must be recognized as already stored, not rejected as a
-            # duplicate -- collection.add() raises on an existing id.
-            await asyncio.to_thread(
-                collection.upsert,
-                embeddings=vectors,
-                documents=doc_texts,
-                metadatas=[_sanitize_chroma_metadata(meta) for meta in metadata] if metadata else [{}] * len(vectors),
-                ids=ids
-            )
+            metadatas = [_sanitize_chroma_metadata(meta) for meta in metadata] if metadata else [{}] * len(vectors)
+
+            from chromadb.errors import NotFoundError
+
+            async with self._write_lock(collection_name):
+                collection = await self._get_or_create_collection(collection_name, len(vectors[0]))
+                try:
+                    await self._upsert_batches(collection, vectors, ids, metadatas, doc_texts)
+                except NotFoundError:
+                    # The cached handle points to a collection that was deleted elsewhere
+                    self._collections.pop(collection_name, None)
+                    collection = await self._get_or_create_collection(collection_name, len(vectors[0]))
+                    await self._upsert_batches(collection, vectors, ids, metadatas, doc_texts)
 
             logger.debug(f"Added {len(vectors)} vectors to collection {collection_name}")
             return True
@@ -206,6 +258,45 @@ class ChromaStore(BaseVectorStore):
         except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
             logger.error(f"Error adding vectors to ChromaDB: {e}")
             return False
+
+    async def _upsert_batches(self, collection, vectors, ids, metadatas, documents) -> None:
+        """
+        Upsert in batches.
+
+        On failure or cancellation, remove the vectors this call added. Vectors it
+        had already overwritten keep their new values; they are not restored.
+        """
+        added = []
+
+        def remove_added():
+            for start in range(0, len(added), _UPSERT_BATCH_SIZE):
+                collection.delete(ids=added[start:start + _UPSERT_BATCH_SIZE])
+
+        try:
+            for start in range(0, len(ids), _UPSERT_BATCH_SIZE):
+                batch = slice(start, start + _UPSERT_BATCH_SIZE)
+                existing = set((await _run_blocking(collection.get, ids=ids[batch], include=[]))['ids'])
+
+                # Recorded before the write, since a cancelled write still lands
+                added.extend(vector_id for vector_id in ids[batch] if vector_id not in existing)
+
+                # Upsert rather than add: an id that already exists (e.g. a
+                # ChunkManager retry re-storing a piece with a deterministic id)
+                # must be recognized as already stored, not rejected as a
+                # duplicate -- collection.add() raises on an existing id.
+                await _run_to_completion(
+                    collection.upsert,
+                    embeddings=vectors[batch],
+                    documents=documents[batch],
+                    metadatas=metadatas[batch],
+                    ids=ids[batch]
+                )
+        except BaseException:  # includes CancelledError
+            try:
+                await _run_to_completion(remove_added)
+            except Exception as e:  # noqa: BLE001 - best-effort cleanup must not hide the original error
+                logger.warning(f"Could not remove vectors from a failed write: {e}")
+            raise
 
     async def search_vectors(self,
                            query_vector: list[float],
@@ -243,7 +334,7 @@ class ChromaStore(BaseVectorStore):
                 where = {"$and": [{k: v} for k, v in filter_metadata.items()]}
 
             # Perform search (include documents for ChromaDB)
-            results = await asyncio.to_thread(
+            results = await _run_blocking(
                 collection.query,
                 query_embeddings=[query_vector],
                 n_results=limit,
@@ -338,7 +429,7 @@ class ChromaStore(BaseVectorStore):
                 return None
 
             # Get vector by ID
-            results = await asyncio.to_thread(
+            results = await _run_blocking(
                 collection.get,
                 ids=[vector_id],
                 include=['embeddings', 'metadatas']
@@ -394,7 +485,8 @@ class ChromaStore(BaseVectorStore):
                 update_params['metadatas'] = [metadata]
 
             # ChromaDB uses upsert for updates
-            await asyncio.to_thread(collection.upsert, **update_params)
+            async with self._write_lock(collection_name):
+                await _run_to_completion(collection.upsert, **update_params)
 
             logger.debug(f"Updated vector {vector_id} in collection {collection_name}")
             return True
@@ -426,7 +518,7 @@ class ChromaStore(BaseVectorStore):
             if not collection:
                 return False
 
-            await asyncio.to_thread(collection.delete, ids=[vector_id])
+            await _run_blocking(collection.delete, ids=[vector_id])
 
             logger.debug(f"Deleted vector {vector_id} from collection {collection_name}")
             return True
@@ -458,14 +550,15 @@ class ChromaStore(BaseVectorStore):
 
             # Use get_or_create_collection to avoid race conditions
             # This is atomic and handles concurrent requests safely
-            collection = await asyncio.to_thread(
-                self._client.get_or_create_collection,
-                name=collection_name,
-                metadata={"dimension": dimension, "hnsw:space": distance_function, **kwargs}
-            )
+            async with self._write_lock(collection_name):
+                collection = await _run_blocking(
+                    self._client.get_or_create_collection,
+                    name=collection_name,
+                    metadata={"dimension": dimension, "hnsw:space": distance_function, **kwargs}
+                )
 
-            # Cache the collection
-            self._collections[collection_name] = collection
+                # Cache the collection
+                self._collections[collection_name] = collection
 
             logger.debug(f"Created/retrieved ChromaDB collection: {collection_name}")
             return True
@@ -484,13 +577,27 @@ class ChromaStore(BaseVectorStore):
         Returns:
             True if successful, False otherwise
         """
+        async with self._write_lock(collection_name):
+            return await self._delete_collection_locked(collection_name)
+
+    async def delete_collection_if_empty(self, collection_name: str) -> bool:
+        """Delete a collection only if it is empty, with no write able to land in between."""
+        async with self._write_lock(collection_name):
+            info = await self.get_collection_info(collection_name)
+            if info.get('count') != 0:
+                return False
+            return await self._delete_collection_locked(collection_name)
+
+    async def _delete_collection_locked(self, collection_name: str) -> bool:
+        """Delete a collection. The caller must hold its write lock."""
         await self.ensure_connected()
 
         try:
-            await asyncio.to_thread(self._client.delete_collection, name=collection_name)
-
-            # Remove from cache
-            self._collections.pop(collection_name, None)
+            try:
+                await _run_to_completion(self._client.delete_collection, name=collection_name)
+            finally:
+                # Remove from cache, even if the delete failed or was cancelled
+                self._collections.pop(collection_name, None)
 
             logger.debug(f"Deleted ChromaDB collection: {collection_name}")
             return True
@@ -509,7 +616,7 @@ class ChromaStore(BaseVectorStore):
         await self.ensure_connected()
 
         try:
-            collections = await asyncio.to_thread(self._client.list_collections)
+            collections = await _run_blocking(self._client.list_collections)
             return [col.name for col in collections]
         except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
             logger.error(f"Error listing ChromaDB collections: {e}")
@@ -546,7 +653,7 @@ class ChromaStore(BaseVectorStore):
                 return {'error': 'Collection not found'}
 
             # Get collection coun
-            count = await asyncio.to_thread(collection.count)
+            count = await _run_blocking(collection.count)
 
             return {
                 'name': collection_name,
@@ -567,7 +674,7 @@ class ChromaStore(BaseVectorStore):
             cached_collection = self._collections[collection_name]
             # Validate the cached collection still exists
             try:
-                await asyncio.to_thread(cached_collection.count)  # This will fail if collection no longer exists
+                await _run_blocking(cached_collection.count)  # This will fail if collection no longer exists
                 return cached_collection
             except Exception:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
                 # Collection no longer exists, remove stale entry from cache
@@ -575,7 +682,7 @@ class ChromaStore(BaseVectorStore):
                 logger.debug(f"Removed stale collection {collection_name} from cache")
 
         try:
-            collection = await asyncio.to_thread(self._client.get_collection, name=collection_name)
+            collection = await _run_blocking(self._client.get_collection, name=collection_name)
             self._collections[collection_name] = collection
             logger.debug(f"Retrieved existing ChromaDB collection: {collection_name}")
             return collection
@@ -585,34 +692,19 @@ class ChromaStore(BaseVectorStore):
 
     async def _get_or_create_collection(self, collection_name: str, dimension: int):
         """
-        Get existing collection or create new one.
-
-        Uses locking to prevent race conditions when multiple requests
-        try to create the same collection concurrently.
+        Get existing collection or create new one. The caller must hold the
+        collection's write lock. A cached handle is returned unchecked, so it
+        may point to a collection that has since been deleted.
         """
-        # Quick check without lock - if already cached, return immediately
         if collection_name in self._collections:
             return self._collections[collection_name]
 
-        # Use lock to prevent race conditions during collection creation
-        async with self._collection_lock:
-            # Double-check after acquiring lock (another thread may have created it)
-            if collection_name in self._collections:
-                return self._collections[collection_name]
-
-            try:
-                # Use ChromaDB's atomic get_or_create_collection
-                # This is thread-safe and handles concurrent requests properly
-                distance_function = self.config.connection_params.get('distance_function', 'cosine')
-                collection = await asyncio.to_thread(
-                    self._client.get_or_create_collection,
-                    name=collection_name,
-                    metadata={"dimension": dimension, "hnsw:space": distance_function}
-                )
-                self._collections[collection_name] = collection
-                logger.debug(f"Got or created ChromaDB collection: {collection_name}")
-                return collection
-
-            except Exception as e:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
-                logger.error(f"Error in get_or_create_collection for {collection_name}: {e}")
-                return None
+        distance_function = self.config.connection_params.get('distance_function', 'cosine')
+        collection = await _run_blocking(
+            self._client.get_or_create_collection,
+            name=collection_name,
+            metadata={"dimension": dimension, "hnsw:space": distance_function}
+        )
+        self._collections[collection_name] = collection
+        logger.debug(f"Got or created ChromaDB collection: {collection_name}")
+        return collection

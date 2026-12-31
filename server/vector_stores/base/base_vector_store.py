@@ -153,6 +153,21 @@ class BaseVectorStore(BaseStore):
         """
         pass
 
+    async def delete_collection_if_empty(self, collection_name: str) -> bool:
+        """
+        Delete a collection if it holds no vectors.
+
+        Args:
+            collection_name: Name of the collection to delete
+
+        Returns:
+            True if the collection was empty and was deleted, False otherwise
+        """
+        info = await self.get_collection_info(collection_name)
+        if info.get('count') != 0:
+            return False
+        return await self.delete_collection(collection_name)
+
     @abstractmethod
     async def list_collections(self) -> list[str]:
         """
