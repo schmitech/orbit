@@ -4,6 +4,7 @@ HTML Processor
 Handles HTML files using BeautifulSoup.
 """
 
+import codecs
 import logging
 from typing import Any
 
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 try:
     from bs4 import BeautifulSoup
+    from bs4.dammit import EncodingDetector
     HTML_AVAILABLE = True
 except ImportError:
     HTML_AVAILABLE = False
@@ -27,6 +29,19 @@ class HTMLProcessor(FileProcessor):
     Requires: beautifulsoup4
     """
     
+    def _parse(self, file_data: bytes) -> "BeautifulSoup":
+        """Parse as UTF-8, else by the BOM or declared charset, else as windows-1252."""
+        try:
+            markup = file_data.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            if file_data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or \
+                    EncodingDetector.find_declared_encoding(file_data, is_html=True):
+                markup = file_data
+            else:
+                # The HTML default; BeautifulSoup's guess garbles short pages
+                markup = file_data.decode('windows-1252', errors='replace')
+        return BeautifulSoup(markup, 'html.parser')
+
     def supports_mime_type(self, mime_type: str) -> bool:
         """Check if this processor supports the MIME type."""
         return HTML_AVAILABLE and mime_type.lower() == 'text/html'
@@ -39,8 +54,7 @@ class HTMLProcessor(FileProcessor):
         logger.debug(f"HTMLProcessor.extract_text() called for file: {filename or 'unknown'} (using BeautifulSoup)")
 
         try:
-            html_text = file_data.decode('utf-8')
-            soup = BeautifulSoup(html_text, 'html.parser')
+            soup = self._parse(file_data)
             
             # Extract title
             title = soup.find('title')
@@ -67,8 +81,7 @@ class HTMLProcessor(FileProcessor):
             return metadata
         
         try:
-            html_text = file_data.decode('utf-8')
-            soup = BeautifulSoup(html_text, 'html.parser')
+            soup = self._parse(file_data)
             
             # Extract meta tags
             meta_tags = {}

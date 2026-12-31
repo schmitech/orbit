@@ -278,7 +278,7 @@ class JSONProcessor(FileProcessor):
         logger.debug(f"JSONProcessor.extract_text() called for file: {filename or 'unknown'} (token-optimized)")
 
         try:
-            data = json.loads(file_data.decode('utf-8'))
+            data = json.loads(file_data)
             lines = []
 
             if isinstance(data, dict):
@@ -352,7 +352,7 @@ class JSONProcessor(FileProcessor):
         metadata = await super().extract_metadata(file_data, filename)
         
         try:
-            data = json.loads(file_data.decode('utf-8'))
+            data = json.loads(file_data)
             
             if isinstance(data, dict):
                 metadata.update({
