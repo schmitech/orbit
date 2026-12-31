@@ -50,63 +50,78 @@ function unwrapTablesFromCodeBlocks(src: string): string {
   );
 }
 
+/** Placeholder -> the text it stands for, in the order the segments were masked. */
+type Masks = Map<string, string>;
+
+function addMask(masks: Masks, prefix: string, value: string): string {
+  // Numbered across all prefixes, so two passes can never hand out the same key.
+  const key = `__${prefix}_${masks.size}__`;
+  masks.set(key, value);
+  return key;
+}
+
+/**
+ * Mask fenced code blocks, including those inside lists and blockquotes.
+ * As in Markdown, a block ends at a fence of the same character that is at least
+ * as long as the opening one, or at the end of the text.
+ */
+function maskFencedCode(src: string, masks: Masks): string {
+  const result: string[] = [];
+  let block: string[] = [];
+  let fence = '';
+
+  for (const line of src.split('\n')) {
+    if (!fence) {
+      const opening = /^(?:[ \t]*(?:>|[-*+][ \t]|\d+[.)][ \t]))*[ \t]*(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+      if (!opening) {
+        result.push(line);
+        continue;
+      }
+      fence = opening[1];
+      block = [line];
+      continue;
+    }
+
+    block.push(line);
+    const closing = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (closing && closing[1].startsWith(fence)) {
+      result.push(addMask(masks, 'FENCED_CODE', block.join('\n')));
+      fence = '';
+    }
+  }
+
+  if (fence) result.push(addMask(masks, 'FENCED_CODE', block.join('\n')));
+  return result.join('\n');
+}
+
 /**
  * Utility: mask segments that must be preserved verbatim (fenced & inline code, math blocks).
  */
 function maskCodeSegments(src: string) {
-  const masks: Record<string, string> = {};
-  let i = 0;
+  const masks: Masks = new Map();
 
-  // Mask display math blocks $$...$$ first (before code blocks to avoid conflicts)
-  // Handle both empty and non-empty math blocks
-  src = src.replace(/\$\$([\s\S]*?)\$\$/g, (_m, body) => {
-    const key = `__DISPLAY_MATH_${i++}__`;
-    // Preserve empty math blocks as-is (they'll be rendered by KaTeX)
-    masks[key] = `$$${body}$$`;
-    return key;
-  });
+  // Inline code and math are matched in one pass, so whichever opens first wins:
+  // `\(foo\)` in backticks is code, and backticks inside \(...\) are part of the math.
+  // LaTeX delimiters are normalized to $$...$$ and $...$.
+  const masked = maskFencedCode(src, masks).replace(
+    /(?<![\\`])(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g,
+    (match, backticks, dollarMath, bracketMath, parenMath) => {
+      if (backticks) return addMask(masks, 'INLINE_CODE', match);
+      if (parenMath !== undefined) return addMask(masks, 'INLINE_MATH', `$${parenMath}$`);
+      return addMask(masks, 'DISPLAY_MATH', `$$${dollarMath ?? bracketMath}$$`);
+    }
+  );
 
-  // Mask LaTeX display math \[...\] and normalize to $$...$$
-  src = src.replace(/\\\[([\s\S]*?)\\\]/g, (_m, body) => {
-    const key = `__DISPLAY_MATH_${i++}__`;
-    masks[key] = `$$${body}$$`;
-    return key;
-  });
-
-  // Mask LaTeX inline math \(...\) and normalize to $...$
-  src = src.replace(/\\\(([\s\S]*?)\\\)/g, (_m, body) => {
-    const key = `__INLINE_MATH_${i++}__`;
-    masks[key] = `$${body}$`;
-    return key;
-  });
-
-  // Mask fenced code blocks ``` ``` and ~~~ ~~~
-  src = src.replace(/(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)\n\2(\n|$)/g, (_m, p1, fence, info, body, p5) => {
-    const key = `__FENCED_CODE_${i++}__`;
-    masks[key] = `${p1}${fence}${info}\n${body}\n${fence}${p5}`;
-    return key;
-  });
-
-  // Mask inline code `...`
-  src = src.replace(/`([^`]+)`/g, (_m) => {
-    const key = `__INLINE_CODE_${i++}__`;
-    masks[key] = _m;
-    return key;
-  });
-
-  return { masked: src, masks };
+  return { masked, masks };
 }
 
 /**
  * Mask inline math $...$ but only if it doesn't look like currency
  */
-function maskInlineMath(src: string) {
-  const masks: Record<string, string> = {};
-  let i = 0;
-
+function maskInlineMath(src: string, masks: Masks): string {
   // Mask inline math $...$ (but not $$...$$ which are already masked)
   // Only mask if it doesn't look like currency (must be ONLY a number, not starting with a number)
-  src = src.replace(/(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)/g, (_m, body) => {
+  return src.replace(/(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)/g, (_m, body) => {
     const trimmed = body.trim();
     // Don't mask if it looks like currency (must be ONLY digits, commas, decimals, and optional suffixes)
     // This regex matches the full currency pattern: digits (with commas), optional decimals, optional k/m/b suffix
@@ -114,13 +129,9 @@ function maskInlineMath(src: string) {
     const looksLikeCurrency = /^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s?[KMBkmb]|[Kk]ilo|[Mm]illion|[Bb]illion)?$/.test(trimmed);
     if (looksLikeCurrency) return _m;
 
-    const key = `__INLINE_MATH_${i++}__`;
     // Preserve original LaTeX exactly; escaping here can break valid commands like `\,` and `\left`.
-    masks[key] = `$${body}$`;
-    return key;
+    return addMask(masks, 'INLINE_MATH', `$${body}$`);
   });
-
-  return { masked: src, masks };
 }
 
 const HIGH_CONFIDENCE_LATEX_COMMAND =
@@ -160,6 +171,24 @@ function wrapBareLatexMathSegments(src: string): string {
     })
     .join('\n');
 }
+
+/**
+ * An equation without $ delimiters, like `x^2 + y^2 = z^2` or `a_1 = 3`.
+ * A subscript needs a one-letter base and at most three characters, so that names
+ * like `max_tokens` stay text. The right side ends where the sentence goes on: at a
+ * word that doesn't follow an operator, at punctuation, at other math or code, or
+ * at the end of the line. The repeats inside it are bounded to keep it linear.
+ */
+const BARE_EQUATION = (() => {
+  const term = String.raw`(?:[a-zA-Z0-9]+ *\^ *[a-zA-Z0-9{}]+|\d*[a-zA-Z]_(?:\{[a-zA-Z0-9]+\}|[a-zA-Z0-9]{1,3}(?![a-zA-Z0-9_])))`;
+  // \p{Lo} covers scripts like Arabic and Chinese, which are not used in formulas.
+  const word = String.raw`\p{Lo}|(?<![+*\/×÷·]\s{0,2})\s\(?(?:[aI]|(?!(?:sin|cos|tan|log|ln|exp|sqrt)\s)\p{L}{2,})(?![^\s.,;:!?)])`;
+  const sentence = String.raw`[\s.,;:!?–—\-]{0,4}(?:${word}|$)|\s{0,4}(?:[.,;:!?]\s|[，。、；：！？،؛؟]|__[A-Z])`;
+  return new RegExp(
+    String.raw`(?:^|\s)(${term}(?: *[+\-*\/] *${term})* *= *(?:(?!${sentence})[^$\n])+)(?=${sentence})(?!__)`,
+    'gmu'
+  );
+})();
 
 /**
  * Repair malformed inline math where a single equation is accidentally split
@@ -282,17 +311,7 @@ const LATEX_ENVIRONMENTS = [
   'equation*',
 ];
 
-function createMaskPlaceholder(masks: Record<string, string>, prefix: string): string {
-  let index = 0;
-  let key = `__${prefix}_${index}__`;
-  while (Object.prototype.hasOwnProperty.call(masks, key)) {
-    index++;
-    key = `__${prefix}_${index}__`;
-  }
-  return key;
-}
-
-function wrapLatexEnvironments(src: string, masks: Record<string, string>) {
+function wrapLatexEnvironments(src: string, masks: Masks) {
   if (!LATEX_ENVIRONMENTS.length) return src;
   const envPattern = LATEX_ENVIRONMENTS.join('|');
   const regex = new RegExp(String.raw`\\begin\{(${envPattern})\}([\s\S]*?)\\end\{\1\}`, 'g');
@@ -359,15 +378,13 @@ function wrapLatexEnvironments(src: string, masks: Record<string, string>) {
       }
     }
 
-    const placeholder = createMaskPlaceholder(masks, 'LATEX_ENV');
-    const block = match.trim();
-    masks[placeholder] = `\n$$\n${block}\n$$\n`;
-    return placeholder;
+    return addMask(masks, 'LATEX_ENV', `\n$$\n${match.trim()}\n$$\n`);
   });
 }
 
-function unmaskCodeSegments(src: string, masks: Record<string, string>) {
-  for (const [k, v] of Object.entries(masks)) {
+function unmaskCodeSegments(src: string, masks: Masks) {
+  // Newest first: a masked segment can contain placeholders of segments masked before it.
+  for (const [k, v] of [...masks].reverse()) {
     const pattern = new RegExp(k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
     src = src.replace(pattern, () => v);
   }
@@ -525,10 +542,7 @@ export const preprocessMarkdown = (content: string): string => {
     });
 
     // Now mask inline math (currency is already protected)
-    const { masked: mathMasked, masks: mathMasks } = maskInlineMath(processed);
-    processed = mathMasked;
-    // Merge math masks into main masks
-    Object.assign(masks, mathMasks);
+    processed = maskInlineMath(processed, masks);
 
     // Wrap remaining bare LaTeX in text segments (outside already-masked math).
     processed = wrapBareLatexMathSegments(processed);
@@ -536,14 +550,11 @@ export const preprocessMarkdown = (content: string): string => {
     // Auto-detect and wrap common math patterns that might not have delimiters
     // This helps catch expressions like "x^2 + y^2 = z^2" and wrap them properly
     const mathPatterns = [
-      // Equations with equals sign and math operators
-      /(?:^|\s)([a-zA-Z0-9]+\s*[\^_]\s*[a-zA-Z0-9{}]+(?:\s*[+\-*/]\s*[a-zA-Z0-9]+\s*[\^_]\s*[a-zA-Z0-9{}]+)*\s*=\s*[^$\n]+)(?:\s|$)/g,
+      BARE_EQUATION,
       // Fractions not already wrapped
       /(?:^|\s)(\\frac\{[^}]+\}\{[^}]+\})(?:\s|$)/g,
       // Square roots, integrals, sums not already wrapped
       /(?:^|\s)(\\(?:sqrt|int|sum|prod|lim|log|ln|sin|cos|tan|exp)\b[^$\n]{0,50})(?:\s|$)/g,
-      // Chemical formulas (e.g., H2O, CO2, Ca(OH)2)
-      /(?:^|\s)([A-Z][a-z]?(?:\d+)?(?:\([A-Z][a-z]?(?:\d+)?\))?(?:\d+)?(?:[+-]\d*)?)+(?:\s|$)/g,
     ];
     
     // Wrap detected patterns in $ delimiters if not already wrapped
@@ -555,22 +566,6 @@ export const preprocessMarkdown = (content: string): string => {
         if (match.includes('__INLINE_MATH_') || match.includes('__DISPLAY_MATH_') || match.includes('__CURRENCY_')) {
           return match;
         }
-        // Avoid wrapping single-letter words like "I" that are not math
-        const trimmed = String(expr ?? '').trim();
-        if (/^[A-Za-z]$/.test(trimmed)) return match;
-
-        // Heuristics: only auto-wrap if it clearly looks like math or chemistry
-        const looksLikeMath = /[\\^_+=<>]|\\b(?:frac|sqrt|sum|int|lim|log|ln|sin|cos|tan|exp)\b/.test(trimmed);
-        const hasDigit = /\d/.test(trimmed);
-        const hasParens = /[()]/.test(trimmed);
-        const uppercaseCount = (trimmed.match(/[A-Z]/g) || []).length;
-        const lowercaseCount = (trimmed.match(/[a-z]/g) || []).length;
-        const hasTwoElementTokens = uppercaseCount >= 2; // e.g., NaCl, CO2 (with digits handled separately)
-
-        const looksLikeChemistry = hasDigit || hasParens || (hasTwoElementTokens && lowercaseCount > 0);
-
-        if (!looksLikeMath && !looksLikeChemistry) return match;
-
         return match.replace(expr, `$${expr}$`);
       });
     });
