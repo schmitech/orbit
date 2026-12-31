@@ -5,6 +5,8 @@ Tests fixed-size and semantic chunking strategies for file processing.
 """
 
 import pytest
+import re
+import subprocess
 import sys
 import logging
 from pathlib import Path
@@ -1094,6 +1096,201 @@ def test_recursive_chunker_text_without_sentence_breaks_fits_chunk_size(text):
 
     assert max(len(chunk.text) for chunk in chunks) <= 200
     assert "".join(chunk.text for chunk in chunks) == text
+
+
+class _BpeLikeTokenizer:
+    """One token per word including its leading space; any other whitespace is a token each"""
+
+    def encode(self, text):
+        return re.findall(r' ?\S+|\s', text)
+
+    def decode(self, tokens):
+        return "".join(tokens)
+
+    def count_tokens(self, text):
+        return len(self.encode(text))
+
+
+class _TwoTokenCjkTokenizer(_BpeLikeTokenizer):
+    """One token per ASCII character, two for any other"""
+
+    def count_tokens(self, text):
+        return sum(1 if char.isascii() else 2 for char in text)
+
+
+def test_recursive_chunker_long_whitespace_run_is_linear():
+    """A long whitespace-only run must not take quadratic time (it would block the server)"""
+    # Run in a child process: a regex holds the GIL, so a thread could not time out
+    script = (
+        f"import sys; sys.path.insert(0, {str(SERVER_DIR)!r})\n"
+        "from services.file_processing.chunking.recursive_chunker import RecursiveChunker\n"
+        "gap = ' ' * 200_000\n"
+        "para = 'The first paragraph of the file.'\n"
+        "for text in (para + '\\n\\n' + gap, para + gap, gap + para):\n"
+        "    chunks = RecursiveChunker(chunk_size=200).chunk_text(text, 'file_id', {})\n"
+        "    assert [chunk.text.strip() for chunk in chunks] == [para]\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
+
+def test_recursive_chunker_fills_chunks_with_bpe_like_tokenizer():
+    """Word splits must not inflate token counts, which would leave chunks half full"""
+    text = " ".join(["word"] * 6000)
+    chunker = RecursiveChunker(chunk_size=200, tokenizer=_BpeLikeTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert [chunk.metadata["token_count"] for chunk in chunks] == [200] * 30
+    assert "".join(chunk.text for chunk in chunks) == text
+
+
+@pytest.mark.parametrize("text", [
+    " ".join(["x" * 201] * 5),
+    "x" * 201,
+    "x" * 2001,
+])
+def test_recursive_chunker_length_cut_leaves_no_fragments(text):
+    """Text cut by length must be cut evenly, without tiny remainders"""
+    chunker = RecursiveChunker(chunk_size=200, min_characters_per_chunk=24)
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert all(100 <= len(chunk.text) <= 200 for chunk in chunks)
+    assert "".join(chunk.text for chunk in chunks) == text
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("a" + " " * 3000 + "b", ["a b"]),
+    ("a" + " " * 3000, ["a"]),
+    ("p" * 190 + "\n\n" + " " * 150, ["p" * 190]),
+])
+def test_recursive_chunker_whitespace_gap_gives_no_blank_chunks(text, expected):
+    """Whitespace wider than chunk_size must not become chunks of its own"""
+    chunker = RecursiveChunker(chunk_size=200)
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert [chunk.text.strip() for chunk in chunks] == expected
+
+
+@pytest.mark.parametrize("before", [1, 100, 190, 300])
+@pytest.mark.parametrize("gap", [2, 50, 120, 199])
+@pytest.mark.parametrize("after", [1, 15, 100, 200, 201, 300])
+def test_recursive_chunker_preserves_gaps_within_chunk_size(before, gap, after):
+    """A gap narrower than chunk_size must survive, without blank or oversized chunks"""
+    text = "a" * before + " " * gap + "b" * after
+    chunker = RecursiveChunker(chunk_size=200)
+
+    chunks = [chunk.text for chunk in chunker.chunk_text(text, "file_id", {})]
+
+    assert "".join(chunks) == text
+    assert all(chunk.strip() and len(chunk) <= 200 for chunk in chunks)
+
+
+def test_recursive_chunker_wide_gap_does_not_cut_next_word():
+    """A gap that does not fit with the next word is shared with the previous one"""
+    chunker = RecursiveChunker(chunk_size=200)
+
+    chunks = chunker.chunk_text("a" + " " * 120 + "b" * 100, "file_id", {})
+
+    assert [chunk.text for chunk in chunks] == ["a" + " " * 20, " " * 100 + "b" * 100]
+
+
+@pytest.mark.parametrize("before", ["abacus", "a" * 200, "\u754c" * 150])
+@pytest.mark.parametrize("after", ["\u754c", "\u754c" * 60, "\u754c" * 150])
+def test_recursive_chunker_preserves_gap_before_multi_token_character(before, after):
+    """The room left by a gap must be measured in tokens, not characters"""
+    text = before + " " * 199 + after
+    chunker = RecursiveChunker(chunk_size=200, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert "".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.text.strip() and chunk.metadata["token_count"] <= 200 for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [20, 50, 200])
+@pytest.mark.parametrize("gaps", [2, 3, 10])
+def test_recursive_chunker_preserves_consecutive_wide_gaps(chunk_size, gaps):
+    """Whitespace moved out of one full chunk must be able to move on through the ones before it"""
+    text = "a" + (" " * (chunk_size - 1) + "\u754c") * gaps
+    chunker = RecursiveChunker(chunk_size=chunk_size, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert "".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.text.strip() and chunk.metadata["token_count"] <= chunk_size for chunk in chunks)
+
+
+@pytest.mark.parametrize("words", [
+    ("x" * 34, 13, "xx", 16, "ab" * 6, 1, "end"),
+    ("y" * 31, 18, "x", 19, "end"),
+    ("x" * 7, 19, "y", 19, "x" * 50, 19, "z"),
+])
+def test_recursive_chunker_preserves_wide_gaps_around_short_words(words):
+    """Whitespace on both sides of a short word must survive next to words of any length"""
+    text = "".join(" " * word if isinstance(word, int) else word for word in words)
+    chunker = RecursiveChunker(chunk_size=20)
+
+    chunks = [chunk.text for chunk in chunker.chunk_text(text, "file_id", {})]
+
+    assert "".join(chunks) == text
+    assert all(chunk.strip() and len(chunk) <= 20 for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [20, 50, 200])
+@pytest.mark.parametrize("words_before", [1, 3, 10])
+def test_recursive_chunker_cuts_word_when_earlier_words_have_no_room_for_gap(chunk_size, words_before):
+    """A word must not be kept whole at the cost of whitespace that no earlier word can take"""
+    gap = " " * (chunk_size - 1)
+    text = gap.join(["\u754c"] * words_before + ["\u754c" * (chunk_size // 2 - 1)])
+    chunker = RecursiveChunker(chunk_size=chunk_size, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert "".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.text.strip() and chunk.metadata["token_count"] <= chunk_size for chunk in chunks)
+
+
+def test_recursive_chunker_long_word_is_not_handed_more_whitespace_than_fits():
+    """Keeping the last word whole must not overfill a longer word further back"""
+    cjk = "\u754c"
+    text = cjk * 36 + " " * 197 + cjk * 20 + " " * 199 + cjk + " " * 198 + cjk * 100
+    chunker = RecursiveChunker(chunk_size=200, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert "".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.text.strip() and chunk.metadata["token_count"] <= 200 for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [20, 50, 200])
+@pytest.mark.parametrize("leading,trailing", [(False, True), (True, False), (True, True)])
+def test_recursive_chunker_preserves_inner_gaps_despite_unavoidable_loss(chunk_size, leading, trailing):
+    """Whitespace that cannot fit at the edges must not stop inner gaps from being preserved"""
+    cjk = "\u754c"
+    gap = " " * (chunk_size - 1)
+    inner = gap.join([cjk, cjk, cjk, cjk * (chunk_size // 2 - 1)]) + " " + cjk
+    text = (gap + cjk + " " if leading else "") + inner + (gap if trailing else "")
+    chunker = RecursiveChunker(chunk_size=chunk_size, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert inner in "".join(chunk.text for chunk in chunks)
+    assert all(chunk.text.strip() and chunk.metadata["token_count"] <= chunk_size for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [20, 50, 200])
+def test_recursive_chunker_does_not_overfill_the_same_word_further(chunk_size):
+    """A word that cannot keep all its whitespace must not be handed even more"""
+    cjk = "\u754c"
+    inner = cjk + " " * (chunk_size - 2) + cjk * (chunk_size // 3)
+    chunker = RecursiveChunker(chunk_size=chunk_size, tokenizer=_TwoTokenCjkTokenizer())
+
+    chunks = chunker.chunk_text(" " * (chunk_size - 1) + inner, "file_id", {})
+
+    # Only half a chunk of the leading gap is lost, as if nothing followed the first word
+    assert "".join(chunk.text for chunk in chunks) == " " * (chunk_size // 2 - 1) + inner
 
 
 def test_recursive_chunker_whitespace_level():

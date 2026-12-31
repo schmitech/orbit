@@ -7,7 +7,9 @@ Handles complex document structures better than simple chunking.
 
 import logging
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Literal
 
 from .base_chunker import Chunk, TextChunker
@@ -152,9 +154,13 @@ class RecursiveChunker(TextChunker):
             List of text segments
         """
         if level.whitespace:
-            # One split per word, keeping its whitespace; _merge_splits packs
-            # them up to chunk_size in whatever unit the tokenizer counts
-            return re.findall(r'\s*\S+\s*', text)
+            splits, overfull = self._split_words(text, keep_whole=True)
+            if any(overfull):
+                # Cut words next to wide gaps if that saves whitespace
+                cut_splits, cut_overfull = self._split_words(text, keep_whole=False)
+                if cut_overfull < overfull:
+                    return cut_splits
+            return splits
 
         if level.regex:
             # Split on every regex match (e.g. markdown headers)
@@ -186,6 +192,70 @@ class RecursiveChunker(TextChunker):
             # Final fallback: character-based split
             return [text[i:i + self.chunk_size] for i in range(0, len(text), self.chunk_size)]
     
+    def _split_words(self, text: str, keep_whole: bool) -> tuple[list[str], tuple[int, int]]:
+        """
+        Split text into words, each with the whitespace before it: BPE tokenizers
+        count "word " as an extra token, " word" not. _merge_splits packs them up to
+        chunk_size in whatever unit the tokenizer counts.
+
+        A gap that does not fit in a chunk with its word is shared with the previous word.
+
+        Args:
+            text: Text to split
+            keep_whole: Move as much of a gap as it takes to keep the word after it
+                whole, instead of as little as possible
+
+        Returns:
+            Tuple of (splits, (number of words left with more whitespace than fits,
+            total tokens over chunk_size))
+        """
+        # Trailing whitespace is stripped first: it makes the regex quadratic
+        body = text.rstrip()
+        tail = text[len(body):]
+        words = re.findall(r'\s*\S+', body)
+        splits = []
+        overfull = excess = 0
+        # Whitespace the current word must take over from the gap after it
+        moved = tail if len(tail) < self.chunk_size else ''
+        # Right to left, so that a word can pass on what it has no room for
+        for i in range(len(words) - 1, -1, -1):
+            word = words[i].lstrip()
+            gap = words[i][:len(words[i]) - len(word)]
+            if len(gap) >= self.chunk_size:
+                # A gap that fills a whole chunk carries no content
+                gap = ' '
+            content = word + moved
+            cut = 0
+            if (len(gap) > 1 or moved) and self.count_tokens(gap + content) > self.chunk_size:
+                if i > 0:
+                    # A single character cannot be cut, so its gap has to move even if that
+                    # overfills the previous word, which is then cut by length
+                    if (keep_whole or len(word) == 1) and self.count_tokens(content) <= self.chunk_size:
+                        cut = self._gap_overflow(gap, content)
+                    if not cut or (
+                        len(word) > 1
+                        and self.count_tokens(words[i - 1].lstrip() + gap[:cut]) > self.chunk_size
+                    ):
+                        cut = self._gap_overflow(gap, word[0])
+                # The end of the word has to fit with what it took over; a single
+                # character has to fit with the rest of its gap as well
+                end = gap[cut:] + content if len(word) == 1 else word[-1] + moved
+                over = self.count_tokens(end) - self.chunk_size
+                if over > 0:
+                    overfull += 1
+                    excess += over
+            splits.append(gap[cut:] + content)
+            moved = gap[:cut]
+        splits.reverse()
+        return splits, (overfull, excess)
+
+    def _gap_overflow(self, gap: str, content: str) -> int:
+        """Return how many characters to cut off the start of gap for the rest to fit with content."""
+        return bisect_left(
+            range(len(gap)), True,
+            key=lambda cut: self.count_tokens(gap[cut:] + content) <= self.chunk_size,
+        )
+
     def _merge_splits(self, splits: list[str], token_counts: list[int]) -> list[str]:
         """
         Merge short splits into larger chunks respecting chunk_size.
@@ -250,19 +320,28 @@ class RecursiveChunker(TextChunker):
         Returns:
             List of Chunk objects
         """
-        if not text:
+        if not text.strip():
             return []
         
         # If we've exhausted all levels, return as single chunk
         if level >= len(self.rules):
             token_count = self.count_tokens(text)
             if token_count > self.chunk_size and len(text) > 1:
-                # No boundary left (CJK, minified JSON, long URLs): cut by length
-                step = max(1, len(text) * self.chunk_size // token_count)
+                # No boundary left (CJK, minified JSON, long URLs): cut by length,
+                # into equal parts so that no tiny remainder is left over
+                parts = min(len(text), -(-token_count // self.chunk_size))
+                cuts = [len(text) * i // parts for i in range(parts + 1)]
+                # A blank first or last part would get dropped: cut inside the word instead
+                start, end = len(text) - len(text.lstrip()), len(text.rstrip())
+                if end - start > 1 and cuts[1] <= start:
+                    cuts = [0, min(start + max(1, (self.chunk_size - start) // 2), end - 1), len(text)]
+                elif end - start > 1 and cuts[-2] >= end:
+                    room = self.chunk_size - (len(text) - end)
+                    cuts = [0, max(end - max(1, room // 2), start + 1), len(text)]
                 return [
                     chunk
-                    for i in range(0, len(text), step)
-                    for chunk in self._recursive_chunk(text[i:i + step], level, file_id)
+                    for left, right in pairwise(cuts)
+                    for chunk in self._recursive_chunk(text[left:right], level, file_id)
                 ]
             return [Chunk(
                 chunk_id="_pending",
@@ -295,6 +374,9 @@ class RecursiveChunker(TextChunker):
         chunks = []
         
         for merged_text in merged:
+            if not merged_text.strip():
+                continue
+
             token_count = self.count_tokens(merged_text)
             
             if token_count > self.chunk_size:
