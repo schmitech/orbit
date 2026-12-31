@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.16.1] - 2026-12-31
+
+### Bug Fixes
+- **Code shown as math**: code containing `$$`, `\(...\)`, `\[...\]` or LaTeX environments now stays as written, in inline code and in fenced or indented code blocks, including blocks inside lists and blockquotes. Math and dollar amounts after a code block render correctly even when the code contains an indented fence, or when a block in a list or blockquote is never closed.
+- **Equations without `$` delimiters**: in text such as `We have x^2 + y^2 = z^2 here`, only the equation renders as math, not the sentence after it. Brackets, subtraction, LaTeX commands, and names such as `pi` or `kHz` stay part of the equation, and names such as `max_tokens = 100` stay text.
+- **Dollar amounts in formulas**: `$x + \$5$` now renders as a formula instead of showing an internal placeholder.
+
 ## [3.16.0] - 2026-12-25
 
 ### Improvements
