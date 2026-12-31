@@ -4,11 +4,12 @@ HTML Processor
 Handles HTML files using BeautifulSoup.
 """
 
-import codecs
+import json
 import logging
 from typing import Any
 
 from .base_processor import ExtractionResult, FileProcessor
+from .html_charsets import HTML_CHARSETS
 
 logger = logging.getLogger(__name__)
 
@@ -30,17 +31,23 @@ class HTMLProcessor(FileProcessor):
     """
     
     def _parse(self, file_data: bytes) -> "BeautifulSoup":
-        """Parse as UTF-8, else by the BOM or declared charset, else as windows-1252."""
+        """Parse already decoded text, because BeautifulSoup's own charset guess can garble a whole page."""
+        return BeautifulSoup(self._decode(file_data), 'html.parser')
+
+    def _decode(self, file_data: bytes) -> str:
+        """Decode by BOM or UTF-16/32 byte pattern, else as UTF-8, else by declared charset, else as windows-1252."""
+        # Works for HTML too: it only needs the first characters to be ASCII
+        encoding = json.detect_encoding(file_data)
+        if encoding != 'utf-8':
+            return file_data.decode(encoding, errors='replace')
+
         try:
-            markup = file_data.decode('utf-8-sig')
+            return file_data.decode('utf-8')
         except UnicodeDecodeError:
-            if file_data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or \
-                    EncodingDetector.find_declared_encoding(file_data, is_html=True):
-                markup = file_data
-            else:
-                # The HTML default; BeautifulSoup's guess garbles short pages
-                markup = file_data.decode('windows-1252', errors='replace')
-        return BeautifulSoup(markup, 'html.parser')
+            pass
+
+        declared = EncodingDetector.find_declared_encoding(file_data, is_html=True)
+        return file_data.decode(HTML_CHARSETS.get(declared, 'cp1252'), errors='replace')
 
     def supports_mime_type(self, mime_type: str) -> bool:
         """Check if this processor supports the MIME type."""

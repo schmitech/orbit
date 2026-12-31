@@ -5,7 +5,9 @@
 ### Bug Fixes
 - **Chunks far larger than `chunk_size`**: the `recursive`, `recursive_sentence`, `markdown_header` and `table_aware` strategies now keep to the limit in text with no paragraph or sentence break, such as long lists, Chinese or Japanese text and minified JSON. Files already uploaded keep their chunks until they are reprocessed. ([#524](https://github.com/schmitech/orbit/pull/524))
   - Long runs of spaces or blank lines no longer become empty chunks, and a gap of `chunk_size` or more inside such text is shortened to one space.
-- **JSON and HTML uploads failed on some encodings**: JSON saved with a byte order mark or as UTF-16, such as output from Windows PowerShell, and HTML pages in windows-1252, Shift_JIS or another declared charset are now read instead of failing processing.
+- **JSON and HTML uploads failed on some encodings**: JSON saved with a byte order mark or as UTF-16, such as output from Windows PowerShell, and HTML pages in windows-1252, Shift_JIS or another declared charset are now read instead of failing processing. ([#525](https://github.com/schmitech/orbit/pull/525))
+  - HTML charsets are now read the way browsers do, so curly quotes and € survive on pages declared as `iso-8859-1`, and one invalid byte no longer garbles the whole page when its charset is declared.
+  - The upload check for embedded HTML and scripts now also covers UTF-16 and UTF-32 files.
 - **ChromaDB calls froze the whole server**: searches and uploads no longer make other requests wait, apart from short pauses during large uploads. ([#523](https://github.com/schmitech/orbit/pull/523))
   - Uploading a file while another is being deleted no longer loses its vectors or makes later uploads fail. This doesn't cover a separate worker process sharing the same ChromaDB directory.
   - Files with more than about 5,400 chunks are now indexed.

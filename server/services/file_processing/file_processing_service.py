@@ -373,14 +373,19 @@ class FileProcessingService:
 
     def _scan_for_dangerous_content(self, file_data: bytes, mime_type: str) -> None:
         """
-        Scan the first 8 KB of a file for HTML/JS injection patterns.
+        Scan the first 8 KB of a file (8,192 characters in UTF-16/32) for HTML/JS injection patterns.
         Skipped for code file types where these patterns are legitimate content.
         Raises FileValidationError if a dangerous pattern is found.
         """
         if mime_type in _CONTENT_SCAN_SKIP_MIME_TYPES:
             return
 
-        scan_bytes = file_data[:8192].lower()
+        scan_bytes = file_data[:8192]
+        # The patterns are ASCII, so they never match raw UTF-16/32, which json.loads accepts
+        encoding = json.detect_encoding(file_data)
+        if encoding != 'utf-8':
+            scan_bytes += file_data[:32768].decode(encoding, errors='replace')[:8192].encode('utf-8')
+        scan_bytes = scan_bytes.lower()
         for pattern in _DANGEROUS_CONTENT_PATTERNS:
             if pattern in scan_bytes:
                 raise FileValidationError(

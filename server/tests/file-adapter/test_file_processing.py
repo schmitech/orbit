@@ -1471,6 +1471,51 @@ async def test_inspect_upload_blocks_dangerous_content_magika_disabled(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+async def test_inspect_upload_blocks_dangerous_content_in_any_json_encoding(tmp_path, encoding):
+    """JSON is parsed as UTF-8, UTF-16 or UTF-32, so the scan must see through each of them."""
+    test_db_path = str(tmp_path / "test_dangerous_encodings.db")
+
+    from services.file_metadata.metadata_store import FileMetadataStore
+    FileMetadataStore.reset_instance()
+
+    config = {
+        'supported_types': ['application/json'],
+        'files': {
+            'processing': {
+                'magika': {'enabled': False}
+            }
+        },
+        'internal_services': {
+            'backend': {
+                'type': 'sqlite',
+                'sqlite': {'database_path': test_db_path}
+            }
+        }
+    }
+
+    service = FileProcessingService(config)
+    service.metadata_store = FileMetadataStore(config=config)
+
+    # Past the first 8 KB of the file in UTF-16 and UTF-32, but within the first 8,192 characters
+    padding = "x" * 8000
+    with pytest.raises(FileValidationError, match="dangerous"):
+        service.inspect_upload(
+            file_data=f'{{"p": "{padding}", "a": "<SCRIPT>alert(1)</SCRIPT>"}}'.encode(encoding),
+            filename="a.json",
+            claimed_mime_type="application/json",
+        )
+
+    clean = '{"city": "Zürich"}'.encode(encoding)
+    assert service.inspect_upload(
+        file_data=clean, filename="b.json", claimed_mime_type="application/json"
+    ) == "application/json"
+
+    service.metadata_store.close()
+    cleanup_metadata_store(test_db_path)
+
+
+@pytest.mark.asyncio
 async def test_inspect_upload_blocks_dangerous_content_magika_enabled(tmp_path, monkeypatch):
     """Dangerous HTML/JS content is rejected after Magika resolves the type."""
     test_db_path = str(tmp_path / "test_dangerous_enabled.db")
