@@ -490,8 +490,7 @@ class ChromaStore(BaseVectorStore):
             await asyncio.to_thread(self._client.delete_collection, name=collection_name)
 
             # Remove from cache
-            if collection_name in self._collections:
-                del self._collections[collection_name]
+            self._collections.pop(collection_name, None)
 
             logger.debug(f"Deleted ChromaDB collection: {collection_name}")
             return True
@@ -572,7 +571,7 @@ class ChromaStore(BaseVectorStore):
                 return cached_collection
             except Exception:  # noqa: BLE001 - chromadb client driver call, unstable third-party exception surface
                 # Collection no longer exists, remove stale entry from cache
-                del self._collections[collection_name]
+                self._collections.pop(collection_name, None)
                 logger.debug(f"Removed stale collection {collection_name} from cache")
 
         try:
