@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.5.4] - Unreleased
+## [2.5.4] - 2026-12-31
 
 ### Bug Fixes
 - **Chunks far larger than `chunk_size`**: the `recursive`, `recursive_sentence`, `markdown_header` and `table_aware` strategies now keep to the limit in text with no paragraph or sentence break, such as long lists, Chinese or Japanese text and minified JSON. Files already uploaded keep their chunks until they are reprocessed. ([#524](https://github.com/schmitech/orbit/pull/524))
