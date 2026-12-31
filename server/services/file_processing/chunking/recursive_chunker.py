@@ -6,6 +6,7 @@ Handles complex document structures better than simple chunking.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -151,13 +152,9 @@ class RecursiveChunker(TextChunker):
             List of text segments
         """
         if level.whitespace:
-            # Split on whitespace
-            splits = text.split()
-            # Estimate words per chunk based on token size
-            # Average ~1.3 tokens per word, so divide chunk_size by 1.3
-            words_per_chunk = max(1, int(self.chunk_size / 1.3))
-            # Rejoin with spaces for proper reconstruction
-            return [' '.join(splits[i:i+words_per_chunk]) for i in range(0, len(splits), words_per_chunk)]
+            # One split per word, keeping its whitespace; _merge_splits packs
+            # them up to chunk_size in whatever unit the tokenizer counts
+            return re.findall(r'\s*\S+\s*', text)
 
         if level.regex:
             # Split on every regex match (e.g. markdown headers)
@@ -259,6 +256,14 @@ class RecursiveChunker(TextChunker):
         # If we've exhausted all levels, return as single chunk
         if level >= len(self.rules):
             token_count = self.count_tokens(text)
+            if token_count > self.chunk_size and len(text) > 1:
+                # No boundary left (CJK, minified JSON, long URLs): cut by length
+                step = max(1, len(text) * self.chunk_size // token_count)
+                return [
+                    chunk
+                    for i in range(0, len(text), step)
+                    for chunk in self._recursive_chunk(text[i:i + step], level, file_id)
+                ]
             return [Chunk(
                 chunk_id="_pending",
                 file_id=file_id,

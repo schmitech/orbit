@@ -3,6 +3,7 @@
 ## [2.5.4] - Unreleased
 
 ### Bug Fixes
+- **Chunks far larger than `chunk_size`**: the `recursive`, `recursive_sentence`, `markdown_header` and `table_aware` strategies now keep to the limit in text with no paragraph or sentence break, such as long lists, Chinese or Japanese text and minified JSON. Files already uploaded keep their chunks until they are reprocessed.
 - **ChromaDB calls froze the whole server**: searches and uploads no longer make other requests wait, apart from short pauses during large uploads. ([#523](https://github.com/schmitech/orbit/pull/523))
   - Uploading a file while another is being deleted no longer loses its vectors or makes later uploads fail. This doesn't cover a separate worker process sharing the same ChromaDB directory.
   - Files with more than about 5,400 chunks are now indexed.

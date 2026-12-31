@@ -1080,6 +1080,22 @@ def test_chunk_size_larger_than_text():
         assert chunks[0].text == short_text
 
 
+@pytest.mark.parametrize("text", [
+    " ".join(f"word{i}" for i in range(500)),
+    "这是一个很长的句子" * 100,
+    "[" + ",".join(f'{{"id":{i}}}' for i in range(200)) + "]",
+    "short words first " + "x" * 1000 + " and after",
+])
+def test_recursive_chunker_text_without_sentence_breaks_fits_chunk_size(text):
+    """Text with no paragraph or sentence break must still respect chunk_size"""
+    chunker = RecursiveChunker(chunk_size=200, min_characters_per_chunk=24)
+
+    chunks = chunker.chunk_text(text, "file_id", {})
+
+    assert max(len(chunk.text) for chunk in chunks) <= 200
+    assert "".join(chunk.text for chunk in chunks) == text
+
+
 def test_recursive_chunker_whitespace_level():
     """Test RecursiveChunker properly handles whitespace splitting level"""
     # Text with words but no sentence delimiters
