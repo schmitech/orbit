@@ -531,7 +531,7 @@ Costs tab's totals need no changes to include media spend.
   (each a subset of its tier's count) and prices them at the cached rate; with
   no cache split reported, or no cached rate configured, the full rate stands.
   How much this lowers a session's cost depends on the audio cache-hit rate —
-  cached audio bills at `$0.40` vs `$32.00` per 1M for `gpt-realtime`, so it
+  cached audio bills at `$0.40` vs `$32.00` per 1M for `gpt-realtime-2.1`, so it
   can be large, but OpenAI describes the cache as best-effort, not guaranteed.
 - Gemini Live reports text and audio together and the audio part in
   `prompt_tokens_details`/`response_tokens_details`. The handler splits them, so

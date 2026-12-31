@@ -91,7 +91,7 @@ Point any existing retriever adapter at a new `openai_realtime` adapter via `con
     requires_api_key: true          # refuse keyless callers under api_keys.allow_default (paid session)
     supports_interruption: true
   config:
-    realtime_model: "gpt-realtime"
+    realtime_model: "gpt-realtime-2.1"
     realtime_voice: "marin"
     enable_input_transcription: true
     grounding_adapter: "qa-sql"                # name of any retriever-type adapter
@@ -162,7 +162,7 @@ in `config/adapters/elasticsearch-logs.yaml`, leave its existing
     requires_api_key: true          # refuse keyless callers under api_keys.allow_default (paid session)
     supports_interruption: true
   config:
-    realtime_model: "gpt-realtime"
+    realtime_model: "gpt-realtime-2.1"
     realtime_voice: "marin"
     grounding_adapter: "intent-sql-postgres"
     grounding_tool_name: "lookup_customer_orders"

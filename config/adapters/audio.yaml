@@ -426,7 +426,7 @@ adapters:
 
     config:
       # Realtime session (see OpenAI Realtime session.update)
-      realtime_model: "gpt-realtime"
+      realtime_model: "gpt-realtime-2.1"
       realtime_voice: "marin"
       enable_input_transcription: true
       input_transcription_model: "whisper-1"

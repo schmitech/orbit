@@ -532,7 +532,7 @@ async def voice_status(request: Request):
                 if adapter_type == 'openai_realtime':
                     adapter_info["mode"] = "openai_realtime"
                     rcfg = (adapter_config.get('config') or {})
-                    adapter_info["realtime_model"] = rcfg.get('realtime_model', 'gpt-realtime')
+                    adapter_info["realtime_model"] = rcfg.get('realtime_model', 'gpt-realtime-2.1')
                 elif adapter_type == 'openai_realtime_translation':
                     adapter_info["mode"] = "openai_realtime_translation"
                     rcfg = (adapter_config.get('config') or {})

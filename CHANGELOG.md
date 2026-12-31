@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.5.5] - Unreleased
+
+### Bug Fixes
+- **OpenAI realtime voice stopped before the answer**: with a `grounding_adapter`, the assistant could say something like "Let me check the official fee" and then go silent. It now goes on to give the answer.
+  - **Interruptions**: pressing interrupt during a lookup now also stops the answer that would have followed.
+
+### Improvements
+- **`gpt-realtime` replaced by `gpt-realtime-2.1`**: this is now the default for OpenAI realtime voice and the model in the shipped adapters, because OpenAI shuts down `gpt-realtime` on January 20, 2027. Live translation stays on `gpt-realtime-translate` and text-to-speech on `gpt-realtime-2.1-mini`.
+  - **May need action:** if your own adapters set `realtime_model: "gpt-realtime"`, change it to `gpt-realtime-2.1` before that date.
+
 ## [2.5.4] - 2026-12-31
 
 ### Bug Fixes

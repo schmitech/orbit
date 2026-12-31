@@ -9,6 +9,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import WebSocketDisconnect
 
 _server_dir = os.path.join(os.path.dirname(__file__), '..', '..')
 sys.path.insert(0, _server_dir)
@@ -32,7 +33,7 @@ async def test_session_update_uses_prompt_service_instructions():
         adapter_name="open-ai-real-time-voice-chat",
         adapter_config={
             "config": {
-                "realtime_model": "gpt-realtime",
+                "realtime_model": "gpt-realtime-2.1",
                 "realtime_voice": "marin",
                 "realtime_instructions": "SHOULD NOT BE USED",
             }
@@ -117,6 +118,183 @@ async def test_grounding_waits_for_tool_response_done_before_creating_follow_up_
         "response.create",
     ]
     handler._send_client.assert_not_awaited()
+
+
+def _handler_with_pending_lookup():
+    handler = OpenAIRealtimeWebSocketHandler(
+        websocket=MagicMock(),
+        adapter_name="qa-realtime-voice",
+        adapter_config={"config": {"grounding_adapter": "qa-sql"}},
+        config={},
+    )
+    handler._openai_ws = AsyncMock()
+    handler._send_client = AsyncMock()
+    handler._grounding_response_pending = True
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_spoken_preamble_with_tool_call_still_requests_the_answer():
+    """gpt-realtime-2.1 may speak ("Let me check...") in the tool-call response."""
+    handler = _handler_with_pending_lookup()
+    preamble = {"type": "message", "id": "m1", "content": [{"transcript": "Let me check."}]}
+
+    await handler._map_openai_event({
+        "type": "response.done",
+        "response": {"id": "r1", "output": [preamble, {"type": "function_call"}]},
+    })
+
+    sent = [json.loads(call.args[0]) for call in handler._openai_ws.send_str.await_args_list]
+    assert [message["type"] for message in sent] == ["response.create"]
+    assert "done" not in [call.args[0]["type"] for call in handler._send_client.await_args_list]
+
+    answer = {"type": "message", "id": "m2", "content": [{"transcript": "It costs $35."}]}
+    await handler._map_openai_event({"type": "response.created"})
+    await handler._map_openai_event({
+        "type": "response.done", "response": {"id": "r2", "output": [answer]},
+    })
+
+    assert handler._openai_ws.send_str.await_count == 1
+    messages = [call.args[0] for call in handler._send_client.await_args_list]
+    assert "".join(m.get("delta", "") for m in messages) == "Let me check. It costs $35."
+    assert [m["type"] for m in messages].count("done") == 1
+
+
+@pytest.mark.asyncio
+async def test_interrupted_lookup_does_not_trigger_a_later_follow_up():
+    handler = _handler_with_pending_lookup()
+    handler._discarding_response = True
+
+    await handler._map_openai_event({"type": "response.done", "response": {"output": []}})
+    await handler._map_openai_event({
+        "type": "response.done", "response": {"output": [{"type": "message"}]},
+    })
+
+    handler._openai_ws.send_str.assert_not_awaited()
+
+
+async def _client_interrupt(handler):
+    """Run the real client loop over a single interrupt message."""
+    handler.is_connected = True
+    handler.websocket.receive_text = AsyncMock(
+        side_effect=[json.dumps({"type": "interrupt"}), WebSocketDisconnect()]
+    )
+    await handler._client_loop()
+
+
+_PREAMBLE_WITH_TOOL_CALL = {
+    "type": "response.done",
+    "response": {"id": "r1", "output": [
+        {"type": "message", "id": "m1", "content": [{"transcript": "Let me check."}]},
+        {"type": "function_call"},
+    ]},
+}
+
+
+def _sent_types(handler):
+    return [json.loads(call.args[0])["type"] for call in handler._openai_ws.send_str.await_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_on", ["Let me check.", " "])
+async def test_interrupt_while_forwarding_preamble_prevents_follow_up(interrupt_on):
+    handler = _handler_with_pending_lookup()
+
+    async def send(message):
+        if message.get("delta") == interrupt_on:
+            await _client_interrupt(handler)
+
+    handler._send_client = AsyncMock(side_effect=send)
+    await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+
+    assert "input_audio_buffer.clear" in _sent_types(handler)
+    assert "response.create" not in _sent_types(handler)
+
+
+@pytest.mark.asyncio
+async def test_interrupt_before_follow_up_is_created_cancels_and_discards_it():
+    handler = _handler_with_pending_lookup()
+    await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+    await _client_interrupt(handler)
+    assert _sent_types(handler) == ["response.create", "input_audio_buffer.clear", "response.cancel"]
+
+    handler._send_client.reset_mock()
+    await handler._map_openai_event({"type": "response.created"})
+    await handler._map_openai_event({"type": "response.output_audio.delta", "delta": "AAAA"})
+    await handler._map_openai_event({"type": "response.done", "response": {"status": "cancelled"}})
+    handler._send_client.assert_not_awaited()
+
+    # The next turn is delivered normally.
+    await handler._map_openai_event({"type": "response.created"})
+    await handler._map_openai_event({"type": "response.output_audio.delta", "delta": "AAAA"})
+    handler._send_client.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [{"message": "other"}, {"message": "other", "event_id": "evt-other"}])
+async def test_unrelated_error_does_not_revive_an_interrupted_follow_up(error):
+    handler = _handler_with_pending_lookup()
+    await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+    await _client_interrupt(handler)
+    await handler._map_openai_event({"type": "error", "error": error})
+
+    handler._send_client.reset_mock()
+    await handler._map_openai_event({"type": "response.created"})
+    await handler._map_openai_event({"type": "response.output_audio.delta", "delta": "AAAA"})
+    handler._send_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_in_progress", [True, False])
+async def test_tool_response_finishing_while_buffer_clear_is_sent_gets_no_follow_up(response_in_progress):
+    handler = _handler_with_pending_lookup()
+    handler._response_in_progress = response_in_progress
+
+    async def send(raw):
+        if json.loads(raw)["type"] == "input_audio_buffer.clear":
+            await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+
+    handler._openai_ws.send_str = AsyncMock(side_effect=send)
+    await _client_interrupt(handler)
+
+    # The response already ended, so cancelling it would be an API error.
+    assert _sent_types(handler) == ["input_audio_buffer.clear"]
+    # Nor may the client see the interrupted turn continue or complete.
+    assert [call.args[0]["type"] for call in handler._send_client.await_args_list] == ["interrupted"]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_audio_is_dropped_while_buffer_clear_is_sent():
+    handler = _handler_with_pending_lookup()
+    await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+    handler._send_client.reset_mock()
+
+    async def send(raw):
+        if json.loads(raw)["type"] == "input_audio_buffer.clear":
+            await handler._map_openai_event({"type": "response.created"})
+            await handler._map_openai_event({"type": "response.output_audio.delta", "delta": "AAAA"})
+
+    handler._openai_ws.send_str.side_effect = send
+    await _client_interrupt(handler)
+
+    assert [call.args[0]["type"] for call in handler._send_client.await_args_list] == ["interrupted"]
+    assert _sent_types(handler)[-1] == "response.cancel"
+
+
+@pytest.mark.asyncio
+async def test_rejected_follow_up_does_not_discard_the_next_response():
+    handler = _handler_with_pending_lookup()
+    await handler._map_openai_event(_PREAMBLE_WITH_TOOL_CALL)
+    follow_up = json.loads(handler._openai_ws.send_str.await_args_list[0].args[0])
+    await _client_interrupt(handler)
+    await handler._map_openai_event(
+        {"type": "error", "error": {"message": "rejected", "event_id": follow_up.get("event_id")}}
+    )
+
+    handler._send_client.reset_mock()
+    await handler._map_openai_event({"type": "response.created"})
+    await handler._map_openai_event({"type": "response.output_audio.delta", "delta": "AAAA"})
+    handler._send_client.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -361,7 +539,7 @@ def _pricing_service_from_shipped_config():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,cost", [
-    ("gpt-realtime", 0.005044),
+    ("gpt-realtime-2.1", 0.005044),
     # Text 57*0.60 + 256*0.06 + 9*2.40, audio 92*10 + 384*0.30 + 23*20 = 1566.36 per 1M.
     ("gpt-realtime-2.1-mini", 0.001566),
 ])

@@ -127,13 +127,13 @@ class TestPricingServiceEstimate:
 class TestPricingServiceAudioTiering:
     def test_audio_tokens_priced_at_audio_tier(self):
         svc = PricingService(make_config({
-            "openai": {"gpt-realtime*": {
+            "openai": {"gpt-realtime-2.1*": {
                 "input_per_1m": 4.0, "output_per_1m": 16.0,
                 "audio_input_per_1m": 32.0, "audio_output_per_1m": 64.0,
             }},
         }))
         estimate = svc.estimate(
-            "openai", "gpt-realtime",
+            "openai", "gpt-realtime-2.1",
             prompt_tokens=1_000_000, completion_tokens=1_000_000,
             audio_prompt_tokens=1_000_000, audio_completion_tokens=1_000_000,
         )
@@ -258,10 +258,10 @@ class TestPricingServiceMedia:
         assert estimate.pricing_source == "unpriced"
 
 
-# OpenAI's published gpt-realtime rates (developers.openai.com/api/docs/pricing),
+# OpenAI's published gpt-realtime-2.1 rates (developers.openai.com/api/docs/pricing),
 # USD per 1M: text 4.00 / cached 0.40 / out 16.00; audio 32.00 / cached 0.40 / out 64.00.
 _REALTIME_RATES = {
-    "openai": {"gpt-realtime*": {
+    "openai": {"gpt-realtime-2.1*": {
         "input_per_1m": 4.00, "output_per_1m": 16.00,
         "audio_input_per_1m": 32.00, "audio_output_per_1m": 64.00,
         "cached_input_per_1m": 0.40, "cached_audio_input_per_1m": 0.40,
@@ -276,10 +276,10 @@ class TestPricingServiceRealtimeCachedAudio:
     repeated prefix from an automatic prompt cache, reporting it as a *subset*
     of the input counts under input_token_details.cached_tokens_details
     (text_tokens / audio_tokens). Cached audio is billed at a steep discount
-    ($0.40 vs $32.00 per 1M for gpt-realtime), so pricing those repeated audio
+    ($0.40 vs $32.00 per 1M for gpt-realtime-2.1), so pricing those repeated audio
     tokens at the full rate overstates cost.
 
-    Rates below are OpenAI's published gpt-realtime rates
+    Rates below are OpenAI's published gpt-realtime-2.1 rates
     (developers.openai.com/api/docs/pricing): text 4.00 / cached 0.40 / out
     16.00; audio 32.00 / cached 0.40 / out 64.00 (USD per 1M).
     All expected costs are computed by hand, not read from the code.
@@ -290,7 +290,7 @@ class TestPricingServiceRealtimeCachedAudio:
     def test_documented_block_prices_cached_text_and_audio_at_discount(self):
         svc = PricingService(make_config(_REALTIME_RATES))
         est = svc.estimate(
-            "openai", "gpt-realtime", 313, 9,
+            "openai", "gpt-realtime-2.1", 313, 9,
             audio_prompt_tokens=476, audio_completion_tokens=23,
             cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
         )
@@ -305,7 +305,7 @@ class TestPricingServiceRealtimeCachedAudio:
         stands — this is the pre-fix figure the realtime path produced."""
         svc = PricingService(make_config(_REALTIME_RATES))
         est = svc.estimate(
-            "openai", "gpt-realtime", 313, 9,
+            "openai", "gpt-realtime-2.1", 313, 9,
             audio_prompt_tokens=476, audio_completion_tokens=23,
         )
         # 313*4 + 476*32 + 9*16 + 23*64 = 1252 + 15232 + 144 + 1472 = 18100 e-6
@@ -316,7 +316,7 @@ class TestPricingServiceRealtimeCachedAudio:
         shrinks to this block's ~5% text-only lower bound, not to zero."""
         svc = PricingService(make_config(_REALTIME_RATES))
         est = svc.estimate(
-            "openai", "gpt-realtime", 313, 9,
+            "openai", "gpt-realtime-2.1", 313, 9,
             audio_prompt_tokens=476, audio_completion_tokens=23,
             cached_prompt_tokens=256,
         )
@@ -328,14 +328,14 @@ class TestPricingServiceRealtimeCachedAudio:
         """No cached_audio_input_per_1m configured -> cached audio is priced at
         the full audio rate (the table's own rule for text), NOT as free and
         NOT as unpriced; the tokens are still real input."""
-        rate = {"openai": {"gpt-realtime*": {
+        rate = {"openai": {"gpt-realtime-2.1*": {
             "input_per_1m": 4.00, "output_per_1m": 16.00,
             "audio_input_per_1m": 32.00, "audio_output_per_1m": 64.00,
             "cached_input_per_1m": 0.40,  # text cache only, no audio cache rate
         }}}
         svc = PricingService(make_config(rate))
         est = svc.estimate(
-            "openai", "gpt-realtime", 313, 9,
+            "openai", "gpt-realtime-2.1", 313, 9,
             audio_prompt_tokens=476, audio_completion_tokens=23,
             cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
         )
@@ -345,7 +345,7 @@ class TestPricingServiceRealtimeCachedAudio:
 
 @pytest.mark.unit
 class TestShippedRealtimePricingConfig:
-    """Guards the shipped gpt-realtime entries: both pricing files must carry
+    """Guards the shipped gpt-realtime-2.1 entries: both pricing files must carry
     cached input rates for text and audio, and must agree."""
 
     import os as _os
@@ -355,7 +355,7 @@ class TestShippedRealtimePricingConfig:
     )
 
     @staticmethod
-    def _realtime_rate(path, model="gpt-realtime"):
+    def _realtime_rate(path, model="gpt-realtime-2.1"):
         import yaml
         with open(path) as f:
             cfg = yaml.safe_load(f)

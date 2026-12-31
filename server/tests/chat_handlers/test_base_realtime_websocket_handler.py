@@ -152,8 +152,8 @@ async def test_run_until_either_cancels_pending_task_and_logs_exception(caplog):
 def test_accumulate_realtime_usage_sums_across_turns():
     handler = _make_handler()
 
-    handler._accumulate_realtime_usage("openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10)
-    handler._accumulate_realtime_usage("openai", "gpt-realtime", 200, 40, audio_prompt_tokens=80, audio_completion_tokens=15)
+    handler._accumulate_realtime_usage("openai", "gpt-realtime-2.1", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10)
+    handler._accumulate_realtime_usage("openai", "gpt-realtime-2.1", 200, 40, audio_prompt_tokens=80, audio_completion_tokens=15)
 
     acc = handler._usage_accumulator
     assert acc["reported"] is True
@@ -163,7 +163,7 @@ def test_accumulate_realtime_usage_sums_across_turns():
     assert acc["audio_prompt_tokens"] == 130
     assert acc["audio_completion_tokens"] == 25
     assert acc["provider"] == "openai"
-    assert acc["model"] == "gpt-realtime"
+    assert acc["model"] == "gpt-realtime-2.1"
 
 
 @pytest.mark.asyncio
@@ -180,7 +180,7 @@ async def test_flush_realtime_usage_writes_one_audit_record_with_audio_tier():
         session_id="sess-1", user_id="user-1", api_key="key-1",
     )
     handler._accumulate_realtime_usage(
-        "openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
+        "openai", "gpt-realtime-2.1", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
     )
 
     await handler._flush_realtime_usage()
@@ -188,13 +188,13 @@ async def test_flush_realtime_usage_writes_one_audit_record_with_audio_tier():
     audit_service.log_conversation.assert_awaited_once()
     kwargs = audit_service.log_conversation.call_args.kwargs
     assert kwargs["provider"] == "openai"
-    assert kwargs["model"] == "gpt-realtime"
+    assert kwargs["model"] == "gpt-realtime-2.1"
     assert kwargs["session_id"] == "sess-1"
     assert kwargs["usage"]["usage_unit"] == "audio_tokens"
     assert kwargs["usage"]["usage_quantity"] == 60
     assert kwargs["usage"]["cost_usd"] == 1.23
     pricing_service.estimate.assert_called_once_with(
-        "openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
+        "openai", "gpt-realtime-2.1", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
         cached_prompt_tokens=None, cached_audio_prompt_tokens=None,
     )
 
@@ -252,14 +252,14 @@ async def test_flush_realtime_usage_includes_grounding_embedding_cost():
 async def test_flush_realtime_usage_tells_whether_every_call_has_a_price(voice_cost, lookup_cost, source):
     audit_service = AsyncMock()
     audit_service.chat_events_enabled = True
-    costs = {"gpt-realtime": voice_cost, "text-embedding-3-small": lookup_cost}
+    costs = {"gpt-realtime-2.1": voice_cost, "text-embedding-3-small": lookup_cost}
     pricing_service = MagicMock()
     pricing_service.estimate.side_effect = lambda provider, model, *args, **kwargs: MagicMock(
         cost_usd=costs[model], pricing_source="unpriced" if costs[model] is None else "exact",
     )
     handler = _make_handler(audit_service=audit_service, pricing_service=pricing_service)
     if voice_cost != "unreported":
-        handler._accumulate_realtime_usage("openai", "gpt-realtime", 100, 20)
+        handler._accumulate_realtime_usage("openai", "gpt-realtime-2.1", 100, 20)
     handler._accumulate_embedding_usage({
         "prompt_tokens": 500, "completion_tokens": 0, "total_tokens": 500,
         "provider": "openai", "model": "text-embedding-3-small", "reported": True,
@@ -273,7 +273,7 @@ async def test_flush_realtime_usage_tells_whether_every_call_has_a_price(voice_c
 @pytest.mark.asyncio
 async def test_flush_realtime_usage_noop_without_audit_service():
     handler = _make_handler(audit_service=None)
-    handler._accumulate_realtime_usage("openai", "gpt-realtime", 100, 20)
+    handler._accumulate_realtime_usage("openai", "gpt-realtime-2.1", 100, 20)
 
     # Must not raise even with no audit_service configured.
     await handler._flush_realtime_usage()
@@ -285,11 +285,11 @@ def test_accumulate_realtime_usage_sums_cached_text_and_audio_across_turns():
     session audit row can price them at the cached rate."""
     handler = _make_handler()
     handler._accumulate_realtime_usage(
-        "openai", "gpt-realtime", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
+        "openai", "gpt-realtime-2.1", 100, 20, audio_prompt_tokens=50, audio_completion_tokens=10,
         cached_prompt_tokens=40, cached_audio_prompt_tokens=30,
     )
     handler._accumulate_realtime_usage(
-        "openai", "gpt-realtime", 200, 40, audio_prompt_tokens=80, audio_completion_tokens=15,
+        "openai", "gpt-realtime-2.1", 200, 40, audio_prompt_tokens=80, audio_completion_tokens=15,
         cached_prompt_tokens=60, cached_audio_prompt_tokens=50,
     )
     acc = handler._usage_accumulator
@@ -313,14 +313,14 @@ async def test_flush_passes_cached_tokens_to_pricing_and_stores_text_subset():
     )
     handler = _make_handler(audit_service=audit_service, pricing_service=pricing_service)
     handler._accumulate_realtime_usage(
-        "openai", "gpt-realtime", 313, 9, audio_prompt_tokens=476, audio_completion_tokens=23,
+        "openai", "gpt-realtime-2.1", 313, 9, audio_prompt_tokens=476, audio_completion_tokens=23,
         cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
     )
 
     await handler._flush_realtime_usage()
 
     pricing_service.estimate.assert_called_once_with(
-        "openai", "gpt-realtime", 313, 9,
+        "openai", "gpt-realtime-2.1", 313, 9,
         audio_prompt_tokens=476, audio_completion_tokens=23,
         cached_prompt_tokens=256, cached_audio_prompt_tokens=384,
     )

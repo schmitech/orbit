@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import uuid
 from typing import Any, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -103,7 +104,7 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
         self._finalized_transcript_keys: set[str] = set()
 
         cfg = adapter_config.get("config") or {}
-        self._realtime_model = cfg.get("realtime_model", "gpt-realtime")
+        self._realtime_model = cfg.get("realtime_model", "gpt-realtime-2.1")
         self._voice = cfg.get("realtime_voice", "marin")
         self._enable_input_transcription = cfg.get("enable_input_transcription", True)
         self._transcription_model = cfg.get("input_transcription_model", "whisper-1")
@@ -124,6 +125,8 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
         self._openai_task: Optional[asyncio.Task] = None
         self._chunk_index = 0
         self._grounding_response_pending = False
+        # event_id of a sent response.create, until its response.created arrives.
+        self._follow_up_event_id: Optional[str] = None
         self._response_in_progress = False
         self._discarding_response = False
 
@@ -225,11 +228,15 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
                 # Clear audio the provider has not committed to a turn yet.  A
                 # response.cancel sent while no response is active is an API
                 # error, so only send it after response.created/output began.
-                await self._openai_ws.send_str(json.dumps({"type": "input_audio_buffer.clear"}))
-                if self._response_in_progress:
+                # Update state before the first await: provider events are
+                # handled concurrently and must already see the interruption.
+                if self._response_in_progress or self._follow_up_event_id:
                     self._discarding_response = True
-                    await self._openai_ws.send_str(json.dumps({"type": "response.cancel"}))
                 self._discard_pending_turn()
+                await self._openai_ws.send_str(json.dumps({"type": "input_audio_buffer.clear"}))
+                # Cleared if the response finished during the await above.
+                if self._discarding_response:
+                    await self._openai_ws.send_str(json.dumps({"type": "response.cancel"}))
                 await self._send_client({"type": "interrupted", "reason": "user_request"})
             elif mtype == "audio_chunk":
                 b64 = message.get("data")
@@ -245,7 +252,10 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
         etype = event.get("type")
         if etype == "response.created":
             self._response_in_progress = True
-            self._discarding_response = False
+            # A follow-up interrupted before it was created stays discarded.
+            if not self._follow_up_event_id:
+                self._discarding_response = False
+            self._follow_up_event_id = None
             logger.debug("OpenAI Realtime: response.created")
             return
 
@@ -311,22 +321,33 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
                 self._chunk_index = 0
                 return
             outputs = response_obj.get("output") or []
-            # A response containing only a function_call (no message/audio) is the
-            # tool-call turn itself — the real spoken answer arrives in the *next*
-            # response we trigger via response.create, so don't signal "done" yet.
-            is_tool_call_only = bool(outputs) and all(
-                item.get("type") == "function_call" for item in outputs
-            )
-            if is_tool_call_only:
+            # The real spoken answer arrives in the *next* response, which we
+            # trigger via response.create, so don't signal "done" yet. The model
+            # may speak a preamble ("Let me check...") in the same response as the
+            # function_call, and an interrupt may already have cleared the pending
+            # lookup, so any function_call marks the turn as unfinished.
+            has_tool_call = any(item.get("type") == "function_call" for item in outputs)
+            if self._grounding_response_pending or has_tool_call:
                 logger.debug("OpenAI Realtime: response.done (tool-call turn, suppressing client done)")
                 if self._grounding_response_pending:
+                    await self._reconcile_response_transcripts(response_obj)
+                if self._grounding_response_pending and self._pending_assistant_text:
+                    # Keep the preamble and the answer from running together.
+                    self._pending_assistant_text += " "
+                    await self._send_client({"type": "assistant_transcript_delta", "delta": " "})
+                # Check only after the awaits above: a client interrupt handled
+                # during them clears the flag, and must suppress the follow-up.
+                if self._grounding_response_pending:
                     self._grounding_response_pending = False
+                    self._follow_up_event_id = f"followup_{uuid.uuid4().hex}"
                     assert self._openai_ws is not None
                     # OpenAI does not allow response.create while the
                     # function-call response is still active. The function
                     # output is already in the conversation; now that this
                     # response is done, request the spoken follow-up.
-                    await self._openai_ws.send_str(json.dumps({"type": "response.create"}))
+                    await self._openai_ws.send_str(
+                        json.dumps({"type": "response.create", "event_id": self._follow_up_event_id})
+                    )
             else:
                 logger.debug("OpenAI Realtime: response.done")
                 await self._reconcile_response_transcripts(response_obj)
@@ -343,6 +364,11 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
                 self._assistant_transcript_prefixes.clear()
         elif etype == "error":
             err = event.get("error") or {}
+            if self._follow_up_event_id and isinstance(err, dict) and err.get("event_id") == self._follow_up_event_id:
+                # The follow-up was rejected, so no response.created will come;
+                # don't let its interrupt discard the next response.
+                self._follow_up_event_id = None
+                self._discarding_response = False
             msg = err.get("message") if isinstance(err, dict) else str(err)
             await self._send_client({"type": "error", "message": msg or "OpenAI Realtime error"})
         elif etype in ("session.created", "session.updated"):
@@ -412,6 +438,7 @@ class OpenAIRealtimeWebSocketHandler(BaseRealtimeWebSocketHandler):
 
     def _discard_pending_turn(self) -> None:
         super()._discard_pending_turn()
+        self._grounding_response_pending = False
         self._assistant_transcript_prefixes.clear()
         self._finalized_transcript_keys.clear()
 
