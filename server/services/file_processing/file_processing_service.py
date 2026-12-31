@@ -59,6 +59,9 @@ _CONTENT_SCAN_SKIP_MIME_TYPES = frozenset({
     'text/html',
 })
 
+# Declared types with no reliable content signature: Magika often reads prose as csv, yaml, rst, etc.
+_FREEFORM_TEXT_MIME_TYPES = frozenset({'text/markdown', 'text/plain'})
+
 # Patterns that indicate embedded HTML/JS in non-code files (polyglot / injection attacks)
 _DANGEROUS_CONTENT_PATTERNS = (
     b'<script',
@@ -444,13 +447,17 @@ class FileProcessingService:
             self._scan_for_dangerous_content(file_data, claimed_mime_type)
             return claimed_mime_type
 
+        claimed_type = self._resolve_supported_type(claimed_mime_type)
+        if detection.is_text and claimed_type in _FREEFORM_TEXT_MIME_TYPES:
+            self._scan_for_dangerous_content(file_data, claimed_type)
+            return claimed_type
+
         detected_type = self._resolve_supported_type(detection.mime_type, detection.label)
         if not detected_type:
             raise FileValidationError(
                 f"Uploaded file content was detected as unsupported type '{detection.label or detection.mime_type}'"
             )
 
-        claimed_type = self._resolve_supported_type(claimed_mime_type)
         if claimed_type and claimed_type != detected_type:
             raise FileValidationError(
                 "Uploaded file content does not match the declared file type"

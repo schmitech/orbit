@@ -8,6 +8,7 @@
 - **JSON and HTML uploads failed on some encodings**: JSON saved with a byte order mark or as UTF-16, such as output from Windows PowerShell, and HTML pages in windows-1252, Shift_JIS or another declared charset are now read instead of failing processing. ([#525](https://github.com/schmitech/orbit/pull/525))
   - HTML charsets are now read the way browsers do, so curly quotes and € survive on pages declared as `iso-8859-1`, and one invalid byte no longer garbles the whole page when its charset is declared.
   - The upload check for embedded HTML and scripts now also covers UTF-16 and UTF-32 files.
+- **Markdown uploads rejected with a 415 error**: with `files.processing.magika.enabled: true`, some Markdown and plain text files were mistaken for CSV, YAML or another text format and refused. They are now accepted as declared. Binary files renamed to `.md` or `.txt` are still rejected, and the check for embedded HTML and scripts still applies.
 - **ChromaDB calls froze the whole server**: searches and uploads no longer make other requests wait, apart from short pauses during large uploads. ([#523](https://github.com/schmitech/orbit/pull/523))
   - Uploading a file while another is being deleted no longer loses its vectors or makes later uploads fail. This doesn't cover a separate worker process sharing the same ChromaDB directory.
   - Files with more than about 5,400 chunks are now indexed.

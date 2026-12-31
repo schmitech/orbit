@@ -1555,6 +1555,64 @@ async def test_inspect_upload_blocks_dangerous_content_magika_enabled(tmp_path, 
     cleanup_metadata_store(test_db_path)
 
 
+def _magika_service(tmp_path, monkeypatch, detection):
+    """Build a service with default supported types whose Magika returns `detection`."""
+    install_fake_magika(monkeypatch)
+    FakeMagika.next_result = detection
+
+    from services.file_metadata.metadata_store import FileMetadataStore
+    FileMetadataStore.reset_instance()
+
+    config = {
+        'files': {'processing': {'magika': {'enabled': True}}},
+        'internal_services': {
+            'backend': {'type': 'sqlite', 'sqlite': {'database_path': str(tmp_path / "test_freeform.db")}}
+        }
+    }
+    service = FileProcessingService(config)
+    service.metadata_store = FileMetadataStore(config=config)
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", ["text/markdown", "text/plain"])
+@pytest.mark.parametrize(("label", "detected_mime"), [
+    ("csv", "text/csv"),
+    ("yaml", "application/x-yaml"),
+    ("rst", "text/x-rst"),
+])
+async def test_inspect_upload_trusts_declared_freeform_text(tmp_path, monkeypatch, claimed, label, detected_mime):
+    """Markdown and plain text keep their declared type when Magika guesses another text type."""
+    service = _magika_service(tmp_path, monkeypatch, FakeMagikaResult(label=label, mime_type=detected_mime))
+    try:
+        assert service.inspect_upload(
+            file_data=b"# Intro\n\nHello, world\n", filename="intro.md", claimed_mime_type=claimed,
+        ) == claimed
+    finally:
+        service.metadata_store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("detection", "content", "claimed", "match"), [
+    # Binary content declared as Markdown
+    (FakeMagikaResult(label="png", mime_type="image/png", is_text=False), b"png", "text/markdown", "does not match"),
+    # Injection scan still applies
+    (FakeMagikaResult(label="csv", mime_type="text/csv"), b"a,<script>x</script>", "text/markdown", "dangerous"),
+    # Other declared text types must still match
+    (FakeMagikaResult(label="csv", mime_type="text/csv"), b"a,b", "application/json", "does not match"),
+])
+async def test_inspect_upload_freeform_text_still_validated(
+    tmp_path, monkeypatch, detection, content, claimed, match
+):
+    """Trusting declared Markdown/plain text doesn't weaken the other upload checks."""
+    service = _magika_service(tmp_path, monkeypatch, detection)
+    try:
+        with pytest.raises(FileValidationError, match=match):
+            service.inspect_upload(file_data=content, filename="intro.md", claimed_mime_type=claimed)
+    finally:
+        service.metadata_store.close()
+
+
 @pytest.mark.asyncio
 async def test_inspect_upload_allows_dangerous_patterns_in_code_files(tmp_path):
     """Patterns like eval() and <script> are legitimate in code files and must not be blocked."""

@@ -154,6 +154,8 @@ When Magika is enabled, the current implementation rejects:
 - generic text fallback (`txt`),
 - generic binary fallback (`unknown`).
 
+Exception: a file declared as `text/markdown` or `text/plain` keeps its declared type when Magika detects any other text type. These formats have no reliable signature, and Magika often reads them as CSV, YAML or similar. Binary content is still rejected, and the scan for embedded HTML and scripts still runs.
+
 Reasoning:
 
 - the point of the feature is to reduce trust in spoofable client metadata,
