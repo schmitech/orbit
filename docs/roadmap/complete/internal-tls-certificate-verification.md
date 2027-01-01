@@ -1,6 +1,6 @@
 # Certificate Verification for Internal Elasticsearch and Redis — Implementation Plan
 
-**Status:** Reviewed, ready for implementation (2027-01-01)
+**Status:** Done (2027-01-01). Not yet tested against a real Elasticsearch or Redis over TLS.
 
 ## Summary
 
