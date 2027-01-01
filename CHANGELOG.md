@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.5] - Unreleased
+
+### Improvements
+- **Post-quantum key exchange documented and tested**: HTTPS connections can already use hybrid post-quantum key exchange (X25519MLKEM768) when the server's OpenSSL and the client both support it, normally OpenSSL 3.5 or later. ORBIT now logs its OpenSSL version when HTTPS starts, and the docs explain how to check what is really negotiated. Connection behavior doesn't change. [Post-quantum key exchange](docs/server.md#post-quantum-key-exchange)
+
 ## [2.5.4] - 2026-12-31
 
 ### Improvements

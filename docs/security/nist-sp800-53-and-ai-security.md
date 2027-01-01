@@ -47,7 +47,7 @@ This section maps ORBIT's documented features to NIST SP 800-53 (Rev. 5) control
 
 | NIST Control | Documented Capability | Potential Control Contribution | Deployment Evidence & Responsibilities Required |
 | :--- | :--- | :--- | :--- |
-| **SC-8 Transmission Confidentiality** | **HTTPS & TLS Encryption**: Supports HTTPS over TLS 1.2 or later with forward-secrecy ciphers for REST endpoints, OpenAI-compatible proxy routes, and WebSockets (`/ws`). | Protects communications confidentiality and integrity in transit. | Operators must configure valid TLS certificates and enforce HTTPS termination at ORBIT or an upstream reverse proxy (e.g. NGINX). Reference: [Server Guide](https://github.com/schmitech/orbit/blob/main/docs/server.md). |
+| **SC-8 Transmission Confidentiality** | **HTTPS & TLS Encryption**: Supports HTTPS over TLS 1.2 or later with forward-secrecy ciphers for REST endpoints, OpenAI-compatible proxy routes, and WebSockets (`/ws`). | Protects communications confidentiality and integrity in transit. TLS 1.3 connections can use hybrid post-quantum key exchange when the OpenSSL runtime and the client both support it ([5.4](#54-post-quantum-readiness)). | Operators must configure valid TLS certificates and enforce HTTPS termination at ORBIT or an upstream reverse proxy (e.g. NGINX). Reference: [Server Guide](https://github.com/schmitech/orbit/blob/main/docs/server.md). |
 | **SC-13 / SC-28 Cryptographic Storage** | **Opt-in File & Content Encryption**: `files.encryption.enabled: true` combined with adapter `capabilities.requires_encryption: true` enforces AES-256-GCM encryption for stored file bytes and the storage backend's metadata sidecar. Extracted document text, vector-store chunk text, chat history, and audit records are not covered by this feature and rely on storage-layer/infrastructure encryption instead (see `config/config.yaml`, `files.encryption`). | Protects uploaded file content at rest; does not by itself protect extracted/indexed text or other application data stores. | **Roadmap Note**: Cloud KMS integration, envelope encryption, and automated key rotation are documented future enhancement roadmap items. Extending encryption-at-rest coverage to extracted/chunk text is a separate, currently unimplemented enhancement. Reference: [File Adapter Guide](https://github.com/schmitech/orbit/blob/main/docs/adapters/file-adapter-guide.md). |
 
 ### 2.5 System and Information Integrity (SI)
@@ -316,6 +316,39 @@ ORBIT maintains an active security architecture roadmap to extend its security c
 
 ### 5.3 Resource & Budget Governance
 - **Cost Budgets & Alerts**: Daily, weekly or monthly budgets with spend thresholds, overall or for one provider, model, adapter, user or API key, and signed webhook alerts when a threshold is passed. Alerts are checked at an interval and never block requests. Evidence: [Cost Alerts implementation plan](https://github.com/schmitech/orbit/blob/main/docs/roadmap/complete/cost-alerts-and-notifications.md).
+
+### 5.4 Post-Quantum Readiness
+
+ORBIT is partly ready for post-quantum cryptography. Key exchange comes first, because traffic recorded today could be decrypted later, while signatures can't be forged retroactively. This section is an engineering assessment, not a claim of FIPS 140-3 validation.
+
+| Area | Assessment | Remaining limitation |
+| :--- | :--- | :--- |
+| **Inbound TLS 1.3 key exchange** | Hybrid X25519MLKEM768 negotiated in the environments listed below. | Depends on the OpenSSL build and configuration, and on the client. Falls back to classical key exchange without notice. Behind a reverse proxy, the proxy decides. |
+| **Inbound TLS 1.2** | Accepted for compatibility. | Always classical key exchange, so recorded sessions are exposed to later decryption. |
+| **TLS server certificates** | Classical signatures. | Needs post-quantum certificates from public CAs, and clients that accept them. |
+| **OIDC token verification** | RS256 only. | Needs ML-DSA support in the identity provider and in PyJWT. |
+| **File encryption** | AES-256-GCM with a symmetric key. There is no public-key step for Shor's algorithm to attack, and a 256-bit key keeps a large margin against Grover's. | Opt-in. Doesn't cover extracted text, chunks, chat history or audit records. Uses one static key from an environment variable, without rotation. |
+| **API key, session and webhook hashing** | SHA-256 and HMAC-SHA-256, with no known practical quantum attack. | Relies on high-entropy secrets, and on how they were delivered: a key sent over classical TLS could later be recovered from a recording. |
+| **Password hashing** | PBKDF2-SHA256. | Strength is limited by the password itself, with or without quantum computers. |
+| **Outbound TLS** (LLM providers, databases, caches) | Not assessed. | Each client library and remote endpoint must be tested separately. |
+
+**Observed negotiation**
+
+Checked on January 1, 2027, with ORBIT's own `TLS_CIPHERS`. `0x11EC` is X25519MLKEM768 and `0x001D` is X25519 (classical).
+
+| Environment | OpenSSL | Groups configuration | Negotiated group |
+| :--- | :--- | :--- | :--- |
+| Python 3.12 virtual environment on macOS | 3.6.3 | Build defaults | `0x11EC` |
+| Same | 3.6.3 | `X25519MLKEM768:X25519` | `0x11EC` |
+| Same | 3.6.3 | `X25519` | `0x001D` |
+| Docker image `schmitech/orbit`, built from the v2.5.4 release | 3.5.10 | Image defaults | `0x11EC` |
+| Docker flavor images `orbit-ollama`, `orbit-openai`, `orbit-gemini`, `orbit-openrouter`, `orbit-cohere` and `orbit-llamacpp` | 3.5.10 | Image defaults | `0x11EC` |
+
+These are in-memory handshakes where client and server share one OpenSSL runtime. A running ORBIT server was also checked over HTTPS in the macOS environment: it negotiated X25519MLKEM768 with `openssl s_client`, and still accepted X25519-only and TLS 1.2 clients.
+
+The Docker images were built locally for x86_64. **Not verified**: images already published or built at another time, the `llamacpp-cuda` flavor, other architectures, other operating systems and Python builds, browsers and other clients, and reverse proxies.
+
+OpenSSL's version alone doesn't establish support, so verify each deployment with the check in the [Server Guide](../server.md#post-quantum-key-exchange). `server/tests/test_server/test_tls_post_quantum.py` guards against ORBIT's TLS settings preventing hybrid key exchange.
 
 ---
 

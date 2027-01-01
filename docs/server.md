@@ -717,6 +717,36 @@ Before the server accepts any connections, ORBIT validates the TLS configuration
 
 A misconfigured certificate produces a descriptive error at startup rather than an opaque SSL failure at connection time.
 
+### Post-Quantum Key Exchange
+
+TLS 1.3 connections can use X25519MLKEM768, a hybrid key exchange that protects recorded traffic from being decrypted later by a quantum computer. ORBIT has no setting for it. It is used when both sides support it:
+
+- **Server**: OpenSSL 3.5 or later normally enables it by default. The OpenSSL build, its providers and its configuration file (`Groups` in `openssl.cnf`) can change that. ORBIT's own cipher list covers TLS 1.2 cipher suites only and has no effect on it.
+- **Client**: must support TLS 1.3 and the same group. Other clients still connect, with classical key exchange and no warning. TLS 1.2 connections are always classical.
+
+At startup, ORBIT logs its OpenSSL version and what that version normally supports. It doesn't test the connection, so check what is really negotiated, using OpenSSL 3.5 or later on the client:
+
+```bash
+echo | openssl s_client -connect your-domain.example.com:3443 -tls1_3 -groups X25519MLKEM768
+```
+
+`Negotiated TLS1.3 group: X25519MLKEM768` confirms hybrid key exchange, even if an error follows it.
+
+A failed handshake is inconclusive by itself. Other TLS settings can cause it, such as incompatible signature algorithms or a required client certificate. Run the same command with classical groups as a control, and read the errors from both:
+
+```bash
+echo | openssl s_client -connect your-domain.example.com:3443 -tls1_3 -groups X25519:P-256
+```
+
+| Hybrid check | Classical control | Meaning |
+| :--- | :--- | :--- |
+| Fails | Succeeds | The server most likely doesn't accept X25519MLKEM768. Check its OpenSSL version and `Groups` setting. |
+| Fails | Fails | Not a hybrid support result. Fix the error shown, such as a connection, TLS version, certificate or signature problem, then check again. |
+
+If a reverse proxy terminates TLS, check the proxy's port instead: the proxy's OpenSSL decides, not ORBIT's. In nginx, an `ssl_ecdh_curve` line that leaves out X25519MLKEM768 turns it off.
+
+This covers key exchange only. For certificates, tokens and stored data, see [Post-Quantum Readiness](security/nist-sp800-53-and-ai-security.md#54-post-quantum-readiness).
+
 ### Security Headers
 
 When HTTPS is enabled, ORBIT includes the `Strict-Transport-Security` (HSTS) header on all responses, instructing browsers to always use HTTPS for the domain. This header is suppressed when running in plain HTTP mode, as browsers ignore HSTS delivered over unencrypted connections (RFC 6797).

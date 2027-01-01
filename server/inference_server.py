@@ -28,6 +28,8 @@ from services.mcp_auth_policy import adapters_requiring_auth_list
 
 logger = logging.getLogger(__name__)
 ADMIN_DIR = Path(__file__).parent / "admin"
+# TLS 1.2 cipher suites only. TLS 1.3 suites and key-exchange groups (including
+# post-quantum hybrids) come from the OpenSSL build and its configuration.
 TLS_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!eNULL:!MD5:!RC4:!3DES"
 WORKER_HEALTHCHECK_TIMEOUT = 30  # seconds
 
@@ -598,6 +600,20 @@ class InferenceServer:
                 logger.info("TLS certificate valid for %d more days", days_remaining)
         except ImportError:
             pass  # 'cryptography' not available — skipping expiry check
+
+        # Informational only: groups also depend on build options, providers and openssl.cnf
+        if ssl.OPENSSL_VERSION_INFO >= (3, 5):
+            logger.info(
+                "TLS runtime: %s. This version normally enables hybrid post-quantum key exchange by default; "
+                "not verified at startup. Actual negotiation depends on the OpenSSL build and configuration, "
+                "and on client support.",
+                ssl.OPENSSL_VERSION,
+            )
+        else:
+            logger.info(
+                "TLS runtime: %s. Hybrid post-quantum key exchange is normally not available before OpenSSL 3.5.",
+                ssl.OPENSSL_VERSION,
+            )
 
     def run(self) -> None:
         """
