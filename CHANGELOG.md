@@ -1,16 +1,10 @@
 # Changelog
 
-## [2.5.5] - Unreleased
-
-### Bug Fixes
-- **OpenAI realtime voice stopped before the answer**: with a `grounding_adapter`, the assistant could say something like "Let me check the official fee" and then go silent. It now goes on to give the answer.
-  - **Interruptions**: pressing interrupt during a lookup now also stops the answer that would have followed.
+## [2.5.4] - 2026-12-31
 
 ### Improvements
 - **`gpt-realtime` replaced by `gpt-realtime-2.1`**: this is now the default for OpenAI realtime voice and the model in the shipped adapters, because OpenAI shuts down `gpt-realtime` on January 20, 2027. Live translation stays on `gpt-realtime-translate` and text-to-speech on `gpt-realtime-2.1-mini`.
   - **May need action:** if your own adapters set `realtime_model: "gpt-realtime"`, change it to `gpt-realtime-2.1` before that date.
-
-## [2.5.4] - 2026-12-31
 
 ### Bug Fixes
 - **Chunks far larger than `chunk_size`**: the `recursive`, `recursive_sentence`, `markdown_header` and `table_aware` strategies now keep to the limit in text with no paragraph or sentence break, such as long lists, Chinese or Japanese text and minified JSON. Files already uploaded keep their chunks until they are reprocessed. ([#524](https://github.com/schmitech/orbit/pull/524))
@@ -26,6 +20,8 @@
   - **May need action:** check these settings in your own adapters. With `semantic`, `chunk_size` and `chunk_overlap` count sentences, not characters. With `fixed`, `semantic` or `token`, uploads fail if the overlap isn't smaller than the chunk size.
 - **Claude costs wrong for current models**: Opus, Sonnet, Haiku and Fable now use Anthropic's published rates. Costs already recorded don't change. Haiku 5.5 prompts over 100,000 tokens cost more than shown.
   - **May need action:** if you keep your own `pricing.yaml`, copy the `claude-*` entries from `config/pricing.yaml`. Budgets then follow the new rates, and Fable sessions start to count toward them.
+- **OpenAI realtime voice stopped before the answer**: with a `grounding_adapter`, the assistant could say something like "Let me check the official fee" and then go silent. It now goes on to give the answer.
+  - **Interruptions**: pressing interrupt during a lookup now also stops the answer that would have followed.
 
 ## [2.5.3] - 2026-12-30
 
