@@ -341,7 +341,7 @@ Checked on January 1, 2027, with ORBIT's own `TLS_CIPHERS`. `0x11EC` is X25519ML
 | Python 3.12 virtual environment on macOS | 3.6.3 | Build defaults | `0x11EC` |
 | Same | 3.6.3 | `X25519MLKEM768:X25519` | `0x11EC` |
 | Same | 3.6.3 | `X25519` | `0x001D` |
-| Docker image `schmitech/orbit`, built from the v2.5.4 release | 3.5.10 | Image defaults | `0x11EC` |
+| Docker image `schmitech/orbit`, built from the v2.5.5 release | 3.5.10 | Image defaults | `0x11EC` |
 | Docker flavor images `orbit-ollama`, `orbit-openai`, `orbit-gemini`, `orbit-openrouter`, `orbit-cohere` and `orbit-llamacpp` | 3.5.10 | Image defaults | `0x11EC` |
 
 These are in-memory handshakes where client and server share one OpenSSL runtime. A running ORBIT server was also checked over HTTPS in the macOS environment: it negotiated X25519MLKEM768 with `openssl s_client`, and still accepted X25519-only and TLS 1.2 clients.

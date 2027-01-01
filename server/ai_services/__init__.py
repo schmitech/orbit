@@ -102,7 +102,7 @@ try:
 except ImportError:
     pass
 
-__version__ = "2.5.4"
+__version__ = "2.5.5"
 
 __all__ = [
     # Core base classes
