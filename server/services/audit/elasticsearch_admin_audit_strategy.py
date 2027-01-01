@@ -13,10 +13,12 @@ from typing import Any, ClassVar, Optional
 
 from elasticsearch import AsyncElasticsearch
 from elasticsearch.exceptions import ApiError
+from utils.tls_utils import CertificateConfigurationError, certificate_error, elasticsearch_tls_options
 
 from .admin_audit_storage_strategy import AdminAuditRecord, AdminAuditStorageStrategy
 from .elasticsearch_audit_strategy import (
     CLIENT_KEYWORD_MAPPING,
+    CONNECTION_TIMEOUT,
     IP_MAPPING,
     extract_client_ip,
     update_field_mappings,
@@ -73,24 +75,28 @@ class ElasticsearchAdminAuditStrategy(AdminAuditStorageStrategy):
             self._es_client = AsyncElasticsearch(
                 es_config["node"],
                 basic_auth=(username, password),
-                verify_certs=False,
-                ssl_show_warn=False,
+                **elasticsearch_tls_options(es_config),
                 request_timeout=30,
                 retry_on_timeout=True,
                 max_retries=3,
                 http_compress=True,
             )
 
-            await asyncio.wait_for(self._es_client.ping(), timeout=5.0)
-            logger.debug("Connected to Elasticsearch for admin audit storage")
-
+            # The first request in _setup_index is also the connection test
             await self._setup_index()
+            logger.debug("Connected to Elasticsearch for admin audit storage")
             self._initialized = True
 
+        except CertificateConfigurationError:
+            raise
         except asyncio.TimeoutError:
             logger.error("Elasticsearch connection timeout (admin audit)")
             self._es_client = None
-        except Exception as e:  # noqa: BLE001 - elasticsearch client boundary; connection failure must fail safe
+        except Exception as e:
+            untrusted = certificate_error(e, 'internal_services.elasticsearch', 'node')
+            if untrusted:
+                await self.close()
+                raise untrusted from e
             logger.error(f"Failed to connect to Elasticsearch for admin audit: {e}")
             self._es_client = None
 
@@ -98,7 +104,9 @@ class ElasticsearchAdminAuditStrategy(AdminAuditStorageStrategy):
         if not self._es_client:
             return
         try:
-            exists = await self._es_client.indices.exists(index=self._index_name)
+            exists = await asyncio.wait_for(
+                self._es_client.indices.exists(index=self._index_name), timeout=CONNECTION_TIMEOUT
+            )
             if exists:
                 logger.debug(f"Using existing admin audit index: {self._index_name}")
                 await update_field_mappings(self._es_client, self._index_name, self._CLIENT_FIELD_MAPPINGS)

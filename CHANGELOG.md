@@ -5,6 +5,15 @@
 ### Improvements
 - **Post-quantum key exchange documented and tested**: HTTPS connections can already use hybrid post-quantum key exchange (X25519MLKEM768) when the server's OpenSSL and the client both support it, normally OpenSSL 3.5 or later. ORBIT now logs its OpenSSL version when HTTPS starts, and the docs explain how to check what is really negotiated. Connection behavior doesn't change. [Post-quantum key exchange](docs/server.md#post-quantum-key-exchange)
 
+### Security
+- **Internal Elasticsearch certificates are now checked**: ORBIT accepted any certificate from the Elasticsearch used for logging and audit, so anyone able to intercept the connection could read the password and the audit records. [Certificates for internal Elasticsearch and Redis](docs/server.md#certificates-for-internal-elasticsearch-and-redis)
+  - **May need action:** if your Elasticsearch uses a private or self-signed certificate, set `internal_services.elasticsearch.ca_certs` before upgrading. If audit is stored there and the certificate isn't accepted, ORBIT doesn't start. `verify_certs: false` accepts any certificate, as before.
+  - **May need action:** `verify_certs`, and `use_ssl` for Redis, must be true or false. A typo, or an environment variable that is empty or not set, stops ORBIT from starting even if the service is disabled.
+
+### Bug Fixes
+- **Redis cache never connected with `use_ssl: true`**: it now connects over TLS and checks the server's certificate. For a private or self-signed certificate, set `internal_services.redis.ca_certs`.
+  - **May need action:** ORBIT clears its cache keys at startup by default, including general patterns such as `session:*` and `cache:*`. If other applications use the same Redis database, give ORBIT its own `db` or set `internal_services.cache.clear_cache_on_startup: false` before upgrading.
+
 ## [2.5.4] - 2026-12-31
 
 ### Improvements

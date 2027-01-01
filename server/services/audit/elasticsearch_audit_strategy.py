@@ -14,9 +14,13 @@ from typing import Any, Optional
 from elasticsearch import AsyncElasticsearch
 from elasticsearch.exceptions import ApiError
 
+from utils.tls_utils import CertificateConfigurationError, certificate_error, elasticsearch_tls_options
+
 from .audit_storage_strategy import AuditStorageStrategy, AuditRecord, compress_text, decompress_text
 
 logger = logging.getLogger(__name__)
+
+CONNECTION_TIMEOUT = 5.0  # seconds to wait for the first response at startup
 
 # `ignore_above` counts characters, while Elasticsearch rejects the whole
 # document when a keyword exceeds 32766 UTF-8 bytes, so the limit allows for 4
@@ -124,8 +128,7 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             # Create Elasticsearch client with ES 9.0.2 options.
             client_kwargs = {
                 "basic_auth": (username, password),
-                "verify_certs": False,
-                "ssl_show_warn": False,
+                **elasticsearch_tls_options(es_config),
                 "request_timeout": 30,
                 "retry_on_timeout": True,
                 "max_retries": 3,
@@ -137,19 +140,22 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
                 **client_kwargs
             )
 
-            # Test connection
-            await asyncio.wait_for(self._es_client.ping(), timeout=5.0)
-            logger.debug("Connected to Elasticsearch for audit storage")
-
-            # Setup index
+            # Setup index. Its first request is also the connection test.
             await self._setup_index()
+            logger.debug("Connected to Elasticsearch for audit storage")
 
             self._initialized = True
 
+        except CertificateConfigurationError:
+            raise
         except asyncio.TimeoutError:
             logger.error("Elasticsearch connection timeout")
             self._es_client = None
-        except Exception as e:  # noqa: BLE001 - elasticsearch client boundary; unstable third-party exception hierarchy
+        except Exception as e:
+            untrusted = certificate_error(e, 'internal_services.elasticsearch', 'node')
+            if untrusted:
+                await self.close()
+                raise untrusted from e
             logger.error(f"Failed to connect to Elasticsearch: {e}")
             self._es_client = None
 
@@ -159,7 +165,9 @@ class ElasticsearchAuditStrategy(AuditStorageStrategy):
             return
 
         try:
-            index_exists = await self._es_client.indices.exists(index=self._index_name)
+            index_exists = await asyncio.wait_for(
+                self._es_client.indices.exists(index=self._index_name), timeout=CONNECTION_TIMEOUT
+            )
             if not index_exists:
                 logger.debug(f"Creating audit index: {self._index_name}")
                 await self._es_client.indices.create(

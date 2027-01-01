@@ -380,6 +380,9 @@ _SECURITY_FLAGS = (
     'security.throttling.enabled',
     'internal_services.audit.enabled',
     'internal_services.audit.admin_events.enabled',
+    'internal_services.elasticsearch.verify_certs',
+    'internal_services.redis.use_ssl',
+    'internal_services.redis.verify_certs',
 )
 _TRUE_VALUES = ('true', 'yes', 'y', '1', 'on')
 _FALSE_VALUES = ('false', 'no', 'n', '0', 'off')

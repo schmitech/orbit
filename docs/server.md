@@ -14,6 +14,7 @@ This guide covers installing, running, configuring, and operating an ORBIT serve
 - [Configuration Management](#configuration-management)
 - [API Endpoints](#api-endpoints)
 - [HTTPS Configuration](#https-configuration)
+- [Certificates for Internal Elasticsearch and Redis](#certificates-for-internal-elasticsearch-and-redis)
 - [System Prompt Storage](#system-prompt-storage)
 - [Logging](#logging)
 - [Production Deployment](#production-deployment)
@@ -978,6 +979,48 @@ Certificate renewal via `certbot renew` (or the systemd timer, if already schedu
 
 ---
 
+## Certificates for Internal Elasticsearch and Redis
+
+ORBIT checks the server's certificate when it connects over TLS to the Elasticsearch used for logging and audit, and to the Redis used for caching. These settings are under `internal_services` in `config.yaml`:
+
+```yaml
+internal_services:
+  elasticsearch:
+    node: "https://elastic.example.com:9200"
+    verify_certs: true               # default
+    ca_certs: "/path/to/ca.pem"      # only for a private or self-signed certificate
+  redis:
+    use_ssl: true                    # default: false
+    verify_certs: true               # default
+    ca_certs: "/path/to/ca.pem"
+```
+
+- **Private or self-signed certificate**: set `ca_certs` to a PEM file with the CA's certificate, or with the self-signed certificate itself. Elasticsearch may need this even if the operating system trusts your CA, because its client uses its own CA list.
+- **`verify_certs: false`** accepts any certificate, so anyone able to intercept the connection can read it, including the password. ORBIT logs a warning at every startup. Use it only for testing.
+- **Unencrypted connections** (`http` nodes, or `use_ssl: false`) work as before. Certificate settings have no effect on them.
+
+### When a Certificate Isn't Accepted
+
+The error names the cause: an untrusted CA, an expired certificate, a certificate for a different host, or a CA file that is missing, unreadable or not valid PEM. What happens next depends on the service:
+
+| Service | Result |
+| :--- | :--- |
+| Audit stored in Elasticsearch | **ORBIT doesn't start**, because it would otherwise run without an audit trail |
+| Elasticsearch logging only | ORBIT starts without Elasticsearch logging |
+| Redis | ORBIT starts without the Redis cache |
+
+Other connection problems, such as a server that is down, don't stop ORBIT from starting. The check runs at startup: if a certificate expires while ORBIT is running, later audit writes fail and are only logged, so monitor the expiry date.
+
+With `performance.workers` above 1, ORBIT exits with code 0 after refusing to start, instead of 3. A process manager that restarts or alerts only on failure, such as systemd with `Restart=on-failure`, treats that as a normal stop.
+
+### Before Upgrading
+
+- **Elasticsearch with a private or self-signed certificate**: set `ca_certs` first. Earlier versions accepted any certificate.
+- **Redis with `use_ssl: true`**: earlier versions couldn't connect and ran without the cache. Once it connects, ORBIT deletes keys matching `prompt:*`, `session:*`, `thread:*`, `thread_dataset:*`, `rate_limit:*`, `cache:*`, `qcache:*` and `temp:*` in the configured `db` at every startup. If other applications or ORBIT instances use that database, give ORBIT its own `db`, or set `internal_services.cache.clear_cache_on_startup: false`.
+- **Invalid values stop startup, even if the service is disabled.** `verify_certs` and `use_ssl` must be true or false. A typo, or an environment variable that is empty or not set, is rejected. A missing or null setting uses its default.
+
+---
+
 ## System Prompt Storage
 
 This feature allows you to create, manage, and associate system prompts with API keys. When a client uses an API key, the server automatically uses the associated system prompt to guide the LLM's responses.
@@ -1135,6 +1178,7 @@ The application implements a dual logging system:
    - Enabled/disabled via `elasticsearch.enabled` in config
    - Requires valid credentials in `.env`
    - Falls back to filesystem-only logging if Elasticsearch is unavailable
+   - Checks the server's certificate on `https` nodes. See [Certificates for Internal Elasticsearch and Redis](#certificates-for-internal-elasticsearch-and-redis)
 
 Example log entry:
 ```json

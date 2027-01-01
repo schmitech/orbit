@@ -13,6 +13,7 @@ import threading
 from typing import Any, Optional
 
 import redis.asyncio as redis
+from utils.tls_utils import certificate_error, resolve_tls_verification
 
 from .base import CacheProvider, CircuitBreaker, is_cache_master_enabled
 
@@ -103,7 +104,9 @@ class RedisCacheProvider(CacheProvider):
             str(redis_config.get('port', 6379)),
             str(redis_config.get('db', 0)),
             redis_config.get('username', ''),
-            str(redis_config.get('use_ssl', False))
+            str(redis_config.get('use_ssl', False)),
+            str(redis_config.get('verify_certs', True)),
+            repr(redis_config.get('ca_certs'))  # repr: a file named "None" isn't the same as no file
         ]
 
         key_string = '|'.join(key_parts)
@@ -212,9 +215,10 @@ class RedisCacheProvider(CacheProvider):
             pool_kwargs['password'] = password
 
         if use_ssl:
-            pool_kwargs['ssl'] = True
-            pool_kwargs['ssl_cert_reqs'] = None
-            pool_kwargs['ssl_ca_certs'] = None  # Don't verify SSL cert for Redis Cloud
+            verify, ca_certs = resolve_tls_verification(self.redis_config, 'internal_services.redis')
+            pool_kwargs['connection_class'] = redis.SSLConnection
+            pool_kwargs['ssl_cert_reqs'] = 'required' if verify else 'none'
+            pool_kwargs['ssl_ca_certs'] = ca_certs
 
         try:
             connection_pool = redis.ConnectionPool(**pool_kwargs)
@@ -272,7 +276,8 @@ class RedisCacheProvider(CacheProvider):
             return True
 
         except Exception as e:  # noqa: BLE001 - redis-py's error surface (network + RedisError) isn't fully captured by one type; feeds circuit breaker
-            logger.error(f"Failed to initialize Redis: {e!s}")
+            reason = certificate_error(e, 'internal_services.redis', 'host') or e
+            logger.error(f"Failed to initialize Redis: {reason!s}")
             self.enabled = False
             self.client = None
             self.initialized = False

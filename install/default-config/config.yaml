@@ -508,6 +508,8 @@ internal_services:
     index: 'orbit'
     username: ${INTERNAL_SERVICES_ELASTICSEARCH_USERNAME}
     password: ${INTERNAL_SERVICES_ELASTICSEARCH_PASSWORD}
+    verify_certs: true  # Check the server's certificate (https nodes). false accepts any certificate (insecure)
+    # ca_certs: "/path/to/ca.pem"  # CA file for a private or self-signed certificate
 
   # Audit trail storage configuration
   # Stores conversation audit logs for compliance and analytics
@@ -593,6 +595,8 @@ internal_services:
     username: ${INTERNAL_SERVICES_REDIS_USERNAME}
     password: ${INTERNAL_SERVICES_REDIS_PASSWORD}
     use_ssl: false
+    verify_certs: true  # Check the server's certificate when use_ssl is true. false accepts any (insecure)
+    # ca_certs: "/path/to/ca.pem"  # CA file for a private or self-signed certificate
     ttl: 3600  # 1 hour, matching temp_key_expiry
     # Connection pool settings
     max_connections: 20

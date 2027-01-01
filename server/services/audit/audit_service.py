@@ -25,6 +25,7 @@ from .mongodb_admin_audit_strategy import MongoDBAdminAuditStrategy
 from .postgres_admin_audit_strategy import PostgresAdminAuditStrategy
 from .elasticsearch_admin_audit_strategy import ElasticsearchAdminAuditStrategy
 from utils.text_utils import mask_api_key
+from utils.tls_utils import CertificateConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +189,8 @@ class AuditService:
             else:
                 logger.warning(f"Audit strategy {self._strategy.backend_name} failed to initialize")
 
+        except CertificateConfigurationError:
+            raise  # must stop startup: running on would silently drop the audit trail
         except Exception as e:  # noqa: BLE001 - pluggable audit backend init must not fail app startup
             logger.error(f"Failed to initialize audit service: {e}")
             # Don't fail the application if audit service fails
@@ -215,6 +218,9 @@ class AuditService:
                     logger.warning(
                         f"Admin audit strategy {self._admin_strategy.backend_name} failed to initialize"
                     )
+            except CertificateConfigurationError:
+                await self.close()
+                raise
             except Exception as e:  # noqa: BLE001 - pluggable audit backend init must not fail app startup
                 logger.error(f"Failed to initialize admin audit storage: {e}")
                 self._admin_strategy = None

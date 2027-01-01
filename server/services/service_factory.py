@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from utils import is_true_value
+from utils.tls_utils import CertificateConfigurationError
 
 from ai_services.registry import register_all_services
 
@@ -691,6 +692,8 @@ class ServiceFactory:
 
             logger.info(f"Audit Service initialized with {app.state.audit_service.backend_name} backend")
 
+        except CertificateConfigurationError:
+            raise  # a configuration error, not an outage: don't run without the audit trail
         except Exception as e:  # noqa: BLE001 - audit service init must not crash startup; degrades to service disabled
             logger.warning(f"Failed to initialize Audit Service: {e!s}")
             # Don't fail startup if audit service fails

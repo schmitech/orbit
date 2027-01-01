@@ -14,6 +14,7 @@ from elasticsearch import AsyncElasticsearch
 from elasticsearch.exceptions import ApiError
 
 from utils.text_utils import mask_api_key
+from utils.tls_utils import certificate_error, elasticsearch_tls_options
 
 # Configure basic logging
 logging.basicConfig(
@@ -64,7 +65,6 @@ class LoggerService:
         # Validate we have valid credentials
         if not username or not password:
             logger.warning("Elasticsearch credentials not found in environment variables")
-            self.config["internal_services"]["elasticsearch"]["enabled"] = False
             return
 
         try:
@@ -72,8 +72,7 @@ class LoggerService:
             # Updated for Elasticsearch 9.0.2 compatibility
             client_kwargs = {
                 "basic_auth": (username, password),
-                "verify_certs": False,
-                "ssl_show_warn": False,
+                **elasticsearch_tls_options(es_config),
                 "request_timeout": 30,
                 "retry_on_timeout": True,
                 "max_retries": 3,
@@ -86,17 +85,21 @@ class LoggerService:
             )
             
             # Ensure connection is reachable
-            await asyncio.wait_for(self.es_client.ping(), timeout=5.0)
-            logger.info("Successfully connected to Elasticsearch using basic authentication")
+            cluster_info = await asyncio.wait_for(self.es_client.info(), timeout=5.0)
+            logger.info(
+                f"Successfully connected to Elasticsearch cluster {cluster_info['cluster_name']} "
+                "using basic authentication"
+            )
             await self._setup_elasticsearch_index()
         except asyncio.TimeoutError:
             logger.error("Elasticsearch connection timeout", exc_info=True)
-            self.config["internal_services"]["elasticsearch"]["enabled"] = False
             self.es_client = None
         except Exception as e:
-            logger.error(f"Failed to connect to Elasticsearch: {e}", exc_info=True)
+            reason = certificate_error(e, 'internal_services.elasticsearch', 'node') or e
+            logger.error(f"Failed to connect to Elasticsearch: {reason}", exc_info=True)
             logger.info("Continuing without Elasticsearch logging...")
-            self.config["internal_services"]["elasticsearch"]["enabled"] = False
+            if self.es_client:
+                await self.es_client.close()
             self.es_client = None
 
     async def _setup_elasticsearch_index(self) -> None:
@@ -106,10 +109,6 @@ class LoggerService:
 
         index_name = self.config["internal_services"]["elasticsearch"]["index"]
         try:
-            # First check if we can connect to the cluster
-            cluster_info = await self.es_client.info()
-            logger.info(f"Connected to Elasticsearch cluster: {cluster_info['cluster_name']}")
-            
             # Check if index exists
             try:
                 index_exists = await self.es_client.indices.exists(index=index_name)
@@ -163,7 +162,6 @@ class LoggerService:
                 raise
         except Exception as e:
             logger.error(f"Failed to setup Elasticsearch index: {e!s}", exc_info=True)
-            self.config["internal_services"]["elasticsearch"]["enabled"] = False
             self.es_client = None
 
     def _format_ip_address(self, ip: Optional[Union[str, list[str]]]) -> IPMetadata:
