@@ -22,7 +22,7 @@ REQUIRED_FIELDS = ["type", "datasource", "adapter", "implementation"]
 KNOWN_TYPES = {
     "retriever", "passthrough", "web-search", "document_generation", "image_generation",
     "video_generation", "audio_generation", "openai_realtime", "openai_realtime_translation",
-    "gemini_live", "mcp_agent", "fetch", "decision_model",
+    "gemini_live", "qwen_live", "mcp_agent", "fetch", "decision_model",
 }
 
 KNOWN_DATASOURCES = {
@@ -58,7 +58,7 @@ def safe_load_bounded(text: str) -> Any:
 
 # Types that skip the inference-provider requirement (steps/_utils.py:29-34).
 NO_INFERENCE_PROVIDER_TYPES = {
-    "fetch", "openai_realtime", "openai_realtime_translation", "gemini_live", "decision_model",
+    "fetch", "openai_realtime", "openai_realtime_translation", "gemini_live", "qwen_live", "decision_model",
 }
 
 

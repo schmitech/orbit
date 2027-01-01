@@ -15,6 +15,7 @@ Available providers:
     - XAIAudioService: xAI Grok speech-to-text
     - SupertonicAudioService: Supertonic TTS (local, high-quality neural TTS)
     - OpenRouterAudioService: OpenRouter speech-to-text and text-to-speech
+    - QwenAudioService: Qwen Cloud speech-to-text and text-to-speech
 """
 
 import logging
@@ -37,6 +38,7 @@ _implementations = [
     ('xai_audio_service', 'XAIAudioService'),
     ('supertonic_audio_service', 'SupertonicAudioService'),
     ('openrouter_audio_service', 'OpenRouterAudioService'),
+    ('qwen_audio_service', 'QwenAudioService'),
 ]
 
 for module_name, class_name in _implementations:

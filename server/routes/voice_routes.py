@@ -15,6 +15,7 @@ Handler selection is automatic based on adapter type:
 - type: "openai_realtime" -> OpenAIRealtimeWebSocketHandler
 - type: "openai_realtime_translation" -> OpenAIRealtimeTranslationWebSocketHandler
 - type: "gemini_live" -> GeminiLiveWebSocketHandler
+- type: "qwen_live" -> QwenLiveWebSocketHandler
 """
 
 import logging
@@ -377,6 +378,32 @@ async def _handle_voice_websocket(
                 audit_service=audit_service,
                 pricing_service=pricing_service,
             )
+        elif adapter_type == 'qwen_live':
+            from services.chat_handlers.qwen_live_websocket_handler import (
+                QwenLiveWebSocketHandler,
+            )
+            prompt_service = getattr(websocket.app.state, 'prompt_service', None)
+            clock_service = getattr(websocket.app.state, 'clock_service', None)
+            chat_history_service = getattr(websocket.app.state, 'chat_history_service', None)
+            audit_service = getattr(websocket.app.state, 'audit_service', None)
+            pricing_service = getattr(websocket.app.state, 'pricing_service', None)
+
+            handler = QwenLiveWebSocketHandler(
+                websocket=websocket,
+                adapter_name=adapter_name,
+                adapter_config=adapter_config,
+                config=config,
+                session_id=session_id,
+                user_id=user_id,
+                prompt_service=prompt_service,
+                system_prompt_id=system_prompt_id,
+                clock_service=clock_service,
+                adapter_manager=chat_service.context_builder.adapter_manager,
+                api_key=api_key,
+                chat_history_service=chat_history_service,
+                audit_service=audit_service,
+                pricing_service=pricing_service,
+            )
         else:
             # validate_adapter() already restricts this endpoint to
             # REALTIME_STS_ADAPTER_TYPES, so this should be unreachable.
@@ -520,7 +547,7 @@ async def voice_status(request: Request):
             capabilities = adapter_config.get('capabilities', {})
             if capabilities.get('supports_realtime_audio', False):
                 adapter_type = adapter_config.get('type', 'passthrough')
-                is_full_duplex = adapter_type in ('openai_realtime', 'openai_realtime_translation', 'gemini_live')
+                is_full_duplex = adapter_type in REALTIME_STS_ADAPTER_TYPES
 
                 adapter_info = {
                     "name": adapter_name,
@@ -542,6 +569,10 @@ async def voice_status(request: Request):
                     adapter_info["mode"] = "gemini_live"
                     rcfg = (adapter_config.get('config') or {})
                     adapter_info["realtime_model"] = rcfg.get('realtime_model', 'gemini-3.1-flash-live-preview')
+                elif adapter_type == 'qwen_live':
+                    adapter_info["mode"] = "qwen_live"
+                    rcfg = (adapter_config.get('config') or {})
+                    adapter_info["realtime_model"] = rcfg.get('realtime_model', 'qwen-audio-4-live')
                 else:
                     # /ws/voice only serves REALTIME_STS_ADAPTER_TYPES (see validate_adapter);
                     # an adapter with supports_realtime_audio: true outside that set is

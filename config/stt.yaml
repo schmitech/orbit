@@ -2,7 +2,7 @@
 # Global STT settings and provider-specific configurations
 
 stt:
-  provider: "openrouter"       # Global default STT provider: whisper, openai, google, gemini, xai, ollama, openrouter
+  provider: "openrouter"       # Global default STT provider: whisper, openai, google, gemini, xai, ollama, openrouter, qwen
   enabled: true             # Global STT enable/disable
 
 # STT Provider-specific configurations
@@ -250,6 +250,27 @@ stt_providers:
     stt_model: "openai/whisper-large-v3"  # Any OpenRouter-hosted transcription model
     language: null            # Optional ISO-639-1 code, e.g. "en"; null = auto-detect
     response_format: null     # null (json, default) or "verbose_json" (OpenAI-compatible providers only)
+    # Timeout configuration
+    timeout:
+      connect: 15000   # 15 seconds
+      total: 90000     # 90 seconds
+    # Retry configuration
+    retry:
+      enabled: true
+      max_retries: 3
+      initial_wait_ms: 1000
+      max_wait_ms: 30000
+      exponential_base: 2
+
+  qwen:
+    # Qwen Cloud (Alibaba) - https://docs.qwencloud.com
+    enabled: false
+    api_key: ${DASHSCOPE_API_KEY}
+    # API keys are region-specific: use the host of the region your key belongs to
+    api_base: "https://ap-southeast-1.maas.qwencloudapi.com/api/v1"
+    # Up to 5 minutes and about 7.5 MB per file
+    stt_model: "qwen-audio-4-asr"
+    stt_language: null             # Optional language code, e.g. "en"; null = auto-detect
     # Timeout configuration
     timeout:
       connect: 15000   # 15 seconds

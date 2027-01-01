@@ -107,4 +107,5 @@ _required_packages = {
     'AnthropicAudioService': 'anthropic',
     'CohereAudioService': 'cohere',
     'XAIAudioService': 'httpx',
+    'QwenAudioService': 'httpx',
 }

@@ -132,6 +132,23 @@ Demo adapters: `gemini-live-voice-chat` (ungrounded, `config/adapters/audio.yaml
 
 ---
 
+## Qwen Live Provider
+
+`QwenLiveWebSocketHandler` (`server/services/chat_handlers/qwen_live_websocket_handler.py`) serves adapter `type: "qwen_live"` with the same client protocol and the same `grounding_adapter` settings. It needs `DASHSCOPE_API_KEY`. Keys are region-specific, so set `realtime_url` if yours is not from Singapore.
+
+Qwen Live sends no event when a reply starts, ends or is interrupted, and has no event to cancel one. ORBIT fills the gaps:
+
+- **End of a reply**: `done` is sent, and the turn saved, after `turn_end_silence_ms` (default 1500) without output. Raise it if long pauses split one reply in two. If the user spoke over a reply and output then resumes after a gap, that starts a new turn at once.
+- **The user's words**: `transcription` is sent once, just before `done`, because Qwen can deliver the end of a question after the reply has started.
+- **Talking over a reply**: Qwen decides whether to stop speaking. ORBIT sends no `interrupted` message, so audio the client has already received still plays. What the user said is saved with the next turn.
+- **Client `interrupt`**: ORBIT stops playback and drops the rest of that reply. Qwen is not told, so its own context still contains the full reply.
+
+Sessions are billed per second, not per token, and are priced from `pricing.media.qwen`.
+
+Demo adapter: `qwen-live-voice-chat` (`config/adapters/audio.yaml`), disabled by default.
+
+---
+
 ## Intent Retriever Grounding
 
 Intent retrievers return a structured `formatted_data` payload alongside

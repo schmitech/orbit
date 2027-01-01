@@ -15,9 +15,10 @@ import logging
 import os
 from typing import Any, Optional
 
-import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
+
 from services.chat_handlers.base_realtime_websocket_handler import BaseRealtimeWebSocketHandler
+from services.chat_handlers.base_realtime_websocket_handler import resample_pcm16 as _resample_pcm16
 from services.chat_handlers.realtime_grounding import (
     build_tool_schema,
     execute_grounding_lookup,
@@ -51,20 +52,6 @@ def _resolve_gemini_api_key(config: dict[str, Any]) -> Optional[str]:
     if raw:
         return str(raw)
     return None
-
-
-def _resample_pcm16(data: bytes, src_rate: int, dst_rate: int) -> bytes:
-    """Linear-interpolation resample of little-endian PCM16 mono audio."""
-    if src_rate == dst_rate or not data:
-        return data
-    samples = np.frombuffer(data, dtype="<i2")
-    if samples.size == 0:
-        return data
-    duration = samples.size / float(src_rate)
-    dst_count = max(1, int(round(duration * dst_rate)))
-    src_index = np.linspace(0, samples.size - 1, num=dst_count)
-    resampled = np.interp(src_index, np.arange(samples.size), samples.astype(np.float64))
-    return resampled.astype("<i2").tobytes()
 
 
 class GeminiLiveWebSocketHandler(BaseRealtimeWebSocketHandler):

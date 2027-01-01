@@ -4,9 +4,10 @@ Minimal browser client for ORBIT's real-time speech-to-speech (STS) adapters: mi
 
 - **`open-ai-real-time-voice-chat`** → [OpenAI Realtime API](https://developers.openai.com/api/docs/guides/realtime)
 - **`gemini-live-voice-chat`** → [Gemini Live API](https://ai.google.dev/gemini-api/docs/live-api)
+- **`qwen-live-voice-chat`** → [Qwen Live](https://docs.qwencloud.com/developer-guides/speech/qwen-audio-live)
 - **`open-ai-real-time-translation`** → OpenAI Realtime speech-to-speech translation
 
-All three (and any future STS adapter) are defined in `config/adapters/audio.yaml`.
+All of these (and any future STS adapter) are defined in `config/adapters/audio.yaml`.
 
 - Uses **PCM16 mono 24 kHz** base64 chunks on the wire both ways — the server resamples to whatever the active provider actually needs.
 - **API key is optional** if your ORBIT adapter does not require `api_key` on the WebSocket.
@@ -16,7 +17,7 @@ All three (and any future STS adapter) are defined in `config/adapters/audio.yam
 1. ORBIT server running.
 2. `config/adapters.yaml` imports **`adapters/audio.yaml`**.
 3. Your chosen adapter (e.g. `open-ai-real-time-voice-chat` or `gemini-live-voice-chat`) enabled in `audio.yaml`.
-4. The matching provider credential set for the ORBIT server process — **`OPENAI_API_KEY`** for OpenAI Realtime adapters, **`GOOGLE_API_KEY`** (or `GEMINI_API_KEY`) for Gemini Live.
+4. The matching provider credential set for the ORBIT server process — **`OPENAI_API_KEY`** for OpenAI Realtime adapters, **`GOOGLE_API_KEY`** (or `GEMINI_API_KEY`) for Gemini Live, **`DASHSCOPE_API_KEY`** for Qwen Live.
 
 ## Quick start
 

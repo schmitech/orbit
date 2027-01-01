@@ -17,7 +17,7 @@ from enum import Enum
 from utils.config_utils import is_true_value
 
 # Adapter types that never call the main inference LLM — each has its own
-# dedicated pipeline step (or, for 'fetch'/'openai_realtime'/'gemini_live', bypasses it entirely).
+# dedicated pipeline step (or, for 'fetch' and the realtime voice types, bypasses it entirely).
 # Canonical home for this set; inference.pipeline.steps._utils re-exports it.
 NO_LLM_ADAPTER_TYPES = frozenset({
     'image_generation',
@@ -29,6 +29,7 @@ NO_LLM_ADAPTER_TYPES = frozenset({
     'openai_realtime',
     'openai_realtime_translation',
     'gemini_live',
+    'qwen_live',
     'decision_model',
 })
 
@@ -41,6 +42,7 @@ NO_INFERENCE_PROVIDER_ADAPTER_TYPES = frozenset({
     'openai_realtime',
     'openai_realtime_translation',
     'gemini_live',
+    'qwen_live',
     'decision_model',
 })
 
@@ -51,7 +53,7 @@ REWRITABLE_GENERATION_ADAPTER_TYPES = frozenset({
 })
 
 # Full-duplex speech-to-speech adapter types: the only ones /ws/voice serves.
-REALTIME_STS_ADAPTER_TYPES = ('openai_realtime', 'openai_realtime_translation', 'gemini_live')
+REALTIME_STS_ADAPTER_TYPES = ('openai_realtime', 'openai_realtime_translation', 'gemini_live', 'qwen_live')
 
 
 def adapter_requires_api_key(adapter_config: Optional[dict[str, Any]]) -> bool:

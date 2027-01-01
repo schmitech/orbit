@@ -1,9 +1,9 @@
 # Audio Adapters
 # Audio file transcription, regular (request/response) voice chat with STT/TTS,
-# and real-time speech-to-speech (STS) providers (OpenAI Realtime, Gemini Live).
+# and real-time speech-to-speech (STS) providers (OpenAI Realtime, Gemini Live, Qwen Live).
 #
 # Real-time STS adapters (type: openai_realtime / openai_realtime_translation /
-# gemini_live) are served over the WebSocket endpoint in server/routes/voice_routes.py
+# gemini_live / qwen_live) are served over the WebSocket endpoint in server/routes/voice_routes.py
 # and speak directly, with no discrete STT -> LLM -> TTS round trip. All other
 # adapters here are regular request/response voice: submit audio_input to the
 # normal chat completions endpoint and get an audio reply back.
@@ -495,6 +495,43 @@ adapters:
       # Automatic activity detection (VAD / turn detection)
       vad_prefix_padding_ms: 300
       vad_silence_duration_ms: 1000
+
+  # Qwen Live (WebSocket) — full-duplex speech-to-speech.
+  # Requires DASHSCOPE_API_KEY. Test: ws://<host>:<port>/ws/voice/qwen-live-voice-chat
+  # Same client protocol as real-time-voice-chat (PCM16 mono 24kHz base64 audio_chunk) —
+  # the server resamples client audio down to the 16kHz Qwen requires.
+  #
+  # Voices: zhixia (default), yunshu, xiaoman, wanfeng, qingyou, poxiao, maiya, wulong,
+  # xuesong, tinglan, xiyu, nanchuan
+  # Docs: https://docs.qwencloud.com/developer-guides/speech/qwen-audio-live
+  - name: "qwen-live-voice-chat"
+    enabled: false
+    type: "qwen_live"
+    datasource: "none"
+    adapter: "conversational"
+    implementation: "implementations.passthrough.conversational.ConversationalImplementation"
+
+    capabilities:
+      supports_threading: false  # Audio/voice adapters do not thread conversations on a retrieved dataset
+      retrieval_behavior: "none"
+      formatting_style: "standard"
+      supports_file_ids: false
+      supports_session_tracking: true
+      requires_api_key_validation: false
+      supports_interruption: true
+      supports_realtime_audio: true
+      requires_api_key: true  # each connection opens a Qwen Live session billed to this server's provider account; refuse keyless callers under api_keys.allow_default
+      optional_parameters:
+        - "session_id"
+        - "user_id"
+
+    config:
+      realtime_model: "qwen-audio-4-live"
+      realtime_voice: "zhixia"
+      # API keys are region-specific: use the host of the region your key belongs to
+      realtime_url: "wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/live"
+      # Qwen sends no end-of-reply event: a reply is complete after this much silence
+      turn_end_silence_ms: 1500
 
   # OpenAI Realtime Translation (WebSocket) — speech-to-speech translation via
   #   wss://api.openai.com/v1/realtime/translations

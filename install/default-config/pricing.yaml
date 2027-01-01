@@ -224,6 +224,12 @@ pricing:
       # defines the unit but does not publish a stable per-unit API price.
       "rerank-*": { unit: "search_units", per_unit: null }
 
+    qwen:
+      # Singapore (ap-southeast-1) rates.
+      "qwen-audio-4-asr": { unit: "audio_seconds", per_unit: 0.00003 }
+      "qwen-audio-4-tts": { unit: "characters", per_unit: 0.00002 }
+      "qwen-audio-4-live": { unit: "audio_seconds", per_unit: 0.00065 }
+
     elevenlabs:
       "*": { unit: "characters", per_unit: 0.00003 }
 

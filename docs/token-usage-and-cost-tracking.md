@@ -538,6 +538,10 @@ Costs tab's totals need no changes to include media spend.
   audio is priced at `audio_input_per_1m`/`audio_output_per_1m`. Thinking tokens
   count as text output.
 
+- Qwen Live bills per second of session. It reports running totals, so the
+  handler keeps the latest `active_seconds` and prices it from
+  `pricing.media.qwen`. Standby time, which ORBIT does not enable, is not counted.
+
 **Not yet covered** (explicit scope reduction, not silently dropped):
 - Cohere and the local vision providers (ollama, ollama_cloud, vllm,
   llama_cpp) — token usage extraction for `vision/*` only reached Anthropic,

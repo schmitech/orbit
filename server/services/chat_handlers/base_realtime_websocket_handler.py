@@ -18,6 +18,7 @@ import logging
 import uuid
 from typing import Any, Optional
 
+import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from inference.pipeline.base import ProcessingContext
 from inference.pipeline.prompt_builder import PromptInstructionBuilder
@@ -25,6 +26,20 @@ from services.chat_handlers.realtime_grounding import resolve_grounding_config
 from starlette.websockets import WebSocketState
 
 logger = logging.getLogger(__name__)
+
+
+def resample_pcm16(data: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """Linear-interpolation resample of little-endian PCM16 mono audio."""
+    if src_rate == dst_rate or not data:
+        return data
+    samples = np.frombuffer(data, dtype="<i2")
+    if samples.size == 0:
+        return data
+    duration = samples.size / float(src_rate)
+    dst_count = max(1, int(round(duration * dst_rate)))
+    src_index = np.linspace(0, samples.size - 1, num=dst_count)
+    resampled = np.interp(src_index, np.arange(samples.size), samples.astype(np.float64))
+    return resampled.astype("<i2").tobytes()
 
 
 class BaseRealtimeWebSocketHandler:
@@ -229,6 +244,15 @@ class BaseRealtimeWebSocketHandler:
                 acc[key] = (acc.get(key) or 0) + value
         acc["total_tokens"] = (acc.get("prompt_tokens") or 0) + (acc.get("completion_tokens") or 0)
 
+    def _set_realtime_media_usage(self, provider: str, model: str, unit: str, quantity: float) -> None:
+        """
+        Record usage for a provider that bills the session by a discrete unit
+        (e.g. seconds) and reports running totals: each call replaces the last.
+        """
+        self._usage_accumulator.update(
+            reported=True, provider=provider, model=model, usage_unit=unit, usage_quantity=quantity,
+        )
+
     def _accumulate_embedding_usage(self, usage_sink: dict[str, Any]) -> None:
         """Add one grounding lookup's embedding usage to the session total."""
         if not usage_sink or not usage_sink.get("reported"):
@@ -285,7 +309,20 @@ class BaseRealtimeWebSocketHandler:
             usage["usage_quantity"] = (audio_prompt_tokens or 0) + (audio_completion_tokens or 0)
             usage["call_type"] = "audio"
 
-        if self.pricing_service and acc.get("reported"):
+        media_unit = acc.get("usage_unit")
+        if media_unit:
+            usage["usage_unit"] = media_unit
+            usage["usage_quantity"] = acc.get("usage_quantity")
+            usage["call_type"] = "audio"
+
+        if self.pricing_service and media_unit:
+            try:
+                estimate = self.pricing_service.estimate_media(provider, model, media_unit, acc.get("usage_quantity"))
+                usage["pricing_source"] = estimate.pricing_source
+                usage["cost_usd"] = estimate.cost_usd
+            except Exception:
+                logger.debug("Pricing estimate failed for realtime voice session", exc_info=True)
+        elif self.pricing_service and acc.get("reported"):
             try:
                 estimate = self.pricing_service.estimate(
                     provider, model, prompt_tokens, completion_tokens,

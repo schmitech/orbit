@@ -2,7 +2,7 @@
 # Global TTS settings and provider-specific configurations
 
 tts:
-  provider: "gemini"    # Global default TTS provider: openai, google, gemini, elevenlabs, ollama, vllm, coqui, openrouter
+  provider: "gemini"    # Global default TTS provider: openai, google, gemini, elevenlabs, ollama, vllm, coqui, openrouter, qwen
   enabled: false             # Global TTS enable/disable
 
   # Content sanitization for TTS
@@ -282,6 +282,34 @@ tts_providers:
     tts_voice: "en_paul_neutral"   # Voice name (model-dependent)
     tts_format: "mp3"              # Output format: mp3, pcm
     tts_speed: 1                   # Speech speed multiplier
+    # Timeout configuration
+    timeout:
+      connect: 15000   # 15 seconds
+      total: 90000     # 90 seconds
+    # Retry configuration
+    retry:
+      enabled: true
+      max_retries: 3
+      initial_wait_ms: 1000
+      max_wait_ms: 30000
+      exponential_base: 2
+
+  qwen:
+    # Qwen Cloud (Alibaba) - https://docs.qwencloud.com
+    enabled: false
+    api_key: ${DASHSCOPE_API_KEY}
+    # API keys are region-specific: use the host of the region your key belongs to
+    api_base: "https://ap-southeast-1.maas.qwencloudapi.com/api/v1"
+    tts_model: "qwen-audio-4-tts"
+    # Voices: https://docs.qwencloud.com/developer-guides/speech/voice-list/qwen-audio-tts
+    # English voices include Ethan_v4, Claire_v4, Beth_v4, Cally_v4, Abby_v4
+    tts_voice: "longanhuan_v4"
+    tts_format: "mp3"              # Output format: mp3, wav, pcm, opus
+    tts_sample_rate: 24000         # 8000, 12000, 16000, 22050, 24000, 44100, 48000 (opus: no 22050 or 44100)
+    tts_speed: 1.0                 # Speech speed multiplier (0.5 to 2.0)
+    tts_language: null             # Optional language or accent code, e.g. "en", "en-gb", "fr"
+    # Voice instructions control tone and emotion (100 characters maximum)
+    # tts_instructions: "Speak in a cheerful and positive tone."
     # Timeout configuration
     timeout:
       connect: 15000   # 15 seconds

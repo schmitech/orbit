@@ -110,11 +110,11 @@ def register_adapters():
         )
     logger.debug("Registered multimodal passthrough adapter")
 
-    # openai_realtime, openai_realtime_translation, gemini_live, mcp_agent, fetch, and
+    # openai_realtime, openai_realtime_translation, gemini_live, qwen_live, mcp_agent, fetch, and
     # web-search each route via their own step; the domain adapter is the same
     # conversational passthrough.
     for _adapter_type in [
-        'openai_realtime', 'openai_realtime_translation', 'gemini_live',
+        'openai_realtime', 'openai_realtime_translation', 'gemini_live', 'qwen_live',
         'mcp_agent', 'fetch', 'web-search',
     ]:
         ADAPTER_REGISTRY.register(
@@ -125,7 +125,7 @@ def register_adapters():
             config={}
         )
     logger.debug(
-        "Registered openai_realtime, openai_realtime_translation, gemini_live, mcp_agent, "
+        "Registered openai_realtime, openai_realtime_translation, gemini_live, qwen_live, mcp_agent, "
         "fetch, and web-search conversational adapters"
     )
 

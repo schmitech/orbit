@@ -15,7 +15,7 @@ Audio services provide:
 Similar to `vision_provider`, you can configure `audio_provider` (or `sound_provider`) in adapters:
 
 ```yaml
-audio_provider: "openai"  # Options: openai, google, gemini, xai (STT only), ollama, elevenlabs
+audio_provider: "openai"  # Options: openai, google, gemini, xai (STT only), ollama, elevenlabs, qwen
 ```
 
 ## Use Cases

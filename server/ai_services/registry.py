@@ -213,6 +213,7 @@ def register_audio_services(config: dict[str, Any] = None) -> None:
         ("xai", "XAIAudioService", "xAI (Grok)"),
         ("supertonic", "SupertonicAudioService", "Supertonic TTS (Local)"),
         ("openrouter", "OpenRouterAudioService", "OpenRouter"),
+        ("qwen", "QwenAudioService", "Qwen Cloud"),
     ]
 
     if config:

@@ -130,6 +130,7 @@ ORBIT comes with a variety of pre-built retriever implementations and domain ada
 | **Real-time Voice** | N/A (WebSocket, `type: openai_realtime`) | `none` | Speech-to-speech via OpenAI's Realtime API, served over the WebSocket endpoint in `server/routes/voice_routes.py`. |
 | | N/A (WebSocket, `type: openai_realtime_translation`) | `none` | Real-time speech-to-speech translation via OpenAI's Realtime API. |
 | | N/A (WebSocket, `type: gemini_live`) | `none` | Speech-to-speech via Gemini Live. |
+| | N/A (WebSocket, `type: qwen_live`) | `none` | Speech-to-speech via Qwen Live. |
 
 ### Domain Adapters
 
@@ -163,9 +164,10 @@ ORBIT comes with a variety of pre-built retriever implementations and domain ada
 | `hybrid-voice-chat-local-audio` | `passthrough` | STT: Whisper (local) · TTS: Coqui (local) | Local audio I/O paired with a cloud LLM for best quality/cost balance. |
 | `open-ai-real-time-voice-chat` | `openai_realtime` | Built into OpenAI Realtime | Real-time speech-to-speech, no discrete STT → LLM → TTS round trip; supports barge-in. |
 | `gemini-live-voice-chat` | `gemini_live` | Built into Gemini Live | Real-time speech-to-speech via Gemini Live; supports barge-in. |
+| `qwen-live-voice-chat` | `qwen_live` | Built into Qwen Live | Real-time speech-to-speech via Qwen Live. Disabled by default. |
 | `open-ai-real-time-translation` | `openai_realtime_translation` | Built into OpenAI Realtime | Stateless real-time speech translation to a `target_language`; no system prompt or VAD. |
 
-Real-time adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`) are tested over `ws://<host>:<port>/ws/voice/<adapter-name>`, not the chat completions endpoint. See `server/routes/voice_routes.py` and [Grounded Real-Time Voice](./grounded-realtime-voice.md) for the WebSocket protocol.
+Real-time adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`, `qwen_live`) are tested over `ws://<host>:<port>/ws/voice/<adapter-name>`, not the chat completions endpoint. See `server/routes/voice_routes.py` and [Grounded Real-Time Voice](./grounded-realtime-voice.md) for the WebSocket protocol.
 
 ## Configuration Examples
 
@@ -265,7 +267,7 @@ This adapter uses `MultimodalImplementation` to retrieve against uploaded files 
 
 ### Example 7: Real-time Voice (speech-to-speech)
 
-Real-time speech-to-speech adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`) speak directly over a WebSocket — no discrete STT → LLM → TTS round trip. They're served by `server/routes/voice_routes.py` rather than the chat completions endpoint. See `config/adapters/audio.yaml` for the full set, including regular request/response voice chat (STT/TTS over the normal chat endpoint) and audio file transcription.
+Real-time speech-to-speech adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`, `qwen_live`) speak directly over a WebSocket — no discrete STT → LLM → TTS round trip. They're served by `server/routes/voice_routes.py` rather than the chat completions endpoint. See `config/adapters/audio.yaml` for the full set, including regular request/response voice chat (STT/TTS over the normal chat endpoint) and audio file transcription.
 
 ```yaml
 - name: "open-ai-real-time-voice-chat"
@@ -319,4 +321,4 @@ For more in-depth information on specific retriever types, see the following gui
 
 -   **[Multimodal Conversational Adapter](./multimodal-conversational-adapter.md)**: A guide to the passthrough/multimodal adapter — conditional file retrieval, vision, and STT/TTS provider hooks.
 
--   **[Grounded Real-Time Voice](./grounded-realtime-voice.md)**: A guide to the real-time speech-to-speech adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`) and how they connect over the WebSocket voice endpoint.
+-   **[Grounded Real-Time Voice](./grounded-realtime-voice.md)**: A guide to the real-time speech-to-speech adapters (`openai_realtime`, `openai_realtime_translation`, `gemini_live`, `qwen_live`) and how they connect over the WebSocket voice endpoint.

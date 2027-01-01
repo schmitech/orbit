@@ -93,8 +93,8 @@ Retrieval works through **intent-based query generation**: a natural-language qu
 
 | Domain | Details | Source |
 | :--- | :--- | :--- |
-| Speech-to-text | Local, on-device transcription, plus cloud providers including OpenAI, Google, Gemini, and OpenRouter | [`config/stt.yaml`](https://github.com/schmitech/orbit/blob/main/config/stt.yaml) |
-| Text-to-speech | Cloud providers (OpenAI, Google, Gemini, ElevenLabs, OpenRouter) and local/self-hosted voice engines | [`config/tts.yaml`](https://github.com/schmitech/orbit/blob/main/config/tts.yaml) |
+| Speech-to-text | Local, on-device transcription, plus cloud providers including OpenAI, Google, Gemini, OpenRouter, and Qwen | [`config/stt.yaml`](https://github.com/schmitech/orbit/blob/main/config/stt.yaml) |
+| Text-to-speech | Cloud providers (OpenAI, Google, Gemini, ElevenLabs, OpenRouter, Qwen) and local/self-hosted voice engines | [`config/tts.yaml`](https://github.com/schmitech/orbit/blob/main/config/tts.yaml) |
 | Audio content sanitization | Non-speech content (like code blocks or tables) is stripped out before text is converted to speech, so spoken responses stay natural | [`config/tts.yaml`](https://github.com/schmitech/orbit/blob/main/config/tts.yaml) (`tts.sanitize_content`) |
 | Image generation | OpenAI, Gemini, xAI, Azure OpenAI (GPT-Image & DALL-E), OpenRouter, and other providers | [`config/image.yaml`](https://github.com/schmitech/orbit/blob/main/config/image.yaml) |
 | Video generation | Gemini, xAI, OpenRouter, and other video-generation providers | [`config/video.yaml`](https://github.com/schmitech/orbit/blob/main/config/video.yaml) |
