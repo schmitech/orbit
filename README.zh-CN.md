@@ -5,7 +5,7 @@
 
   # ORBIT
 
-  <p><a href="README.md" lang="en">English</a> · <strong>简体中文</strong> · <a href="README.es.md" lang="es">Español</a> · <a href="README.fr.md" lang="fr">Français</a></p>
+  <p><a href="README.md" lang="en">English</a> · <strong>简体中文</strong> · <a href="README.es.md" lang="es">Español</a> · <a href="README.fr.md" lang="fr">Français</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.de.md" lang="de">Deutsch</a></p>
 
   **Open Retrieval-Based Inference Toolkit**
 
