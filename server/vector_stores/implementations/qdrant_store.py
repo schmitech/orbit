@@ -3,7 +3,11 @@
 Qdrant store implementation for vector operations.
 """
 
+import asyncio
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, Optional
 
 from ..base.base_vector_store import BaseVectorStore
@@ -11,6 +15,16 @@ from ..base.base_store import StoreConfig, StoreStatus
 from utils.vector_utils import DIMENSION_MISMATCH_PATTERN
 
 logger = logging.getLogger(__name__)
+
+# The Qdrant client is synchronous, so each call runs on a thread. It gets its own
+# pool: asyncio's default pool is shared with LLM calls that can hold every thread
+# for a whole generation.
+_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="orbit-qdrant")
+
+
+async def _run_blocking(func: Callable, *args, **kwargs) -> Any:
+    """Run a blocking Qdrant client call on the Qdrant thread pool."""
+    return await asyncio.get_running_loop().run_in_executor(_executor, partial(func, *args, **kwargs))
 
 
 class QdrantStore(BaseVectorStore):
@@ -104,7 +118,7 @@ class QdrantStore(BaseVectorStore):
             self._client = QdrantClient(**init_kwargs)
 
             # Test connection by getting collection list
-            self._client.get_collections()
+            await _run_blocking(self._client.get_collections)
 
             self.status = StoreStatus.CONNECTED
             if self.url:
@@ -205,7 +219,7 @@ class QdrantStore(BaseVectorStore):
                 points.append(point)
 
             # Upsert points to Qdrant
-            self._client.upsert(
+            await _run_blocking(self._client.upsert,
                 collection_name=collection_name,
                 points=points
             )
@@ -367,7 +381,7 @@ class QdrantStore(BaseVectorStore):
             )
 
             # Retrieve points matching the ID
-            results = self._client.scroll(
+            results = await _run_blocking(self._client.scroll,
                 collection_name=collection_name,
                 scroll_filter=search_filter,
                 limit=1,
@@ -431,7 +445,7 @@ class QdrantStore(BaseVectorStore):
                     payload=payload
                 )
 
-                self._client.upsert(
+                await _run_blocking(self._client.upsert,
                     collection_name=collection_name,
                     points=[point]
                 )
@@ -440,7 +454,7 @@ class QdrantStore(BaseVectorStore):
                 payload = metadata.copy()
                 payload['_original_id'] = vector_id
 
-                self._client.set_payload(
+                await _run_blocking(self._client.set_payload,
                     collection_name=collection_name,
                     payload=payload,
                     points=[point_id]
@@ -475,7 +489,7 @@ class QdrantStore(BaseVectorStore):
             # Get the numeric ID for this vector
             point_id = abs(hash(vector_id)) % (10 ** 10)
 
-            self._client.delete(
+            await _run_blocking(self._client.delete,
                 collection_name=collection_name,
                 points_selector=[point_id]
             )
@@ -505,7 +519,7 @@ class QdrantStore(BaseVectorStore):
                     return self._collections_cache
 
             # Fetch fresh list
-            collections = self._client.get_collections()
+            collections = await _run_blocking(self._client.get_collections)
             collection_names = [col.name for col in collections.collections]
 
             # Update cache
@@ -531,7 +545,7 @@ class QdrantStore(BaseVectorStore):
 
         try:
             # Try to get the specific collection directly instead of listing all
-            self._client.get_collection(collection_name)
+            await _run_blocking(self._client.get_collection, collection_name)
             return True
         except Exception:  # noqa: BLE001 - qdrant-client driver call, unstable third-party exception surface
             # Collection doesn't exist or error occurred
@@ -573,7 +587,7 @@ class QdrantStore(BaseVectorStore):
             qdrant_distance = distance_map.get(distance_metric.lower(), Distance.COSINE)
 
             # Create collection with optimized configuration
-            self._client.create_collection(
+            await _run_blocking(self._client.create_collection,
                 collection_name=collection_name,
                 vectors_config=VectorParams(
                     size=dimension,
@@ -624,7 +638,7 @@ class QdrantStore(BaseVectorStore):
 
         try:
             if await self.collection_exists(collection_name):
-                self._client.delete_collection(collection_name)
+                await _run_blocking(self._client.delete_collection, collection_name)
 
                 # Invalidate cache
                 self._collections_cache = None
@@ -657,7 +671,7 @@ class QdrantStore(BaseVectorStore):
 
             # Delete all points in the collection
             # Note: Empty Filter() matches all points (None is not valid in newer qdrant-client versions)
-            self._client.delete(
+            await _run_blocking(self._client.delete,
                 collection_name=collection_name,
                 points_selector=FilterSelector(
                     filter=Filter()  # Empty filter = delete all
@@ -689,7 +703,7 @@ class QdrantStore(BaseVectorStore):
                 logger.warning(f"Collection {collection_name} does not exist")
                 return {'error': 'Collection not found', 'name': collection_name}
 
-            collection_info = self._client.get_collection(collection_name)
+            collection_info = await _run_blocking(self._client.get_collection, collection_name)
 
             return {
                 'name': collection_name,
@@ -753,7 +767,7 @@ class QdrantStore(BaseVectorStore):
         """
         try:
             # Try new API (qdrant-client v1.16+)
-            search_results = self._client.query_points(
+            search_results = await _run_blocking(self._client.query_points,
                 collection_name=collection_name,
                 query=query_vector,
                 limit=limit,
@@ -776,7 +790,7 @@ class QdrantStore(BaseVectorStore):
             }
             if search_filter:
                 search_params['query_filter'] = search_filter
-            return self._client.search(**search_params)
+            return await _run_blocking(self._client.search, **search_params)
 
         except Exception as e:
             error_str = str(e)
@@ -837,7 +851,7 @@ class QdrantStore(BaseVectorStore):
 
             for field_name, field_type in index_fields:
                 try:
-                    self._client.create_payload_index(
+                    await _run_blocking(self._client.create_payload_index,
                         collection_name=collection_name,
                         field_name=field_name,
                         field_schema=field_type
@@ -883,7 +897,7 @@ class QdrantStore(BaseVectorStore):
 
             schema_type = type_map.get(field_type.lower(), PayloadSchemaType.KEYWORD)
 
-            self._client.create_payload_index(
+            await _run_blocking(self._client.create_payload_index,
                 collection_name=collection_name,
                 field_name=field_name,
                 field_schema=schema_type
