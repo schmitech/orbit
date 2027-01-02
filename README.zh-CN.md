@@ -267,8 +267,8 @@ Generated a one-time admin password for this deployment (not stored anywhere els
 **准备工作**：安装 Python 3.12 或更高版本，确保可以联网下载文件，并安装和启动 [Ollama](https://ollama.com/)。如有需要，在另一个终端中运行 `ollama serve`。Windows 用户请参阅[安装指南](install/windows.md)。
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.5/orbit-2.5.5.tar.gz
-tar -xzf orbit-2.5.5.tar.gz && cd orbit-2.5.5
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.6/orbit-2.5.6.tar.gz
+tar -xzf orbit-2.5.6.tar.gz && cd orbit-2.5.6
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

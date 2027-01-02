@@ -267,8 +267,8 @@ Bewahre das Passwort auf. Beim Entfernen des Containers wird sein Protokoll gel�
 **Voraussetzungen**. Du benötigst Python ab Version 3.12, eine Internetverbindung für Downloads und eine laufende [Ollama](https://ollama.com/)-Installation. Starte bei Bedarf `ollama serve` in einem separaten Terminal. Unter Windows folgst du der [Installationsanleitung](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.5/orbit-2.5.5.tar.gz
-tar -xzf orbit-2.5.5.tar.gz && cd orbit-2.5.5
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.6/orbit-2.5.6.tar.gz
+tar -xzf orbit-2.5.6.tar.gz && cd orbit-2.5.6
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

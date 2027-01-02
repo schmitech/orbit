@@ -267,8 +267,8 @@ Guarda la contraseña. Al eliminar el contenedor se borra su registro, pero la c
 **Requisitos previos**. Necesitas Python 3.12 o posterior, conexión a Internet para las descargas y [Ollama](https://ollama.com/) instalado y en ejecución. Si hace falta, ejecuta `ollama serve` en otra terminal. En Windows, sigue la [guía de instalación](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.5/orbit-2.5.5.tar.gz
-tar -xzf orbit-2.5.5.tar.gz && cd orbit-2.5.5
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.6/orbit-2.5.6.tar.gz
+tar -xzf orbit-2.5.6.tar.gz && cd orbit-2.5.6
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

@@ -267,8 +267,8 @@ Guarde a senha. Ao remover o contêiner, você perde o log, mas a conta de admin
 **Pré-requisitos**. Você precisa do Python 3.12 ou superior, de uma conexão com a internet para os downloads e do [Ollama](https://ollama.com/) instalado e em execução. Se necessário, execute `ollama serve` em outro terminal. No Windows, siga o [guia de instalação](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.5/orbit-2.5.5.tar.gz
-tar -xzf orbit-2.5.5.tar.gz && cd orbit-2.5.5
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.6/orbit-2.5.6.tar.gz
+tar -xzf orbit-2.5.6.tar.gz && cd orbit-2.5.6
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b

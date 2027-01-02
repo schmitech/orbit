@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.5.6] - Unreleased
+## [2.5.6] - 2027-01-02
 
 ### Core Features
 - **Qwen speech-to-text and text-to-speech**: new `qwen` audio provider, disabled by default. Set `DASHSCOPE_API_KEY` and enable it in `stt.yaml` and `tts.yaml`. Keys are region-specific; the default `api_base` is Singapore.

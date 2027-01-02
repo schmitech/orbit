@@ -267,8 +267,8 @@ Conservez le mot de passe. La suppression du conteneur efface ses journaux, mais
 **Prérequis**. Il vous faut Python 3.12 ou une version ultérieure, une connexion Internet pour les téléchargements et une instance d’[Ollama](https://ollama.com/) en cours d’exécution. Au besoin, lancez `ollama serve` dans un autre terminal. Sous Windows, suivez le [guide d’installation](install/windows.md).
 
 ```bash
-curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.5/orbit-2.5.5.tar.gz
-tar -xzf orbit-2.5.5.tar.gz && cd orbit-2.5.5
+curl -LO https://github.com/schmitech/orbit/releases/download/v2.5.6/orbit-2.5.6.tar.gz
+tar -xzf orbit-2.5.6.tar.gz && cd orbit-2.5.6
 ./install/setup.sh --profile default
 
 ollama pull gemma4:e2b
