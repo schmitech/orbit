@@ -125,6 +125,27 @@ class OpenAICompatibleBaseService(ProviderAIService):
         self._verification_attempted = False
         self._verification_inflight = False
 
+    def _default_base_url(self) -> str:
+        """Return the provider's own endpoint, used when the configuration sets none."""
+        return self.DEFAULT_BASE_URLS.get(
+            self.provider_name,
+            f"https://api.{self.provider_name}.com/v1"
+        )
+
+    def _resolve_api_key(self, env_var_name: str, config_key: str = 'api_key') -> str | None:
+        """
+        Resolve the API key, preferring the configured one on a custom endpoint.
+
+        The environment variable holds the key of the provider's own endpoint, so a
+        key configured next to another base URL must not be replaced by it.
+        """
+        default_base_url = self._default_base_url()
+        if self._get_base_url(default_base_url).rstrip('/') != default_base_url.rstrip('/'):
+            configured_key = self._configured_api_key(config_key)
+            if configured_key:
+                return configured_key
+        return super()._resolve_api_key(env_var_name, config_key)
+
     def _setup_openai_compatible_config(self) -> None:
         """
         Set up OpenAI-compatible configuration.
@@ -149,11 +170,7 @@ class OpenAICompatibleBaseService(ProviderAIService):
             )
 
         # Get base URL with provider-specific default
-        default_base_url = self.DEFAULT_BASE_URLS.get(
-            self.provider_name,
-            f"https://api.{self.provider_name}.com/v1"
-        )
-        self.base_url = self._get_base_url(default_base_url)
+        self.base_url = self._get_base_url(self._default_base_url())
 
         # Get model
         self.model = self._get_model()

@@ -228,7 +228,12 @@ class ProviderAIService(AIService[T]):
         if api_key:
             return api_key
 
-        # Try to get from config
+        return self._configured_api_key(config_key)
+
+    def _configured_api_key(self, config_key: str = 'api_key') -> str | None:
+        """Return the API key set in the provider's configuration, resolving a ${VAR_NAME} template."""
+        import os
+
         provider_config = self._extract_provider_config()
         config_value = provider_config.get(config_key)
 
