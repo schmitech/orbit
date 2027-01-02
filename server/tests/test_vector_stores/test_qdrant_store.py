@@ -8,6 +8,7 @@ freezes every other request the server is handling.
 
 import asyncio
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,3 +211,131 @@ async def test_round_trip_against_an_in_memory_qdrant(monkeypatch):
     assert (await store.get_collection_info("docs"))["count"] == 0
     assert await store.delete_collection("docs")
     assert not await store.collection_exists("docs")
+
+
+@pytest.fixture
+def shared_client(monkeypatch):
+    """One in-memory Qdrant that every store in the test connects to."""
+    import qdrant_client
+
+    client = qdrant_client.QdrantClient(":memory:")
+    monkeypatch.setattr(qdrant_client, "QdrantClient", lambda **kwargs: client)
+    return client
+
+
+async def _connect_store(**connection_params):
+    store = QdrantStore(StoreConfig(name="test", connection_params=connection_params))
+    assert await store.connect()
+    return store
+
+
+def _pause(monkeypatch, target, name):
+    """Make the first call to `target.name` wait in its thread, before it does its work."""
+    original = getattr(target, name)
+    started, release = threading.Event(), threading.Event()
+
+    def paused(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, paused)
+    return started, release
+
+
+@pytest.mark.parametrize("uploader_params", [
+    {"host": "localhost", "port": 6333},
+    {"url": "http://localhost:6333"},
+    {"host": "127.0.0.1", "port": "6333"},
+])
+@pytest.mark.asyncio
+async def test_empty_collection_cleanup_does_not_erase_a_concurrent_upload(
+    shared_client, monkeypatch, uploader_params
+):
+    """An upload that arrives between the empty check and the delete must survive.
+
+    Two stores are used because stores pointing at the same server share its collections,
+    however each one spells the server's address.
+    """
+    deleter = await _connect_store(host="localhost", port=6333)
+    uploader = await _connect_store(**uploader_params)
+    assert await deleter.create_collection("shared", 2)
+
+    counted = asyncio.Event()
+    get_info = deleter.get_collection_info
+
+    async def slow_get_info(name):
+        info = await get_info(name)
+        counted.set()
+        await asyncio.sleep(0.2)
+        return info
+
+    monkeypatch.setattr(deleter, "get_collection_info", slow_get_info)
+
+    cleanup = asyncio.create_task(deleter.delete_collection_if_empty("shared"))
+    await counted.wait()
+    assert await uploader.add_vectors([[0.1, 0.2]], ["new"], collection_name="shared")
+    assert await cleanup is True
+
+    assert (await uploader.get_collection_info("shared")).get("count") == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_collection_if_empty_keeps_a_collection_with_vectors(shared_client):
+    store = await _connect_store()
+    assert await store.add_vectors([[0.1, 0.2]], ["a"], collection_name="shared")
+
+    assert await store.delete_collection_if_empty("shared") is False
+    assert await store.collection_exists("shared")
+
+
+@pytest.mark.parametrize("cancels", [1, 2])
+@pytest.mark.asyncio
+async def test_cancelled_upload_cannot_land_after_its_cleanup(shared_client, monkeypatch, cancels):
+    """A cancelled write must finish before its caller can clean up after it."""
+    store = await _connect_store()
+    assert await store.create_collection("shared", 2)
+    started, release = _pause(monkeypatch, shared_client, "upsert")
+
+    upload = asyncio.create_task(store.add_vectors([[0.1, 0.2]], ["new"], collection_name="shared"))
+
+    async def clean_up_after_upload():
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.shield(upload)
+        assert await store.delete_vector("new", collection_name="shared")
+
+    cleanup = asyncio.create_task(clean_up_after_upload())
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        for _ in range(cancels):
+            upload.cancel()
+            await asyncio.sleep(0.1)
+    finally:
+        release.set()
+    await cleanup
+
+    await asyncio.sleep(0.2)  # let any write that outlived the upload land
+    assert (await store.get_collection_info("shared"))["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_delete_collection_does_not_erase_a_later_upload(shared_client, monkeypatch):
+    deleter, uploader = await _connect_store(), await _connect_store()
+    assert await deleter.create_collection("shared", 2)
+    started, release = _pause(monkeypatch, shared_client, "delete_collection")
+
+    cleanup = asyncio.create_task(deleter.delete_collection_if_empty("shared"))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        cleanup.cancel()
+        upload = asyncio.create_task(uploader.add_vectors([[0.1, 0.2]], ["new"], collection_name="shared"))
+        await asyncio.sleep(0.3)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await cleanup
+
+    assert await upload
+    await asyncio.sleep(0.2)  # let a delete that outlived its request land
+    assert (await uploader.get_collection_info("shared")).get("count") == 1

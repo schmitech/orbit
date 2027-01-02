@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from ..base.base_vector_store import BaseVectorStore
 from ..base.base_store import StoreConfig, StoreStatus
@@ -21,10 +22,36 @@ logger = logging.getLogger(__name__)
 # for a whole generation.
 _executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="orbit-qdrant")
 
+# Write locks by collection name. Shared across stores because several stores can
+# point at the same server. The server is left out of the key because one server can
+# be addressed in many ways (url, host and port, DNS aliases); the cost is that
+# same-named collections on different servers also wait for each other.
+# An entry goes away once no write is using it.
+_write_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
 
 async def _run_blocking(func: Callable, *args, **kwargs) -> Any:
     """Run a blocking Qdrant client call on the Qdrant thread pool."""
     return await asyncio.get_running_loop().run_in_executor(_executor, partial(func, *args, **kwargs))
+
+
+async def _run_to_completion(func: Callable, *args, **kwargs) -> Any:
+    """Like _run_blocking, but if cancelled, wait for the call to finish before raising.
+
+    A thread can't be interrupted, so a cancelled write would otherwise carry on
+    after its caller has released the write lock.
+    """
+    future = asyncio.ensure_future(_run_blocking(func, *args, **kwargs))
+    cancelled = None
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled:
+        future.exception()  # mark as retrieved; the cancellation takes precedence
+        raise cancelled
+    return future.result()
 
 
 class QdrantStore(BaseVectorStore):
@@ -64,6 +91,10 @@ class QdrantStore(BaseVectorStore):
         self._client = None
         self._collections_cache = None  # Cache for collection list
         self._cache_timestamp = None  # Cache timestamp
+
+    def _write_lock(self, collection_name: str) -> asyncio.Lock:
+        """Lock that keeps a collection from being deleted while it is written to."""
+        return _write_locks.setdefault(collection_name, asyncio.Lock())
 
     async def connect(self) -> bool:
         """
@@ -193,13 +224,6 @@ class QdrantStore(BaseVectorStore):
 
             collection_name = collection_name or self._default_collection
 
-            # Check if collection exists, create if not
-            if not await self.collection_exists(collection_name):
-                # Get dimension from first vector
-                dimension = len(vectors[0]) if vectors else 768
-                logger.debug(f"Creating Qdrant collection {collection_name} with dimension {dimension}")
-                await self.create_collection(collection_name, dimension)
-
             # Prepare points for upsert
             points = []
             for i, (vector_id, vector) in enumerate(zip(ids, vectors)):
@@ -218,11 +242,19 @@ class QdrantStore(BaseVectorStore):
                 )
                 points.append(point)
 
-            # Upsert points to Qdrant
-            await _run_blocking(self._client.upsert,
-                collection_name=collection_name,
-                points=points
-            )
+            async with self._write_lock(collection_name):
+                # Check if collection exists, create if not
+                if not await self.collection_exists(collection_name):
+                    # Get dimension from first vector
+                    dimension = len(vectors[0]) if vectors else 768
+                    logger.debug(f"Creating Qdrant collection {collection_name} with dimension {dimension}")
+                    await self._create_collection_locked(collection_name, dimension)
+
+                # Upsert points to Qdrant
+                await _run_to_completion(self._client.upsert,
+                    collection_name=collection_name,
+                    points=points
+                )
 
             logger.debug(f"Added {len(vectors)} vectors to Qdrant collection {collection_name}")
             return True
@@ -445,20 +477,22 @@ class QdrantStore(BaseVectorStore):
                     payload=payload
                 )
 
-                await _run_blocking(self._client.upsert,
-                    collection_name=collection_name,
-                    points=[point]
-                )
+                async with self._write_lock(collection_name):
+                    await _run_to_completion(self._client.upsert,
+                        collection_name=collection_name,
+                        points=[point]
+                    )
             elif metadata:
                 # Update only metadata (payload)
                 payload = metadata.copy()
                 payload['_original_id'] = vector_id
 
-                await _run_blocking(self._client.set_payload,
-                    collection_name=collection_name,
-                    payload=payload,
-                    points=[point_id]
-                )
+                async with self._write_lock(collection_name):
+                    await _run_to_completion(self._client.set_payload,
+                        collection_name=collection_name,
+                        payload=payload,
+                        points=[point_id]
+                    )
 
             logger.debug(f"Updated vector {vector_id} in Qdrant collection {collection_name}")
             return True
@@ -489,10 +523,11 @@ class QdrantStore(BaseVectorStore):
             # Get the numeric ID for this vector
             point_id = abs(hash(vector_id)) % (10 ** 10)
 
-            await _run_blocking(self._client.delete,
-                collection_name=collection_name,
-                points_selector=[point_id]
-            )
+            async with self._write_lock(collection_name):
+                await _run_to_completion(self._client.delete,
+                    collection_name=collection_name,
+                    points_selector=[point_id]
+                )
 
             logger.debug(f"Deleted vector {vector_id} from Qdrant collection {collection_name}")
             return True
@@ -566,6 +601,14 @@ class QdrantStore(BaseVectorStore):
         Returns:
             True if successful, False otherwise
         """
+        async with self._write_lock(collection_name):
+            return await self._create_collection_locked(collection_name, dimension, distance_metric)
+
+    async def _create_collection_locked(self,
+                                        collection_name: str,
+                                        dimension: int,
+                                        distance_metric: str = 'cosine') -> bool:
+        """Create a collection. The caller must hold its write lock."""
         await self.ensure_connected()
 
         try:
@@ -587,7 +630,7 @@ class QdrantStore(BaseVectorStore):
             qdrant_distance = distance_map.get(distance_metric.lower(), Distance.COSINE)
 
             # Create collection with optimized configuration
-            await _run_blocking(self._client.create_collection,
+            await _run_to_completion(self._client.create_collection,
                 collection_name=collection_name,
                 vectors_config=VectorParams(
                     size=dimension,
@@ -634,11 +677,24 @@ class QdrantStore(BaseVectorStore):
         Returns:
             True if successful, False otherwise
         """
+        async with self._write_lock(collection_name):
+            return await self._delete_collection_locked(collection_name)
+
+    async def delete_collection_if_empty(self, collection_name: str) -> bool:
+        """Delete a collection only if it is empty, with no write able to land in between."""
+        async with self._write_lock(collection_name):
+            info = await self.get_collection_info(collection_name)
+            if info.get('count') != 0:
+                return False
+            return await self._delete_collection_locked(collection_name)
+
+    async def _delete_collection_locked(self, collection_name: str) -> bool:
+        """Delete a collection. The caller must hold its write lock."""
         await self.ensure_connected()
 
         try:
             if await self.collection_exists(collection_name):
-                await _run_blocking(self._client.delete_collection, collection_name)
+                await _run_to_completion(self._client.delete_collection, collection_name)
 
                 # Invalidate cache
                 self._collections_cache = None
@@ -671,12 +727,13 @@ class QdrantStore(BaseVectorStore):
 
             # Delete all points in the collection
             # Note: Empty Filter() matches all points (None is not valid in newer qdrant-client versions)
-            await _run_blocking(self._client.delete,
-                collection_name=collection_name,
-                points_selector=FilterSelector(
-                    filter=Filter()  # Empty filter = delete all
+            async with self._write_lock(collection_name):
+                await _run_to_completion(self._client.delete,
+                    collection_name=collection_name,
+                    points_selector=FilterSelector(
+                        filter=Filter()  # Empty filter = delete all
+                    )
                 )
-            )
 
             logger.info(f"Cleared Qdrant collection {collection_name}")
             return True
