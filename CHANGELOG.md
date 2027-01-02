@@ -6,6 +6,7 @@
 - **One MCP tool could make every Gemini request fail**: tools whose parameters use common JSON Schema keywords, such as `exclusiveMinimum`, `const`, `oneOf` or `allOf`, no longer stop the request. Limits Gemini has no keyword for are left out of what it sees; the MCP server still checks them. ([#529](https://github.com/schmitech/orbit/pull/529))
   - **Shared types**: parameters that refer to a shared type (`$ref`) now reach Gemini with that type instead of none. Types that refer to themselves or to many others are shortened, so a tool's declaration stays small.
   - **Combined definitions**: a parameter described in several places keeps its type, allowed values and strictest limits.
+- **Retried Ollama requests lost the conversation**: when a non-streaming request failed and was retried, the answer came back without the system prompt, chat history or request settings such as temperature. Retries now send the same request again. ([#530](https://github.com/schmitech/orbit/pull/530))
 
 ## [2.5.6] - 2027-01-02
 
