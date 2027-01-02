@@ -6,6 +6,9 @@
 - **Qwen speech-to-text and text-to-speech**: `qwen` is now an audio provider, using `qwen-audio-4-asr` and `qwen-audio-4-tts` from Qwen Cloud. It is disabled by default. Set `DASHSCOPE_API_KEY` and enable it in `stt.yaml` and `tts.yaml`. API keys are region-specific, and the default `api_base` is Singapore.
 - **Qwen Live voice conversations**: the new `qwen_live` adapter type connects `/ws/voice` clients to `qwen-audio-4-live`, including answers from your own data with `grounding_adapter`. The `qwen-live-voice-chat` adapter in `config/adapters/audio.yaml` is disabled by default and needs `DASHSCOPE_API_KEY`. Qwen doesn't signal when a reply ends or is interrupted, so some behavior differs from OpenAI and Gemini. [Qwen Live provider](docs/adapters/grounded-realtime-voice.md#qwen-live-provider)
 
+### Bug Fixes
+- **Qdrant calls froze the whole server**: every search, upload and collection call waited on the network with the event loop blocked, so one slow Qdrant round trip stalled all other requests. They now run in a worker pool of their own.
+
 ## [2.5.5] - 2027-01-01
 
 ### Improvements
