@@ -9,6 +9,7 @@
 ### Bug Fixes
 - **Qdrant calls froze the whole server**: every search, upload and collection call waited on the network with the event loop blocked, so one slow Qdrant round trip stalled all other requests. They now run in a worker pool of their own. ([#527](https://github.com/schmitech/orbit/pull/527))
 - **Qdrant uploads could be lost or left behind**: deleting the last file in a collection while another was uploading could erase the new file's vectors, even though the upload reported success. A cancelled upload could also finish after its cleanup and leave vectors of a deleted file in search results. Writes to a collection now wait for each other, and a cancelled write finishes before its cleanup can start. Follow-up to [#527](https://github.com/schmitech/orbit/pull/527).
+- **Deleted files stayed searchable in Qdrant after a restart**: deleting a file uploaded before the last server restart reported success but left its vectors in place, and storing the same item again after a restart created a duplicate. Both now work, including for vectors already stored. Vectors left behind by earlier deletes are not removed automatically.
 
 ## [2.5.5] - 2027-01-01
 

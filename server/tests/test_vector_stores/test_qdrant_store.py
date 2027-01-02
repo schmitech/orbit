@@ -339,3 +339,85 @@ async def test_cancelled_delete_collection_does_not_erase_a_later_upload(shared_
     assert await upload
     await asyncio.sleep(0.2)  # let a delete that outlived its request land
     assert (await uploader.get_collection_info("shared")).get("count") == 1
+
+
+def _add_point_from_an_earlier_run(client, vector_id, point_id=12345):
+    """Store a point as older versions did: its ID came from hash(), which changes on every restart."""
+    from qdrant_client.models import PointStruct
+
+    payload = {"_original_id": vector_id, "text": "old"}
+    client.upsert("shared", points=[PointStruct(id=point_id, vector=[0.1, 0.2], payload=payload)])
+
+
+def _stored_texts(client):
+    return sorted((p.payload["_original_id"], p.payload["text"]) for p in client.scroll("shared")[0])
+
+
+def test_point_ids_are_the_same_in_every_process():
+    """Fixed value: if it changes, vectors already stored can no longer be overwritten."""
+    assert QdrantStore._point_id("chunk_1") == "481cddf3-2359-5e38-ba9d-3291f559dacb"
+
+
+@pytest.mark.asyncio
+async def test_delete_vector_removes_a_point_from_an_earlier_run(shared_client):
+    store = await _connect_store()
+    assert await store.create_collection("shared", 2)
+    _add_point_from_an_earlier_run(shared_client, "a", 1)
+    _add_point_from_an_earlier_run(shared_client, "b", 2)
+
+    assert await store.delete_vector("a", collection_name="shared")
+
+    assert _stored_texts(shared_client) == [("b", "old")]
+
+
+@pytest.mark.parametrize("operation", ["add_vectors", "update_vector", "update_metadata_only"])
+@pytest.mark.asyncio
+async def test_rewriting_a_point_from_an_earlier_run_does_not_duplicate_it(shared_client, operation):
+    store = await _connect_store()
+    assert await store.create_collection("shared", 2)
+    _add_point_from_an_earlier_run(shared_client, "a", 1)
+    _add_point_from_an_earlier_run(shared_client, "b", 2)
+
+    new = {"text": "new"}
+    if operation == "add_vectors":
+        assert await store.add_vectors([[0.3, 0.4]], ["a"], [new], collection_name="shared")
+    elif operation == "update_vector":
+        assert await store.update_vector("a", vector=[0.3, 0.4], metadata=new, collection_name="shared")
+    else:
+        assert await store.update_vector("a", metadata=new, collection_name="shared")
+
+    assert _stored_texts(shared_client) == [("a", "new"), ("b", "old")]
+
+
+@pytest.mark.asyncio
+async def test_add_vectors_keeps_old_points_it_did_not_replace(shared_client):
+    """An ID passed without a vector is not written, so its stored point must not be cleaned up."""
+    store = await _connect_store()
+    assert await store.create_collection("shared", 2)
+    _add_point_from_an_earlier_run(shared_client, "a", 1)
+    _add_point_from_an_earlier_run(shared_client, "b", 2)
+
+    assert await store.add_vectors([[0.3, 0.4]], ["a", "b"], [{"text": "new"}], collection_name="shared")
+
+    assert _stored_texts(shared_client) == [("a", "new"), ("b", "old")]
+
+
+@pytest.mark.asyncio
+async def test_delete_vector_creates_a_missing_index_and_retries(shared_client, monkeypatch):
+    """Qdrant Cloud refuses to filter on a field with no index, which old collections may lack."""
+    store = await _connect_store()
+    assert await store.add_vectors([[0.1, 0.2]], ["a"], collection_name="shared")
+    indexed = []
+    delete = shared_client.delete
+
+    def delete_needing_index(**kwargs):
+        if not indexed:
+            raise RuntimeError('Bad request: Index required but not found for "_original_id"')
+        return delete(**kwargs)
+
+    monkeypatch.setattr(shared_client, "delete", delete_needing_index)
+    monkeypatch.setattr(shared_client, "create_payload_index", lambda **kwargs: indexed.append(kwargs["field_name"]))
+
+    assert await store.delete_vector("a", collection_name="shared")
+    assert indexed == ["_original_id"]
+    assert (await store.get_collection_info("shared"))["count"] == 0

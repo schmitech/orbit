@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, Optional
+from uuid import NAMESPACE_OID, uuid5
 from weakref import WeakValueDictionary
 
 from ..base.base_vector_store import BaseVectorStore
@@ -95,6 +96,40 @@ class QdrantStore(BaseVectorStore):
     def _write_lock(self, collection_name: str) -> asyncio.Lock:
         """Lock that keeps a collection from being deleted while it is written to."""
         return _write_locks.setdefault(collection_name, asyncio.Lock())
+
+    @staticmethod
+    def _point_id(vector_id: str) -> str:
+        """Qdrant point ID for a vector ID. Qdrant only accepts integers and UUIDs."""
+        return str(uuid5(NAMESPACE_OID, vector_id))
+
+    async def _write_by_original_id(self, func: Callable, collection_name: str, **kwargs) -> None:
+        """Run a write that filters on `_original_id`, creating the index for it if Qdrant asks for one."""
+        try:
+            await _run_to_completion(func, collection_name=collection_name, **kwargs)
+        except Exception as e:
+            if 'Index required' not in str(e):
+                raise
+            await self.ensure_payload_index(collection_name, '_original_id')
+            await _run_to_completion(func, collection_name=collection_name, **kwargs)
+
+    async def _remove_old_copies(self, collection_name: str, vector_ids: list[str]) -> None:
+        """
+        Remove points that hold these vectors under another point ID.
+
+        Point IDs used to change on every restart, so a vector stored back then is
+        not overwritten by an upsert. The caller must hold the write lock.
+        """
+        from qdrant_client.models import FieldCondition, Filter, FilterSelector, HasIdCondition, MatchAny
+
+        try:
+            await self._write_by_original_id(self._client.delete, collection_name, points_selector=FilterSelector(
+                filter=Filter(
+                    must=[FieldCondition(key='_original_id', match=MatchAny(any=vector_ids))],
+                    must_not=[HasIdCondition(has_id=[self._point_id(v) for v in vector_ids])]
+                )
+            ))
+        except Exception as e:  # noqa: BLE001 - the new vectors are stored, so a failed cleanup must not fail the write
+            logger.warning(f"Could not remove old copies of vectors in Qdrant collection {collection_name}: {e}")
 
     async def connect(self) -> bool:
         """
@@ -227,16 +262,12 @@ class QdrantStore(BaseVectorStore):
             # Prepare points for upsert
             points = []
             for i, (vector_id, vector) in enumerate(zip(ids, vectors)):
-                # Qdrant requires integer IDs or UUIDs, but we use string IDs
-                # We'll use hash of the string ID for the point ID
-                point_id = abs(hash(vector_id)) % (10 ** 10)  # Use positive integer ID
-
                 payload = metadata[i] if metadata and i < len(metadata) else {}
                 # Store the original string ID in the payload for retrieval
                 payload['_original_id'] = vector_id
 
                 point = PointStruct(
-                    id=point_id,
+                    id=self._point_id(vector_id),
                     vector=vector,
                     payload=payload
                 )
@@ -255,6 +286,8 @@ class QdrantStore(BaseVectorStore):
                     collection_name=collection_name,
                     points=points
                 )
+                # Only the IDs written above: any without a vector were skipped
+                await self._remove_old_copies(collection_name, ids[:len(points)])
 
             logger.debug(f"Added {len(vectors)} vectors to Qdrant collection {collection_name}")
             return True
@@ -459,12 +492,9 @@ class QdrantStore(BaseVectorStore):
         self.update_access_time()
 
         try:
-            from qdrant_client.models import PointStruct
+            from qdrant_client.models import FieldCondition, Filter, MatchValue, PointStruct
 
             collection_name = collection_name or self._default_collection
-
-            # Get the numeric ID for this vector
-            point_id = abs(hash(vector_id)) % (10 ** 10)
 
             # If updating vector, need to provide both vector and payload
             if vector:
@@ -472,7 +502,7 @@ class QdrantStore(BaseVectorStore):
                 payload['_original_id'] = vector_id
 
                 point = PointStruct(
-                    id=point_id,
+                    id=self._point_id(vector_id),
                     vector=vector,
                     payload=payload
                 )
@@ -482,16 +512,16 @@ class QdrantStore(BaseVectorStore):
                         collection_name=collection_name,
                         points=[point]
                     )
+                    await self._remove_old_copies(collection_name, [vector_id])
             elif metadata:
                 # Update only metadata (payload)
                 payload = metadata.copy()
                 payload['_original_id'] = vector_id
 
                 async with self._write_lock(collection_name):
-                    await _run_to_completion(self._client.set_payload,
-                        collection_name=collection_name,
+                    await self._write_by_original_id(self._client.set_payload, collection_name,
                         payload=payload,
-                        points=[point_id]
+                        points=Filter(must=[FieldCondition(key='_original_id', match=MatchValue(value=vector_id))])
                     )
 
             logger.debug(f"Updated vector {vector_id} in Qdrant collection {collection_name}")
@@ -518,16 +548,15 @@ class QdrantStore(BaseVectorStore):
         self.update_access_time()
 
         try:
+            from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
+
             collection_name = collection_name or self._default_collection
 
-            # Get the numeric ID for this vector
-            point_id = abs(hash(vector_id)) % (10 ** 10)
-
+            # Match on the stored ID, since older points have a point ID that can't be worked out again
             async with self._write_lock(collection_name):
-                await _run_to_completion(self._client.delete,
-                    collection_name=collection_name,
-                    points_selector=[point_id]
-                )
+                await self._write_by_original_id(self._client.delete, collection_name, points_selector=FilterSelector(
+                    filter=Filter(must=[FieldCondition(key='_original_id', match=MatchValue(value=vector_id))])
+                ))
 
             logger.debug(f"Deleted vector {vector_id} from Qdrant collection {collection_name}")
             return True
