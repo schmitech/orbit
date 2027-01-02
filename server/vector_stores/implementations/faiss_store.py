@@ -2,9 +2,13 @@
 FAISS store implementation for vector operations.
 """
 
+import asyncio
+import contextlib
 import logging
 import os
 import json
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
 try:
@@ -18,11 +22,39 @@ from ..base.base_store import StoreConfig, StoreStatus
 
 logger = logging.getLogger(__name__)
 
+# Saving rewrites the whole collection, so it runs on a thread. It gets its own pool:
+# asyncio's default pool is shared with LLM calls that can hold every thread for a
+# whole generation.
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orbit-faiss")
+
+# Width of the number that ends a collection file: where its metadata starts
+_OFFSET_DIGITS = 20
+
+
+async def _run_to_completion(func: Callable, *args) -> Any:
+    """Run a blocking call on a thread. If cancelled, wait for it to finish before raising.
+
+    A thread can't be interrupted, so a cancelled save would otherwise carry on
+    after its caller has released the write lock. If the call failed as well, its
+    error is the cause of the CancelledError.
+    """
+    future = asyncio.get_running_loop().run_in_executor(_executor, func, *args)
+    cancelled = None
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled:
+        raise cancelled from future.exception()
+    return future.result()
+
 class FaissStore(BaseVectorStore):
     """
     FAISS store implementation for vector operations.
     This store is file-based and supports multiple collections.
-    Each collection has its own index and metadata file.
+    Each collection is one file: the FAISS index, then the metadata as JSON, then the
+    JSON's offset. Keeping both in one file lets a save replace them in a single step.
     """
 
     def __init__(self, config: StoreConfig):
@@ -34,15 +66,20 @@ class FaissStore(BaseVectorStore):
         # Multi-collection support: collection_name -> {index, metadata}
         self._collections: dict[str, dict[str, Any]] = {}
 
+        # Held while a collection is changed and saved
+        self._write_lock = asyncio.Lock()
+
         if not os.path.exists(self.persist_directory):
             os.makedirs(self.persist_directory)
 
     def _get_collection_paths(self, collection_name: str):
-        """Get index and metadata paths for a collection."""
+        """Get the file paths for a collection."""
         collection_dir = os.path.join(self.persist_directory, collection_name)
         if not os.path.exists(collection_dir):
             os.makedirs(collection_dir)
         return {
+            'data': os.path.join(collection_dir, 'collection.faiss'),
+            # Older versions saved two files
             'index': os.path.join(collection_dir, 'faiss.index'),
             'metadata': os.path.join(collection_dir, 'metadata.json')
         }
@@ -64,10 +101,10 @@ class FaissStore(BaseVectorStore):
 
     async def disconnect(self) -> None:
         if self.status == StoreStatus.CONNECTED:
-            # Save all collections
-            self._save_all_collections()
-            self.status = StoreStatus.DISCONNECTED
-            logger.info(f"FaissStore '{self.config.name}' disconnected and saved to '{self.persist_directory}'.")
+            # Every write is saved as it happens, so only wait for one in progress
+            async with self._write_lock:
+                self.status = StoreStatus.DISCONNECTED
+            logger.info(f"FaissStore '{self.config.name}' disconnected.")
 
     async def health_check(self) -> bool:
         return self.status == StoreStatus.CONNECTED
@@ -86,49 +123,101 @@ class FaissStore(BaseVectorStore):
         """Load a specific collection's index and metadata."""
         paths = self._get_collection_paths(collection_name)
 
-        index = None
-        metadata = {}
-
-        if os.path.exists(paths['index']):
-            index = faiss.read_index(paths['index'])
-            logger.debug(f"Loaded FAISS index for collection '{collection_name}'. Size: {index.ntotal}")
-        else:
-            index = faiss.IndexIDMap(faiss.IndexFlatL2(self.embedding_dim))
-            logger.debug(f"Created new FAISS index for collection '{collection_name}'.")
-
-        if os.path.exists(paths['metadata']):
-            with open(paths['metadata'], 'r') as f:
-                metadata = json.load(f)
-            logger.debug(f"Loaded metadata for collection '{collection_name}'")
-        else:
+        if os.path.exists(paths['data']):
+            index = faiss.read_index(paths['data'])
+            with open(paths['data'], 'rb') as f:
+                f.seek(-_OFFSET_DIGITS, os.SEEK_END)
+                f.seek(int(f.read()))
+                metadata = json.loads(f.read()[:-_OFFSET_DIGITS])
+        elif os.path.exists(paths['index']):
+            index = self._with_vector_lookup(faiss.read_index(paths['index']))
             metadata = {}
-            logger.debug(f"Created new metadata store for collection '{collection_name}'.")
+            if os.path.exists(paths['metadata']):
+                with open(paths['metadata'], 'r') as f:
+                    metadata = json.load(f)
+            # The two files were not saved together, so drop entries whose vector is missing
+            stored = set(faiss.vector_to_array(index.id_map).tolist())
+            metadata = {id_: entry for id_, entry in metadata.items() if entry['int_id'] in stored}
+        else:
+            return  # left by a collection that was never saved
 
+        logger.debug(f"Loaded FAISS collection '{collection_name}'. Size: {index.ntotal}")
         self._collections[collection_name] = {
             'index': index,
             'metadata': metadata
         }
 
-    def _save_all_collections(self):
-        """Save all loaded collections."""
-        for collection_name in self._collections.keys():
-            self._save_collection(collection_name)
+    @staticmethod
+    def _with_vector_lookup(index):
+        """Convert an IndexIDMap, which older versions saved, to one that can return a vector by ID."""
+        if isinstance(index, faiss.IndexIDMap2):
+            return index
+        converted = faiss.IndexIDMap2(faiss.IndexFlatL2(index.d))
+        if index.ntotal:
+            converted.add_with_ids(index.index.reconstruct_n(0, index.ntotal), faiss.vector_to_array(index.id_map))
+        return converted
 
-    def _save_collection(self, collection_name: str):
-        """Save a specific collection's index and metadata."""
-        if collection_name not in self._collections:
-            return
-
+    def _write_file(self, collection_name: str):
+        """Write a collection to disk, replacing its file only once the new one is complete."""
         paths = self._get_collection_paths(collection_name)
         collection = self._collections[collection_name]
+        temp_path = paths['data'] + '.tmp'
 
-        if collection['index']:
-            faiss.write_index(collection['index'], paths['index'])
-            logger.debug(f"Saved FAISS index for collection '{collection_name}'")
+        faiss.write_index(collection['index'], temp_path)
+        offset = os.path.getsize(temp_path)
+        with open(temp_path, 'a') as f:
+            json.dump(collection['metadata'], f, default=str)
+            f.write(f"{offset:0{_OFFSET_DIGITS}d}")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, paths['data'])
 
-        with open(paths['metadata'], 'w') as f:
-            json.dump(collection['metadata'], f)
-        logger.debug(f"Saved metadata for collection '{collection_name}'")
+        # No longer read now that the new file exists, so failing to remove them is harmless
+        for old_path in (paths['index'], paths['metadata']):
+            with contextlib.suppress(OSError):
+                os.remove(old_path)
+
+    async def _save_or_undo(self, collection_name: str, undo: Callable[[], Any]) -> bool:
+        """Save a changed collection, or undo the change if that fails. The caller must hold the write lock."""
+        try:
+            await _run_to_completion(self._write_file, collection_name)
+            return True
+        except asyncio.CancelledError as e:
+            if e.__cause__:
+                undo()
+            raise
+        except Exception as e:  # noqa: BLE001 - faiss/disk-write boundary; report the failed write to the caller
+            logger.error(f"Error saving FAISS collection '{collection_name}': {e}")
+            undo()
+            return False
+
+    @staticmethod
+    def _swap(collection: dict[str, Any], remove: list[str], add: dict[str, tuple]) -> dict[str, tuple]:
+        """
+        Remove and add vectors in memory.
+
+        Args:
+            collection: Collection to change
+            remove: Vector IDs to remove; those not stored are ignored
+            add: Vector ID to (vector, metadata entry)
+
+        Returns:
+            The removed vectors, in the same form as `add`, so that a second call can undo this one
+        """
+        index, entries = collection['index'], collection['metadata']
+        # Use the saved integer IDs: hash() gives other values after a restart
+        removed = {id_: (index.reconstruct(entries[id_]['int_id']), entries[id_]) for id_ in remove if id_ in entries}
+        if removed:
+            index.remove_ids(np.array([entry['int_id'] for _, entry in removed.values()]))
+            for id_ in removed:
+                del entries[id_]
+        if add:
+            index.add_with_ids(
+                np.array([vector for vector, _ in add.values()], dtype=np.float32),
+                np.array([entry['int_id'] for _, entry in add.values()])
+            )
+            entries.update({id_: entry for id_, (_, entry) in add.items()})
+        return removed
 
     async def add_vectors(self, vectors: list[list[float]], ids: list[str], metadata: Optional[list[dict[str, Any]]] = None, collection_name: Optional[str] = None, documents: Optional[list[str]] = None) -> bool:
         if not vectors:
@@ -136,40 +225,61 @@ class FaissStore(BaseVectorStore):
 
         collection_name = collection_name or self._default_collection
 
-        # Ensure collection exists
-        if collection_name not in self._collections:
-            await self.create_collection(collection_name, len(vectors[0]) if vectors else self.embedding_dim)
-
-        collection = self._collections[collection_name]
-
         np_vectors = np.array(vectors, dtype=np.float32)
 
-        # FAISS requires integer IDs for IndexIDMap
-        int_ids = [abs(hash(id_)) % (2**63 - 1) for id_ in ids]
+        async with self._write_lock:
+            # Checked before anything changes, so a rejected write can't remove stored vectors
+            existing = self._collections.get(collection_name)
+            dimension = existing['index'].d if existing else self.embedding_dim
+            if np_vectors.shape != (len(ids), dimension):
+                logger.error(
+                    f"Cannot add vectors to FAISS collection '{collection_name}': got shape {np_vectors.shape}, "
+                    f"expected {(len(ids), dimension)}"
+                )
+                return False
 
-        collection['index'].add_with_ids(np_vectors, np.array(int_ids))
+            # Ensure collection exists
+            if not existing:
+                self._new_collection(collection_name, dimension)
 
-        for i, id_str in enumerate(ids):
-            # Prepare metadata with text support
-            vector_metadata = metadata[i].copy() if metadata and i < len(metadata) else {}
+            collection = self._collections[collection_name]
 
-            # Add document text if provided
-            if documents and i < len(documents):
-                vector_metadata["text"] = documents[i]
-                vector_metadata["content"] = documents[i]
-            elif "text" not in vector_metadata and "content" not in vector_metadata:
-                # Try to extract from existing metadata
-                text = vector_metadata.get('text') or vector_metadata.get('content') or vector_metadata.get('document')
-                if text:
-                    vector_metadata["text"] = text
-                    vector_metadata["content"] = text
+            # By ID, so a repeated ID keeps only its last vector and metadata
+            new = {}
+            for i, id_str in enumerate(ids):
+                # Prepare metadata with text support
+                vector_metadata = metadata[i].copy() if metadata and i < len(metadata) else {}
 
-            collection['metadata'][id_str] = {
-                "metadata": vector_metadata,
-                "int_id": int_ids[i]
-            }
+                # Add document text if provided
+                if documents and i < len(documents):
+                    vector_metadata["text"] = documents[i]
+                    vector_metadata["content"] = documents[i]
+                elif "text" not in vector_metadata and "content" not in vector_metadata:
+                    # Try to extract from existing metadata
+                    text = vector_metadata.get('text') or vector_metadata.get('content') or vector_metadata.get('document')
+                    if text:
+                        vector_metadata["text"] = text
+                        vector_metadata["content"] = text
 
-        logger.debug(f"Added {len(vectors)} vectors to FAISS collection '{collection_name}'")
+                new[id_str] = (np_vectors[i], {
+                    "metadata": vector_metadata,
+                    # FAISS requires integer IDs for IndexIDMap2
+                    "int_id": abs(hash(id_str)) % (2**63 - 1)
+                })
+
+            # FAISS keeps both vectors when an ID is added twice, so remove the stored one
+            replaced = self._swap(collection, list(new), new)
+
+            def undo():
+                if existing:
+                    self._swap(collection, list(new), replaced)
+                else:
+                    del self._collections[collection_name]
+
+            if not await self._save_or_undo(collection_name, undo):
+                return False
+
+        logger.debug(f"Added {len(new)} vectors to FAISS collection '{collection_name}'")
         return True
 
     async def search_vectors(self, query_vector: list[float], limit: int = 10, collection_name: Optional[str] = None, filter_metadata: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
@@ -236,7 +346,6 @@ class FaissStore(BaseVectorStore):
 
     async def update_vector(self, vector_id: str, vector: Optional[list[float]] = None, metadata: Optional[dict[str, Any]] = None, collection_name: Optional[str] = None) -> bool:
         logger.warning("FAISS does not support efficient updates. Re-adding the vector.")
-        await self.delete_vector(vector_id, collection_name)
 
         if vector is None:
             logger.error("Updating metadata without providing a vector is not supported in this FAISS implementation.")
@@ -247,53 +356,67 @@ class FaissStore(BaseVectorStore):
     async def delete_vector(self, vector_id: str, collection_name: Optional[str] = None) -> bool:
         collection_name = collection_name or self._default_collection
 
-        if collection_name not in self._collections:
+        async with self._write_lock:
+            if collection_name not in self._collections:
+                return False
+
+            collection = self._collections[collection_name]
+
+            if vector_id in collection['metadata']:
+                removed = self._swap(collection, [vector_id], {})
+                return await self._save_or_undo(collection_name, lambda: self._swap(collection, [], removed))
             return False
 
-        collection = self._collections[collection_name]
-
-        if vector_id in collection['metadata']:
-            int_id = collection['metadata'][vector_id]["int_id"]
-            collection['index'].remove_ids(np.array([int_id]))
-            del collection['metadata'][vector_id]
-            return True
-        return False
-
     async def create_collection(self, collection_name: str, dimension: int, **kwargs) -> bool:
-        if collection_name in self._collections:
-            logger.debug(f"Collection '{collection_name}' already exists")
-            return True
+        async with self._write_lock:
+            if collection_name in self._collections:
+                logger.debug(f"Collection '{collection_name}' already exists")
+                return True
 
+            self._new_collection(collection_name, dimension)
+            return await self._save_or_undo(collection_name, lambda: self._collections.pop(collection_name))
+
+    def _new_collection(self, collection_name: str, dimension: int) -> None:
+        """Add an empty collection in memory. The caller must hold the write lock."""
         if dimension != self.embedding_dim:
             logger.warning(f"Dimension mismatch. Expected {self.embedding_dim}, got {dimension}. Using {self.embedding_dim}.")
 
         # Create new collection
         self._collections[collection_name] = {
-            'index': faiss.IndexIDMap(faiss.IndexFlatL2(self.embedding_dim)),
+            'index': faiss.IndexIDMap2(faiss.IndexFlatL2(self.embedding_dim)),
             'metadata': {}
         }
 
         logger.debug(f"Created FAISS collection '{collection_name}'")
-        return True
 
     async def delete_collection(self, collection_name: str) -> bool:
+        async with self._write_lock:
+            return self._delete_collection_locked(collection_name)
+
+    async def delete_collection_if_empty(self, collection_name: str) -> bool:
+        """Delete a collection only if it is empty, with no write able to land in between."""
+        async with self._write_lock:
+            info = await self.get_collection_info(collection_name)
+            if info.get('count') != 0:
+                return False
+            return self._delete_collection_locked(collection_name)
+
+    def _delete_collection_locked(self, collection_name: str) -> bool:
+        """Delete a collection. The caller must hold the write lock."""
         if collection_name not in self._collections:
             logger.warning(f"Collection '{collection_name}' does not exist")
             return False
 
-        # Remove from memory
-        del self._collections[collection_name]
-
-        # Delete files from disk
         paths = self._get_collection_paths(collection_name)
         try:
-            if os.path.exists(paths['index']):
-                os.remove(paths['index'])
-            if os.path.exists(paths['metadata']):
-                os.remove(paths['metadata'])
+            # The file that is loaded goes last, so a failure part way keeps the collection
+            for path in (paths['index'], paths['metadata'], paths['data'] + '.tmp', paths['data']):
+                if os.path.exists(path):
+                    os.remove(path)
+            del self._collections[collection_name]
 
             # Remove collection directory if empty
-            collection_dir = os.path.dirname(paths['index'])
+            collection_dir = os.path.dirname(paths['data'])
             if os.path.exists(collection_dir) and not os.listdir(collection_dir):
                 os.rmdir(collection_dir)
 
