@@ -9,6 +9,7 @@ from typing import Any, Optional
 from collections.abc import AsyncGenerator
 import asyncio
 import logging
+from urllib.parse import unquote
 
 from ...base import ServiceType
 from ...providers import GoogleBaseService
@@ -25,19 +26,74 @@ _SCHEMA_KEYWORDS = frozenset({
     "minimum", "maximum", "minLength", "maxLength", "pattern",
 })
 
-# How many $refs of one tool are written out. Types that all refer to each
-# other multiply at every level; past this many they are cut to an object.
-_MAX_SCHEMA_REFS = 200
+# The ones of them that say what kind of value is expected.
+_TYPE_KEYWORDS = frozenset({"type", "enum", "properties", "items", "anyOf"})
+
+# How much JSON the $refs of one tool may add, in characters. Types that all
+# refer to each other multiply at every level, and the declaration is sent
+# again on every tool round; past this, a $ref is cut to its type.
+_MAX_REF_CHARS = 50_000
+
+# How many $refs deep a type is written out. A long chain of small types would
+# hit Python's recursion limit before it used up _MAX_REF_CHARS.
+_MAX_REF_DEPTH = 20
 
 
 def _resolve_schema_ref(root: dict[str, Any], ref: Any) -> dict[str, Any] | None:
     """Return the schema that a local $ref (e.g. "#/$defs/Address") points to, or None."""
     if not isinstance(ref, str) or not ref.startswith("#"):
         return None
+    pointer = unquote(ref[1:])
+    if pointer and not pointer.startswith("/"):
+        definitions = [*(root.get("$defs") or {}).values(), *(root.get("definitions") or {}).values()]
+        return next((d for d in definitions if isinstance(d, dict) and d.get("$anchor") == pointer), None)
     target: Any = root
-    for step in ref.split("/")[1:]:
-        target = target.get(step.replace("~1", "/").replace("~0", "~")) if isinstance(target, dict) else None
+    for step in pointer.split("/")[1:]:
+        if isinstance(target, dict):
+            target = target.get(step.replace("~1", "/").replace("~0", "~"))
+        elif isinstance(target, list) and step.isdecimal() and int(step) < len(target):
+            target = target[int(step)]
+        else:
+            return None
     return target if isinstance(target, dict) else None
+
+
+def _cut_schema(target: dict[str, Any]) -> dict[str, Any]:
+    """Reduce a $ref's target to its type, without the schemas nested in it."""
+    cut = {k: target[k] for k in ("type", "enum", "const") if k in target}
+    if "type" not in cut and target.get("properties"):
+        cut["type"] = "object"
+    if "array" in (cut.get("type") or ()):
+        cut["items"] = {}
+    return cut
+
+
+def _merge_schema(schema: dict[str, Any], other: dict[str, Any]) -> None:
+    """
+    Add the keywords of `other`, which applies as well, to `schema`.
+
+    Where both set a keyword that can't be combined, such as 'description' or
+    'anyOf', `schema` keeps its own.
+    """
+    for k, v in other.items():
+        if k not in schema:
+            schema[k] = v
+        elif k == "properties":
+            for name, prop in v.items():
+                if name in schema[k]:
+                    _merge_schema(schema[k][name], prop)
+                else:
+                    schema[k][name] = prop
+        elif k == "items" and isinstance(v, dict) and isinstance(schema[k], dict):
+            _merge_schema(schema[k], v)
+        elif k == "required":
+            schema[k] = list(dict.fromkeys([*schema[k], *v]))
+        elif k == "enum":
+            schema[k] = [item for item in schema[k] if item in v] or schema[k]
+        elif k in ("minimum", "minLength", "minItems", "minProperties"):
+            schema[k] = max(schema[k], v)
+        elif k in ("maximum", "maxLength", "maxItems", "maxProperties"):
+            schema[k] = min(schema[k], v)
 
 
 class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseService):
@@ -406,8 +462,11 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
 
         Keywords that carry a type are rewritten instead of dropped:
         - '$ref' and 'allOf' are written out in place. A type that refers to
-          itself is cut at its second occurrence.
+          itself is cut at its second occurrence, and any type past
+          _MAX_REF_DEPTH or once _MAX_REF_CHARS is used up.
         - 'oneOf' becomes 'anyOf', and a string 'const' a one-value 'enum'.
+          If a branch has no type, such as {"required": ["a"]}, the whole
+          union is left out: without that branch it would exclude valid values.
         - a union 'type' (e.g. ["string", "number"]) keeps its first
           non-'null' entry, since Gemini only accepts a single type string.
         - non-string 'enum' values (e.g. booleans) are JSON-stringified, since
@@ -416,10 +475,10 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
         if not isinstance(schema, dict):
             return schema
 
-        refs_left = _MAX_SCHEMA_REFS
+        ref_chars_left = _MAX_REF_CHARS
 
         def convert(node: Any, seen: tuple[str, ...]) -> dict[str, Any]:
-            nonlocal refs_left
+            nonlocal ref_chars_left
             if not isinstance(node, dict):
                 return {}  # a boolean schema, which Gemini doesn't have
             cleaned: dict[str, Any] = {}
@@ -428,7 +487,7 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
                     k = "anyOf"
                 elif k == "const" and isinstance(v, str):
                     k, v = "enum", [v]
-                if k not in _SCHEMA_KEYWORDS:
+                if k not in _SCHEMA_KEYWORDS or v is None:
                     continue
                 if k == "type" and isinstance(v, list):
                     non_null = [t for t in v if t != "null"]
@@ -438,27 +497,34 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
                 elif k == "properties" and isinstance(v, dict):
                     # The keys here are parameter names, not keywords
                     v = {name: convert(prop, seen) for name, prop in v.items()}
-                elif k in ("items", "anyOf"):
+                elif k == "items":
                     v = [convert(item, seen) for item in v] if isinstance(v, list) else convert(v, seen)
+                elif k == "anyOf":
+                    v = [convert(item, seen) for item in v]
+                    if not all(branch.keys() & _TYPE_KEYWORDS for branch in v):
+                        continue
                 cleaned[k] = v
 
             merged = [convert(part, seen) for part in node.get("allOf") or []]
             ref = node.get("$ref")
             target = _resolve_schema_ref(schema, ref)
             if target is not None:
-                if ref in seen or refs_left <= 0:
-                    merged.append({"type": "object"})
+                size = len(json.dumps(target))
+                if ref in seen or len(seen) >= _MAX_REF_DEPTH or size > ref_chars_left:
+                    cut = _cut_schema(target)
+                    if "enum" in cut or "const" in cut:
+                        size = len(json.dumps(cut))
+                        if size > ref_chars_left:
+                            cut.pop("enum", None)
+                            cut.pop("const", None)
+                        else:
+                            ref_chars_left -= size
+                    merged.append(convert(cut, seen))
                 else:
-                    refs_left -= 1
+                    ref_chars_left -= size
                     merged.append(convert(target, (*seen, ref)))
             for part in merged:
-                for k, v in part.items():
-                    if k == "properties":
-                        cleaned[k] = {**v, **cleaned.get(k, {})}
-                    elif k == "required":
-                        cleaned[k] = list(dict.fromkeys([*cleaned.get(k, []), *v]))
-                    else:
-                        cleaned.setdefault(k, v)
+                _merge_schema(cleaned, part)
             return cleaned
 
         return convert(schema, ())

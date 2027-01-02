@@ -165,6 +165,103 @@ class TestGeminiStripSchemaMeta:
         }
         assert GeminiInferenceService._strip_schema_meta(schema) == schema
 
+    @staticmethod
+    def _convert(properties, **root):
+        """Convert an object schema, check the SDK accepts it, and return its properties."""
+        cleaned = GeminiInferenceService._strip_schema_meta({"type": "object", "properties": properties, **root})
+        types.FunctionDeclaration(name="tool", parameters=cleaned)
+        return cleaned["properties"]
+
+    @pytest.mark.parametrize("keyword", ["required", "properties"])
+    def test_null_keyword_in_referenced_type(self, keyword):
+        target = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"], keyword: None}
+        props = self._convert({"a": {"$ref": "#/$defs/A"}}, **{"$defs": {"A": target}})
+        assert props["a"] == {k: v for k, v in target.items() if v is not None}
+
+    def test_mutually_referencing_types_stay_small(self):
+        names = [f"T{i}" for i in range(12)]
+        defs = {
+            name: {
+                "type": "object",
+                "properties": {
+                    **{f"f{i}": {"type": "string", "description": "x" * 200} for i in range(40)},
+                    **{other: {"$ref": f"#/$defs/{other}"} for other in names},
+                },
+            }
+            for name in names
+        }
+        defs["Mode"] = {"type": "string", "enum": ["a", "b"]}
+        props = self._convert({"t": {"$ref": "#/$defs/T0"}, "mode": {"$ref": "#/$defs/Mode"}}, **{"$defs": defs})
+        assert len(json.dumps(props)) < 100_000
+        # Reached after the budget is spent, and still declared with its own type
+        assert props["mode"] == {"type": "string", "enum": ["a", "b"]}
+
+    @pytest.mark.parametrize("size", [1_000, 4_000])  # below and above the whole budget
+    def test_repeated_large_enum_stays_small(self, size):
+        big = {"type": "string", "enum": [f"value-{i:05d}" for i in range(size)]}
+        props = self._convert({f"p{i}": {"$ref": "#/$defs/Big"} for i in range(100)}, **{"$defs": {"Big": big}})
+        assert len(json.dumps(props)) < 60_000
+        assert all(prop["type"] == "string" for prop in props.values())
+
+    def test_long_chain_of_refs_is_cut(self):
+        defs = {f"N{i}": {"properties": {"n": {"$ref": f"#/$defs/N{i + 1}"}}} for i in range(1_100)}
+        props = self._convert({"a": {"$ref": "#/$defs/N0"}}, **{"$defs": defs})
+        assert props["a"]["properties"]["n"]["properties"]["n"]
+
+    def test_recursive_ref_is_cut_to_its_own_type(self):
+        nested = {"type": "array", "items": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/F"}]}}
+        props = self._convert({"f": {"$ref": "#/$defs/F"}}, **{"$defs": {"F": nested}})
+        assert props["f"]["items"]["anyOf"] == [{"type": "string"}, {"type": "array", "items": {}}]
+
+    def test_property_described_in_several_parts_is_combined(self):
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {
+                "properties": {"a": {"description": "d"}},
+                "allOf": [
+                    {"properties": {"a": {"type": "string"}}},
+                    {"properties": {"a": {"enum": ["x", "y"]}}},
+                ],
+            }
+        )
+        assert cleaned["properties"]["a"] == {"description": "d", "type": "string", "enum": ["x", "y"]}
+
+    def test_strictest_limits_win(self):
+        props = self._convert({
+            "n": {"type": "integer", "allOf": [{"minimum": 0, "maximum": 9}, {"minimum": 5, "maximum": 20}]},
+            "s": {"type": "string", "allOf": [{"enum": ["a", "b"]}, {"enum": ["b", "c"]}]},
+        })
+        assert props["n"] == {"type": "integer", "minimum": 5, "maximum": 9}
+        assert props["s"] == {"type": "string", "enum": ["b"]}
+
+    def test_one_of_with_only_untyped_branches_is_dropped(self):
+        schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {**schema, "oneOf": [{"required": ["a"]}, {"required": ["b"]}]}
+        )
+        assert cleaned == schema
+
+    @pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+    def test_union_with_an_untyped_branch_is_not_narrowed(self, keyword):
+        props = self._convert({"a": {"description": "d", keyword: [{"type": "string"}, {"required": ["id"]}]}})
+        assert props["a"] == {"description": "d"}
+
+    @pytest.mark.parametrize("ref", [
+        "#/properties/a/anyOf/0",     # through a list
+        "#Foo",                       # $anchor
+        "#/$defs/Foo%3CBar%3E",       # percent-encoded name
+    ])
+    def test_ref_forms_are_resolved(self, ref):
+        props = self._convert(
+            {"a": {"anyOf": [{"type": "string"}, {"type": "integer"}]}, "b": {"$ref": ref}},
+            **{"$defs": {"Foo": {"$anchor": "Foo", "type": "string"}, "Foo<Bar>": {"type": "string"}}},
+        )
+        assert props["b"] == {"type": "string"}
+
+    @pytest.mark.parametrize("ref", ["#Missing", "#/properties/a/anyOf/7", "#/$defs/Missing"])
+    def test_unresolvable_ref_is_left_untyped(self, ref):
+        props = self._convert({"a": {"anyOf": [{"type": "string"}]}, "b": {"$ref": ref}})
+        assert props["b"] == {}
+
 
 # ----------------------------------------------------------------------------
 # Gemini: OpenAI messages -> Gemini contents
