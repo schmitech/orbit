@@ -125,6 +125,37 @@ class OpenAICompatibleBaseService(ProviderAIService):
         self._verification_attempted = False
         self._verification_inflight = False
 
+    def _default_base_url(self) -> str:
+        """Return the provider's own endpoint, used when the configuration sets none."""
+        return self.DEFAULT_BASE_URLS.get(
+            self.provider_name,
+            f"https://api.{self.provider_name}.com/v1"
+        )
+
+    def _resolve_api_key(self, env_var_name: str, config_key: str = 'api_key') -> str | None:
+        """
+        Resolve the API key, preferring the configured one on a custom endpoint.
+
+        The environment variable holds the key of the provider's own endpoint, so a
+        key configured next to another base URL must not be replaced by it. That
+        includes a key that is set but empty, which is what the config loader makes
+        of a ${VAR_NAME} whose variable is missing. Only an absent or null key falls
+        back to the environment variable.
+        """
+        default_base_url = self._default_base_url()
+        if self._get_base_url(default_base_url).rstrip('/') != default_base_url.rstrip('/'):
+            configured_key = self._configured_api_key(config_key)
+            if configured_key:
+                return configured_key
+            if self._extract_provider_config().get(config_key) is not None:
+                logger.warning(
+                    "%s has a custom endpoint and its configured %s is empty; not sending %s there. "
+                    "Check the variable it refers to, or remove %s to use %s.",
+                    self.provider_name, config_key, env_var_name, config_key, env_var_name,
+                )
+                return None
+        return super()._resolve_api_key(env_var_name, config_key)
+
     def _setup_openai_compatible_config(self) -> None:
         """
         Set up OpenAI-compatible configuration.
@@ -145,15 +176,12 @@ class OpenAICompatibleBaseService(ProviderAIService):
         if not self.api_key:
             raise ValueError(
                 f"{self.provider_name.title()} API key is required. "
-                f"Set {api_key_env_var} environment variable or provide in configuration."
+                f"Set {api_key_env_var} environment variable or provide in configuration. "
+                "With a custom endpoint, a configured api_key must not be empty."
             )
 
         # Get base URL with provider-specific default
-        default_base_url = self.DEFAULT_BASE_URLS.get(
-            self.provider_name,
-            f"https://api.{self.provider_name}.com/v1"
-        )
-        self.base_url = self._get_base_url(default_base_url)
+        self.base_url = self._get_base_url(self._default_base_url())
 
         # Get model
         self.model = self._get_model()

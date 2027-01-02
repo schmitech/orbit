@@ -3,14 +3,16 @@
 ## [2.5.6] - Unreleased
 
 ### Core Features
-- **Qwen speech-to-text and text-to-speech**: `qwen` is now an audio provider, using `qwen-audio-4-asr` and `qwen-audio-4-tts` from Qwen Cloud. It is disabled by default. Set `DASHSCOPE_API_KEY` and enable it in `stt.yaml` and `tts.yaml`. API keys are region-specific, and the default `api_base` is Singapore.
-- **Qwen Live voice conversations**: the new `qwen_live` adapter type connects `/ws/voice` clients to `qwen-audio-4-live`, including answers from your own data with `grounding_adapter`. The `qwen-live-voice-chat` adapter in `config/adapters/audio.yaml` is disabled by default and needs `DASHSCOPE_API_KEY`. Qwen doesn't signal when a reply ends or is interrupted, so some behavior differs from OpenAI and Gemini. [Qwen Live provider](docs/adapters/grounded-realtime-voice.md#qwen-live-provider)
+- **Qwen speech-to-text and text-to-speech**: new `qwen` audio provider, disabled by default. Set `DASHSCOPE_API_KEY` and enable it in `stt.yaml` and `tts.yaml`. Keys are region-specific; the default `api_base` is Singapore.
+- **Qwen Live voice conversations**: new `qwen_live` adapter type for `/ws/voice`, with optional answers from your own data. Disabled by default. [Qwen Live provider](docs/adapters/grounded-realtime-voice.md#qwen-live-provider)
 
 ### Bug Fixes
-- **Qdrant calls froze the whole server**: every search, upload and collection call waited on the network with the event loop blocked, so one slow Qdrant round trip stalled all other requests. They now run in a worker pool of their own. ([#527](https://github.com/schmitech/orbit/pull/527))
-- **Qdrant uploads could be lost or left behind**: deleting the last file in a collection while another was uploading could erase the new file's vectors, even though the upload reported success. A cancelled upload could also finish after its cleanup and leave vectors of a deleted file in search results. Writes to a collection now wait for each other, and a cancelled write finishes before its cleanup can start. Follow-up to [#527](https://github.com/schmitech/orbit/pull/527).
-- **Deleted files stayed searchable in Qdrant after a restart**: deleting a file uploaded before the last server restart reported success but left its vectors in place, and storing the same item again after a restart created a duplicate. Both now work, including for vectors already stored. Vectors left behind by earlier deletes are not removed automatically.
-- **FAISS lost changes in a crash and kept outdated vectors**: uploads and deletes were only saved on a clean shutdown, so after a crash deleted files could be searchable again. Every change is now saved as it happens, which makes writes to large collections slower. Deleting a file saves once, not once per chunk. Storing an existing item again now replaces its vector instead of adding a second one, and reading a vector by ID no longer fails. Existing collections are converted the first time they change, and older ORBIT versions can't read them after that.
+- **Qdrant calls froze the whole server**: they no longer block other requests. ([#527](https://github.com/schmitech/orbit/pull/527))
+- **Qdrant uploads could be lost or left behind**: simultaneous uploads and deletes, and cancelled uploads, no longer lose vectors or leave them in search results.
+- **Deleted files stayed searchable in Qdrant after a restart**: deletes and updates now work after a restart. Vectors left behind by earlier deletes are not removed automatically.
+- **FAISS lost changes in a crash and kept outdated vectors**: every change is now saved immediately, which slows writes to large collections, and storing an item again replaces its vector. Older ORBIT versions can't read a collection once it has changed.
+- **Custom endpoints received the wrong API key**: OpenAI-compatible providers with a custom `base_url` or `api_base` now use the configured `api_key` instead of the provider's environment variable. Some services with their own client, such as OpenRouter and xAI media, still prefer the variable. ([#528](https://github.com/schmitech/orbit/pull/528))
+  - **May need action:** on a custom endpoint, remove any placeholder or empty `api_key` if you rely on the environment variable. For LM Studio on another host, use `${LMSTUDIO_API_KEY:-lm-studio}`.
 
 ## [2.5.5] - 2027-01-01
 

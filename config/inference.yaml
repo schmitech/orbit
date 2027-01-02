@@ -649,7 +649,7 @@ inference:
     stream: true
   lmstudio:
     enabled: false
-    api_key: "lm-studio"  # Placeholder — LM Studio local server ignores auth
+    api_key: ${LMSTUDIO_API_KEY:-lm-studio}  # Set LMSTUDIO_API_KEY if the server requires auth; otherwise a placeholder is sent
     base_url: "http://localhost:1234/v1"
     model: "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"  # Update to match loaded model
     context_window: 32768
