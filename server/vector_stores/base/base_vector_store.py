@@ -122,6 +122,29 @@ class BaseVectorStore(BaseStore):
         """
         pass
 
+    async def delete_vectors(self,
+                            vector_ids: list[str],
+                            collection_name: Optional[str] = None) -> list[str]:
+        """
+        Delete several vectors from the store.
+
+        Args:
+            vector_ids: IDs of the vectors to delete
+            collection_name: Name of the collection
+
+        Returns:
+            IDs of the vectors that could not be deleted
+        """
+        failed = []
+        for vector_id in vector_ids:
+            try:
+                if not await self.delete_vector(vector_id, collection_name):
+                    failed.append(vector_id)
+            except Exception as e:  # noqa: BLE001 - pluggable vector-store backend boundary; one failure must not stop the rest
+                logger.error(f"Error deleting vector {vector_id}: {e}")
+                failed.append(vector_id)
+        return failed
+
     @abstractmethod
     async def create_collection(self,
                                collection_name: str,

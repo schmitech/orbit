@@ -924,24 +924,23 @@ class FileVectorRetriever(AbstractVectorRetriever):
                 chunk_ids = [c['chunk_id'] for c in chunks if c.get('vector_store_id') is not None]
                 logger.debug(f"Deleting {len(chunk_ids)} chunks from vector store for file {file_id}")
 
-                # Delete each chunk from vector store.
-                deletion_errors = []
-                for chunk_id in chunk_ids:
-                    try:
-                        success = await self._default_store.delete_vector(
-                            vector_id=chunk_id,
-                            collection_name=collection_name
-                        )
-                        if not success:
-                            deletion_errors.append(chunk_id)
-                            logger.warning(f"Failed to delete chunk {chunk_id} from vector store")
-                    except Exception as e:  # noqa: BLE001 - per-chunk cleanup must not abort the deletion loop
-                        deletion_errors.append(chunk_id)
-                        logger.error(f"Error deleting chunk {chunk_id} from vector store: {e}")
+                # Delete the chunks from vector store.
+                try:
+                    deletion_errors = await self._default_store.delete_vectors(
+                        vector_ids=chunk_ids,
+                        collection_name=collection_name
+                    )
+                except Exception as e:  # noqa: BLE001 - vector cleanup must not abort the deletion flow
+                    deletion_errors = chunk_ids
+                    logger.error(f"Error deleting chunks from vector store for file {file_id}: {e}")
 
                 if deletion_errors:
-                    logger.warning(f"Failed to delete {len(deletion_errors)} chunks from vector store for file {file_id}")
-                logger.debug(f"✓ Successfully deleted all {len(chunk_ids)} chunks from vector store for file {file_id}")
+                    logger.warning(
+                        f"Failed to delete {len(deletion_errors)} chunks from vector store for file {file_id}: "
+                        f"{deletion_errors}"
+                    )
+                else:
+                    logger.debug(f"✓ Successfully deleted all {len(chunk_ids)} chunks from vector store for file {file_id}")
 
                 # Delete the collection if it is now empty
                 try:

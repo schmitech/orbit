@@ -870,7 +870,7 @@ async def test_delete_file_chunks(mock_retriever):
     
     # Mock vector store
     mock_store = AsyncMock()
-    mock_store.delete_vector = AsyncMock(return_value=True)
+    mock_store.delete_vectors = AsyncMock(return_value=[])
     mock_retriever._default_store = mock_store
     mock_retriever.initialized = True
     
@@ -880,14 +880,8 @@ async def test_delete_file_chunks(mock_retriever):
     # Verify deletion was successful
     assert result is True
     
-    # Verify chunks were deleted from vector store
-    assert mock_store.delete_vector.call_count == 3
-    # Verify each chunk was deleted with correct collection name
-    for chunk_id in chunk_ids:
-        calls = [call for call in mock_store.delete_vector.call_args_list 
-                if call[1]['vector_id'] == chunk_id and 
-                   call[1]['collection_name'] == collection_name]
-        assert len(calls) == 1, f"Chunk {chunk_id} was not deleted from vector store"
+    # Verify chunks were deleted from vector store, in one call with the correct collection name
+    mock_store.delete_vectors.assert_awaited_once_with(vector_ids=chunk_ids, collection_name=collection_name)
     
     # Verify chunks were deleted from metadata store
     chunks = await mock_retriever.metadata_store.get_file_chunks(file_id)
@@ -1615,8 +1609,12 @@ async def test_delete_file_chunks_file_not_found(mock_retriever):
     assert result is False
 
 
+@pytest.mark.parametrize("outcome", [
+    {"return_value": ["chunk_2"]},
+    {"side_effect": RuntimeError("store unavailable")},
+])
 @pytest.mark.asyncio
-async def test_delete_file_chunks_partial_vector_store_failure(mock_retriever):
+async def test_delete_file_chunks_vector_store_failure(mock_retriever, outcome):
     """Test deleting chunks when some vector store deletions fail"""
     file_id = 'test_file_partial_failure'
     collection_name = 'test_collection'
@@ -1647,15 +1645,9 @@ async def test_delete_file_chunks_partial_vector_store_failure(mock_retriever):
             collection_name=collection_name
         )
     
-    # Mock vector store with partial failures
+    # Mock vector store that fails for one chunk, or altogether
     mock_store = AsyncMock()
-    delete_call_count = [0]
-    def mock_delete_side_effect(*args, **kwargs):
-        delete_call_count[0] += 1
-        vector_id = kwargs.get('vector_id')
-        return vector_id != 'chunk_2'  # Simulate failure for chunk_2
-    
-    mock_store.delete_vector = AsyncMock(side_effect=mock_delete_side_effect)
+    mock_store.delete_vectors = AsyncMock(**outcome)
     mock_retriever._default_store = mock_store
     mock_retriever.initialized = True
     
@@ -1663,7 +1655,7 @@ async def test_delete_file_chunks_partial_vector_store_failure(mock_retriever):
     
     # Should still succeed (metadata deletion succeeds)
     assert result is True
-    assert delete_call_count[0] == 3  # All chunks attempted
+    mock_store.delete_vectors.assert_awaited_once_with(vector_ids=chunk_ids, collection_name=collection_name)
     # Verify chunks deleted from metadata store
     chunks = await mock_retriever.metadata_store.get_file_chunks(file_id)
     assert len(chunks) == 0

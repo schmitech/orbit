@@ -354,18 +354,23 @@ class FaissStore(BaseVectorStore):
         return await self.add_vectors([vector], [vector_id], [metadata] if metadata else None, collection_name)
 
     async def delete_vector(self, vector_id: str, collection_name: Optional[str] = None) -> bool:
+        return not await self.delete_vectors([vector_id], collection_name)
+
+    async def delete_vectors(self, vector_ids: list[str], collection_name: Optional[str] = None) -> list[str]:
+        """Delete several vectors with a single save. Returns the IDs that could not be deleted."""
         collection_name = collection_name or self._default_collection
 
         async with self._write_lock:
             if collection_name not in self._collections:
-                return False
+                return vector_ids
 
             collection = self._collections[collection_name]
-
-            if vector_id in collection['metadata']:
-                removed = self._swap(collection, [vector_id], {})
-                return await self._save_or_undo(collection_name, lambda: self._swap(collection, [], removed))
-            return False
+            removed = self._swap(collection, vector_ids, {})
+            if removed and not await self._save_or_undo(
+                collection_name, lambda: self._swap(collection, [], removed)
+            ):
+                return vector_ids
+            return [id_ for id_ in vector_ids if id_ not in removed]
 
     async def create_collection(self, collection_name: str, dimension: int, **kwargs) -> bool:
         async with self._write_lock:

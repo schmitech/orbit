@@ -22,6 +22,7 @@ SERVER_DIR = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SERVER_DIR))
 
 from vector_stores.base.base_store import StoreConfig
+from vector_stores.base.base_vector_store import BaseVectorStore
 from vector_stores.implementations.faiss_store import FaissStore
 
 
@@ -288,3 +289,52 @@ async def test_empty_collection_cleanup_does_not_erase_a_concurrent_upload(tmp_p
     assert await store.delete_vector("a", "docs")
     assert await store.delete_collection_if_empty("docs") is True
     assert not await (await _open_store(tmp_path)).collection_exists("docs")
+
+
+@pytest.mark.asyncio
+async def test_delete_vectors_saves_once(tmp_path, monkeypatch):
+    """Each save rewrites the whole collection, so deleting a file must not save once per chunk."""
+    store = await _open_store(tmp_path)
+    for vector_id in ("a", "b", "c"):
+        assert await _add(store, vector_id, [1.0, 0.0], vector_id)
+    saves = []
+    write_index = faiss.write_index
+    monkeypatch.setattr(faiss, "write_index", lambda *args: (saves.append(1), write_index(*args)))
+
+    assert await store.delete_vectors(["a", "missing", "b"], "docs") == ["missing"]
+
+    assert len(saves) == 1
+    for current in (store, await _open_store(tmp_path)):
+        assert await _search(current) == [("c", "c")]
+
+
+@pytest.mark.asyncio
+async def test_delete_vectors_reports_every_id_when_the_save_fails(tmp_path, monkeypatch):
+    store = await _open_store(tmp_path)
+    assert await _add(store, "a", [1.0, 0.0], "a")
+    assert await _add(store, "b", [0.0, 1.0], "b")
+    _fail_next(monkeypatch, os, "replace")
+
+    assert await store.delete_vectors(["a", "b"], "docs") == ["a", "b"]
+
+    assert await _search(store) == [("a", "a"), ("b", "b")]
+
+
+@pytest.mark.asyncio
+async def test_default_delete_vectors_continues_after_a_failure(tmp_path, monkeypatch):
+    """Stores with no batch delete of their own delete one at a time."""
+    store = await _open_store(tmp_path)
+    deleted = []
+
+    async def delete_vector(vector_id, collection_name=None):
+        if vector_id == "raises":
+            raise RuntimeError("connection lost")
+        deleted.append((vector_id, collection_name))
+        return vector_id != "refused"
+
+    monkeypatch.setattr(store, "delete_vector", delete_vector)
+
+    failed = await BaseVectorStore.delete_vectors(store, ["a", "raises", "refused", "b"], "docs")
+
+    assert failed == ["raises", "refused"]
+    assert deleted == [("a", "docs"), ("refused", "docs"), ("b", "docs")]
