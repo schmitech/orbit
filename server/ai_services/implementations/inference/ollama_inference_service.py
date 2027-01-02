@@ -257,7 +257,8 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
             if not await self.initialize():
                 raise ValueError("Failed to initialize Ollama inference service")
 
-        async def _generate():
+        # Takes kwargs as its own copy: it pops from them, and a retry needs them again.
+        async def _generate(**kwargs):
             session = await self.session_manager.get_session()
 
             # Check if we have messages format (chat)
@@ -318,7 +319,7 @@ class OllamaInferenceService(UsageReportingMixin, InferenceService, OllamaBaseSe
 
         # Use Ollama's retry handler
         try:
-            return await self.execute_with_retry(_generate)
+            return await self.execute_with_retry(_generate, **kwargs)
         except (TimeoutError, asyncio.TimeoutError):
             logger.warning(
                 "Ollama request timed out (model may still be warming up): %s",
