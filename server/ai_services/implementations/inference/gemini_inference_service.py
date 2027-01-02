@@ -17,6 +17,28 @@ from ...services import InferenceService, ToolCallingResult
 
 logger = logging.getLogger(__name__)
 
+# JSON Schema keywords that Gemini's function declarations accept.
+_SCHEMA_KEYWORDS = frozenset({
+    "type", "title", "description", "format", "nullable", "default", "example", "enum", "anyOf",
+    "items", "minItems", "maxItems",
+    "properties", "required", "propertyOrdering", "minProperties", "maxProperties",
+    "minimum", "maximum", "minLength", "maxLength", "pattern",
+})
+
+# How many $refs of one tool are written out. Types that all refer to each
+# other multiply at every level; past this many they are cut to an object.
+_MAX_SCHEMA_REFS = 200
+
+
+def _resolve_schema_ref(root: dict[str, Any], ref: Any) -> dict[str, Any] | None:
+    """Return the schema that a local $ref (e.g. "#/$defs/Address") points to, or None."""
+    if not isinstance(ref, str) or not ref.startswith("#"):
+        return None
+    target: Any = root
+    for step in ref.split("/")[1:]:
+        target = target.get(step.replace("~1", "/").replace("~0", "~")) if isinstance(target, dict) else None
+    return target if isinstance(target, dict) else None
+
 
 class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseService):
     """
@@ -196,9 +218,9 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
         from google.genai import types as gtypes
 
         # Convert OpenAI-format tools to Gemini FunctionDeclarations.
-        # Strip JSON Schema meta-fields ($schema, $id, $defs, etc.) from the
-        # parameters dict — Gemini's FunctionDeclaration Pydantic model uses
-        # extra=forbid and rejects them (e.g. MCP servers include $schema).
+        # Reduce the parameters to the keywords Gemini has — its
+        # FunctionDeclaration Pydantic model uses extra=forbid and rejects
+        # any other (e.g. MCP servers include $schema).
         function_declarations = []
         for tool in tools:
             fn = tool.get("function", {})
@@ -373,51 +395,73 @@ class GeminiInferenceService(UsageReportingMixin, InferenceService, GoogleBaseSe
     @staticmethod
     def _strip_schema_meta(schema: dict[str, Any]) -> dict[str, Any]:
         """
-        Remove JSON Schema meta-fields that Gemini's FunctionDeclaration rejects.
+        Convert a tool's JSON Schema to the subset Gemini's Schema type has.
 
-        MCP servers commonly include '$schema', '$id', '$defs', and similar
-        draft-07 annotations, plus vendor extensions like 'x-mcp-header' and
-        JSON Schema's 'deprecated' keyword (e.g. Google Drive MCP's tool
-        schemas). Gemini's Pydantic model uses extra=forbid so any unknown
-        key raises a ValidationError. We strip them recursively so nested
-        property schemas are also cleaned.
+        Gemini's Pydantic model uses extra=forbid, so one unknown keyword in
+        one MCP tool (e.g. 'exclusiveMinimum' from Field(gt=0), '$schema',
+        'deprecated' or a vendor extension like 'x-mcp-header') raises a
+        ValidationError and fails the whole request. Only the keywords in
+        _SCHEMA_KEYWORDS are kept. 'additionalProperties' is left out of them:
+        the SDK accepts it, but the API rejects it as an unknown field.
 
-        'additionalProperties' is also unsupported by Gemini's Schema type —
-        the google-genai SDK round-trips it to 'additional_properties' when
-        serializing, which the API then rejects as an unknown field.
-
-        Two more JSON Schema constructs are valid but incompatible with
-        Gemini's Schema model: a union 'type' (e.g. ["string", "number"]) —
-        Gemini only accepts a single type string, so we keep the first
-        non-'null' entry — and non-string 'enum' values (e.g. booleans) —
-        Gemini's enum is string-only, so each value is JSON-stringified.
+        Keywords that carry a type are rewritten instead of dropped:
+        - '$ref' and 'allOf' are written out in place. A type that refers to
+          itself is cut at its second occurrence.
+        - 'oneOf' becomes 'anyOf', and a string 'const' a one-value 'enum'.
+        - a union 'type' (e.g. ["string", "number"]) keeps its first
+          non-'null' entry, since Gemini only accepts a single type string.
+        - non-string 'enum' values (e.g. booleans) are JSON-stringified, since
+          Gemini's enum is string-only.
         """
         if not isinstance(schema, dict):
             return schema
-        cleaned = {}
-        for k, v in schema.items():
-            if k.startswith("$"):
-                continue  # drop $schema, $id, $defs, $ref meta-fields
-            if k.startswith("x-"):
-                continue  # drop vendor extensions, e.g. github MCP's x-mcp-header
-            if k == "additionalProperties":
-                continue  # unsupported by Gemini's Schema type
-            if k == "deprecated":
-                continue  # unsupported by Gemini's Schema type (e.g. Google Drive MCP)
-            if k == "type" and isinstance(v, list):
-                non_null = [t for t in v if t != "null"]
-                v = non_null[0] if non_null else v[0]
-            elif k == "enum" and isinstance(v, list):
-                v = [item if isinstance(item, str) else json.dumps(item) for item in v]
-            elif isinstance(v, dict):
-                v = GeminiInferenceService._strip_schema_meta(v)
-            elif isinstance(v, list):
-                v = [
-                    GeminiInferenceService._strip_schema_meta(item) if isinstance(item, dict) else item
-                    for item in v
-                ]
-            cleaned[k] = v
-        return cleaned
+
+        refs_left = _MAX_SCHEMA_REFS
+
+        def convert(node: Any, seen: tuple[str, ...]) -> dict[str, Any]:
+            nonlocal refs_left
+            if not isinstance(node, dict):
+                return {}  # a boolean schema, which Gemini doesn't have
+            cleaned: dict[str, Any] = {}
+            for k, v in node.items():
+                if k == "oneOf":
+                    k = "anyOf"
+                elif k == "const" and isinstance(v, str):
+                    k, v = "enum", [v]
+                if k not in _SCHEMA_KEYWORDS:
+                    continue
+                if k == "type" and isinstance(v, list):
+                    non_null = [t for t in v if t != "null"]
+                    v = non_null[0] if non_null else v[0]
+                elif k == "enum" and isinstance(v, list):
+                    v = [item if isinstance(item, str) else json.dumps(item) for item in v]
+                elif k == "properties" and isinstance(v, dict):
+                    # The keys here are parameter names, not keywords
+                    v = {name: convert(prop, seen) for name, prop in v.items()}
+                elif k in ("items", "anyOf"):
+                    v = [convert(item, seen) for item in v] if isinstance(v, list) else convert(v, seen)
+                cleaned[k] = v
+
+            merged = [convert(part, seen) for part in node.get("allOf") or []]
+            ref = node.get("$ref")
+            target = _resolve_schema_ref(schema, ref)
+            if target is not None:
+                if ref in seen or refs_left <= 0:
+                    merged.append({"type": "object"})
+                else:
+                    refs_left -= 1
+                    merged.append(convert(target, (*seen, ref)))
+            for part in merged:
+                for k, v in part.items():
+                    if k == "properties":
+                        cleaned[k] = {**v, **cleaned.get(k, {})}
+                    elif k == "required":
+                        cleaned[k] = list(dict.fromkeys([*cleaned.get(k, []), *v]))
+                    else:
+                        cleaned.setdefault(k, v)
+            return cleaned
+
+        return convert(schema, ())
 
     @staticmethod
     def _billed_completion_tokens(usage) -> int:

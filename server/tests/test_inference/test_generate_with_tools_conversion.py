@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from google.genai import types
 
 server_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(server_dir)
@@ -111,6 +112,58 @@ class TestGeminiStripSchemaMeta:
             {"type": "boolean", "enum": [True, False]}
         )
         assert cleaned["enum"] == ["true", "false"]
+
+    @pytest.mark.parametrize("keyword, value", [
+        ("exclusiveMinimum", 0),      # Field(gt=0)
+        ("multipleOf", 5),
+        ("examples", [10]),
+        ("readOnly", True),
+    ])
+    def test_keyword_unknown_to_gemini_does_not_fail_the_declaration(self, keyword, value):
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {"type": "object", "properties": {"limit": {"type": "integer", keyword: value}}}
+        )
+        types.FunctionDeclaration(name="search", parameters=cleaned)
+        assert cleaned["properties"]["limit"] == {"type": "integer"}
+
+    def test_refs_are_written_out(self):
+        # What Pydantic generates for list[Address] and an enum with a description
+        address = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {
+                "type": "object",
+                "properties": {
+                    "addresses": {"type": "array", "items": {"$ref": "#/$defs/Address"}},
+                    "status": {"allOf": [{"$ref": "#/$defs/Status"}], "description": "Order status"},
+                },
+                "$defs": {"Address": address, "Status": {"type": "string", "enum": ["new", "paid"]}},
+            }
+        )
+        assert cleaned["properties"] == {
+            "addresses": {"type": "array", "items": address},
+            "status": {"type": "string", "enum": ["new", "paid"], "description": "Order status"},
+        }
+
+    def test_recursive_ref_is_cut(self):
+        node = {"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}}
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {"type": "object", "properties": {"tree": {"$ref": "#/$defs/Node"}}, "$defs": {"Node": node}}
+        )
+        assert cleaned["properties"]["tree"] == {"type": "object", "properties": {"child": {"type": "object"}}}
+
+    def test_const_and_one_of_are_rewritten(self):
+        cleaned = GeminiInferenceService._strip_schema_meta(
+            {"oneOf": [{"type": "string", "const": "fast"}, {"type": "integer", "const": 1}]}
+        )
+        assert cleaned == {"anyOf": [{"type": "string", "enum": ["fast"]}, {"type": "integer"}]}
+
+    def test_parameter_named_like_a_keyword_is_kept(self):
+        schema = {
+            "type": "object",
+            "properties": {"deprecated": {"type": "boolean"}, "$filter": {"type": "string"}},
+            "required": ["deprecated"],
+        }
+        assert GeminiInferenceService._strip_schema_meta(schema) == schema
 
 
 # ----------------------------------------------------------------------------
